@@ -10,7 +10,7 @@ class DiskCatalogTests(unittest.TestCase):
     def test_streaming_parser_handles_chunk_boundaries_and_unicode(self):
         rows=[{'id':1,'name':'Élixir [test]'}, {'id':2,'name':'A \\"quoted" item'}]
         for size in (1,2,7,64):self.assertEqual(list(json_array_items(io.StringIO(json.dumps(rows)),size)),rows)
-        for text in ('{}','[{}','[{} {}]','[{},]','[{}] trailing'):
+        for text in ('','   ','[   ','{}','[{}','[{} {}]','[{},]','[{}] trailing'):
             with self.assertRaises(ValueError):list(json_array_items(io.StringIO(text),2))
 
     def test_disk_identity_matches_reference_and_preserves_event_ids(self):

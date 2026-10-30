@@ -14,9 +14,8 @@ def json_array_items(handle,chunk_size=65536):
     while True:
         while index>=len(buffer) or not buffer[index:].strip():
             if eof:raise ValueError('Incomplete item database')
-            buffer=buffer[index:]+handle.read(chunk_size);index=0
-            if not buffer:eof=True
-            if not buffer and eof:raise ValueError('Incomplete item database')
+            more=handle.read(chunk_size);buffer=buffer[index:]+more;index=0;eof=not more
+            if eof and not buffer.strip():raise ValueError('Incomplete item database')
             if len(buffer)>2_000_000:raise ValueError('Oversized item record')
         while index<len(buffer) and buffer[index].isspace():index+=1
         if not started:

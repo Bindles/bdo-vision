@@ -46,7 +46,7 @@ class LootTracker:
         self.last_scan_finished=0;self.capture_time=None;self.visible_tree=None;self.last_ocr_duration=0;self.scan_count=0;self.last_capture_gap=0
         self.tabs=None;self.window=None;self.tree=None;self.totals_tree=None;self.crafts_tree=None;self.preview=None;self.photo=None;self.debug_text=None
         self.closed=False;self.busy=False;self.generation=0;self.last_scan=0
-        self.snapshots=LootSnapshots();self.channels={};self.empty_counts={};self.recent=[]
+        self.snapshots=LootSnapshots();self.channels={};self.empty_counts={};self.recent=[];self._baseline_persisted={}
         self.insights=LootInsights(self)
         self.silver=SilverLooted(self)
         self.grind=GrindTracker(self)
@@ -309,8 +309,11 @@ class LootTracker:
                 fresh,ambiguous=tracker.ingest_slots(result['slots'])
             else:fresh,ambiguous=tracker.ingest(rows) if name=='chat' else tracker.ingest(rows,empty=self.empty_counts[name]>=2)
             if tracker.previous is not None:
-                data=[{'item':e.item,'quantity':e.quantity,'kind':e.kind,'stamp':e.stamp,'quantity_explicit':e.quantity_explicit} if e else None for e in tracker.previous]
-                with self.ledger.db:self.ledger.db.execute('INSERT INTO notification_baselines VALUES (?,?,?) ON CONFLICT(feed) DO UPDATE SET items=excluded.items,saved_at=excluded.saved_at',(name,json.dumps(data),time.time()))
+                baseline_key=tuple(tracker.previous);persisted=self._baseline_persisted.get(name);saved_at=time.time()
+                if not persisted or persisted[0]!=baseline_key or saved_at-persisted[1]>=30:
+                    data=[{'item':e.item,'quantity':e.quantity,'kind':e.kind,'stamp':e.stamp,'quantity_explicit':e.quantity_explicit} if e else None for e in tracker.previous]
+                    with self.ledger.db:self.ledger.db.execute('INSERT INTO notification_baselines VALUES (?,?,?) ON CONFLICT(feed) DO UPDATE SET items=excluded.items,saved_at=excluded.saved_at',(name,json.dumps(data),saved_at))
+                    self._baseline_persisted[name]=(baseline_key,saved_at)
             for event in result.get('unresolved',[]):
                 with self.ledger.db:self.ledger.db.execute('INSERT INTO uncertain_observations VALUES (?,?,?,?,?,1) ON CONFLICT(item,quantity,feed) DO UPDATE SET last_seen=excluded.last_seen,sightings=sightings+1',(event.item,event.quantity,name,time.time(),time.time()))
             if baseline and rows:baselines+=1
