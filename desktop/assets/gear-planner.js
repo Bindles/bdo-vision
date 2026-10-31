@@ -11,7 +11,7 @@
     ['lightstone1','Lightstone 1',85,0],['lightstone2','Lightstone 2',85,0],['lightstone3','Lightstone 3',85,0],['lightstone4','Lightstone 4',85,0]
   ];
   const categories=[1,5,10,15,20,40,45,85];
-  const number=(v,max=1e15)=>Number.isSafeInteger(Number(v))&&Number(v)>=0&&Number(v)<=max?Number(v):null;
+  const number=(v,max=1e15)=>(typeof v==='number'||typeof v==='string'&&v.trim()!=='')&&Number.isSafeInteger(Number(v))&&Number(v)>=0&&Number(v)<=max?Number(v):null;
   const clean=s=>String(s||'').slice(0,150);
   function fits(item,slot){return item.mainCategory===slot[2]&&
     (slot[0]==='tool'?item.subCategory<=8:slot[0]==='clothes'?[5,6].includes(item.subCategory):slot[3]===0?item.subCategory<=5:slot[3]===undefined||item.subCategory===slot[3]);}
@@ -81,17 +81,25 @@
   }
   async function loadCatalog(force=false){
     const r=marketRegion();if(loading)return loading;
-    if(!force&&catalogRegion===r&&catalog.length&&Date.now()-catalogAt<3600000)return catalog;
+    if(catalogRegion!==r){catalog=[];catalogAt=0;catalogRegion=r;try{
+      const saved=JSON.parse(localStorage.getItem('vision-gear-catalog-v1-'+r)||'null');
+      if(saved&&Array.isArray(saved.items)&&saved.items.length<=5000){catalog=saved.items.filter(x=>number(x.id,1e7)>0&&categories.includes(x.mainCategory)&&typeof x.name==='string').map(x=>({id:x.id,name:clean(x.name),mainCategory:x.mainCategory,subCategory:Number(x.subCategory)||0}));catalogAt=Number(saved.at)||0;}
+    }catch(_){} }
+    if(!force&&catalog.length&&Date.now()-catalogAt<86400000){message=catalog.length.toLocaleString()+' cached equipment records · '+r.toUpperCase()+' · catalog '+new Date(catalogAt).toLocaleString();return catalog;}
     loading=(async()=>{
-      const collected=[];message='Loading equipment from '+r.toUpperCase()+' Central Market…';schedule();
+      const collected=[],failed=[];message='Loading equipment from '+r.toUpperCase()+' Central Market…';schedule();
       // Two requests at a time; no resident market polling for gear.
       for(let i=0;i<categories.length;i+=2){const groups=await Promise.all(categories.slice(i,i+2).map(async category=>{
-        const response=await fetch('https://api.arsha.io/v2/'+r+'/GetWorldMarketList?mainCategory='+category+'&lang=en');if(!response.ok)throw Error('Market catalog unavailable. Saved builds are safe; try refresh.');
+        try{const response=await fetch('https://api.arsha.io/v2/'+r+'/GetWorldMarketList?mainCategory='+category+'&lang=en',{signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error('Market catalog unavailable');
         const rows=await response.json();if(!Array.isArray(rows))throw Error('Invalid equipment catalog');
         return rows.filter(x=>number(x.id,1e7)>0&&x.mainCategory===category&&typeof x.name==='string').map(x=>({id:x.id,name:clean(x.name),mainCategory:category,subCategory:Number(x.subCategory)||0}));
+        }catch(_){failed.push(category);return catalog.filter(x=>x.mainCategory===category);}
       }));collected.push(...groups.flat());}
       if(marketRegion()!==r)throw Error('Region changed. Reopen Gear Studio to load the selected region.');
-      catalog=collected;catalogRegion=r;catalogAt=Date.now();message=catalog.length.toLocaleString()+' market equipment records · '+r.toUpperCase()+' · loaded '+new Date().toLocaleTimeString();return catalog;
+      if(!collected.length)throw Error('Market catalog unavailable. Saved builds are safe; try refresh.');
+      catalog=collected;catalogRegion=r;if(!failed.length)catalogAt=Date.now();
+      try{localStorage.setItem('vision-gear-catalog-v1-'+r,JSON.stringify({at:catalogAt,items:catalog}));}catch(_){}
+      message=catalog.length.toLocaleString()+' equipment records · '+r.toUpperCase()+' · '+(failed.length?failed.length+' categories unavailable or cached; refresh later':'loaded '+new Date().toLocaleTimeString());return catalog;
     })();try{return await loading;}finally{loading=null;schedule();}
   }
   async function refreshBuild(){

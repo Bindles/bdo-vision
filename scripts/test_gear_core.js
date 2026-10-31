@@ -15,6 +15,7 @@ const state=gear.sanitizeState({active:'a',builds:[{id:'a',name:'Two rings',curr
 assert(!state.builds[0].current.helmet);
 assert.equal(state.builds[0].sheet.dp,null);
 assert.equal(state.builds[0].sheet.ap,310);
+assert.equal(gear.sanitizeState(gear.sanitizeState(null)).builds[0].sheet.ap,null);
 const total=gear.totals(state.builds[0],x=>gear.priceFor(rows,x.enhance));
 assert.deepEqual(total,{current:2000,target:1500,buy:500,missing:0,changed:1});
 assert.equal(gear.totals(state.builds[0],()=>null).current,0);
