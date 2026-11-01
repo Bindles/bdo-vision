@@ -230,9 +230,9 @@ def durability_bars(image):
     return bars[:MAX_TOOLS]
 
 
-def discover_bar_labels(image,tess,known=()):
+def discover_bar_labels(image,tess,known=(),bars=None):
     width,height=image.size;unit=max(.6,min(2.,height/1080));regions=[];calls=0
-    for bar in durability_bars(image):
+    for bar in durability_bars(image) if bars is None else bars:
         left,top,right,bottom=bar['box']
         center=(left+right)/2
         if any(r.get('locator')=='durability bar' and r.get('numbers') and r['box'][0]<=center<=r['box'][2] and r['box'][1]<=top-10*unit<=r['box'][3] for r in known):continue
@@ -350,11 +350,17 @@ def verify_labels(crops,regions,tess,cache=None):
 
 def discover_scene(image,tess):
     """Prefer a higher-resolution narrow band over expensive whole-scene OCR."""
-    width,height=image.size;anchor=character_anchor(image);calls=0
+    width,height=image.size;anchor=character_anchor(image);calls=0;place_lines=[]
     def band(box,reference):
         crop=image.crop(box);scale=min(2,math.sqrt(2_200_000/max(1,crop.width*crop.height)))
         gray=ImageOps.autocontrast(ImageOps.grayscale(crop.resize((max(1,int(crop.width*scale)),max(1,int(crop.height*scale))))))
         raw=ocr(gray,tess,11)
+        if place:
+            unit=max(.6,min(2.,height/1080))
+            for group in lines(words(raw)):
+                y=sum(w['y']+w['h']/2 for w in group)/len(group)/scale+box[1]
+                if place['y']+5*unit<y<place['y']+190*unit and any(abs((w['x']+w['w']/2)/scale+box[0]-place['x'])<250*unit for w in group):
+                    if not any(abs(y-old)<8*unit for old in place_lines):place_lines.append(y)
         regions=discover_regions(raw,crop.size,scale,{'x':reference['x']-box[0],'y':reference['y']-box[1]})
         for row in regions:
             a,b,c,d=row['box'];row['box']=[a+box[0],b+box[1],c+box[0],d+box[1]]
@@ -378,6 +384,9 @@ def discover_scene(image,tess):
     if place:anchor=place
     regions=band((0,top,width,bottom),anchor);calls+=1
     bar_regions,used_calls=discover_bar_labels(image,tess,regions);calls+=used_calls
+    if place:
+        unit=max(.6,min(2.,height/1080));virtual=[{'box':[int(place['x']-140*unit),int(y+17*unit),int(place['x']-40*unit),int(y+19*unit)],'fill':None} for y in sorted(place_lines,key=lambda y:abs(y-place['y']-80*unit))[:3]]
+        located,used_calls=discover_bar_labels(image,tess,bar_regions,bars=virtual);calls+=used_calls;bar_regions+=located
     if not bar_regions and not any(r.get('numbers') for r in regions):
         wide_top=max(0,int(anchor['y']-height*.36))
         wider=band((0,wide_top,width,bottom),anchor);calls+=1
