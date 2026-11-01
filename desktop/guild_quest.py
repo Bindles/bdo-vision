@@ -21,12 +21,13 @@ def parse_quest_text(text):
     text='\n'.join(scope[objective:objective+2])
     text=re.sub(r'(?<=\d)\s*[:;]\s*(?=/)','',text)
     text=re.sub(r"/\s*['‘’](\d[\d,]*)['‘’]",r'/\1',text)
+    text=re.sub(r'(?m)^\s*/\s*[-–—]\s*(?=\d)','/',text)
     pairs={(int(a.replace(',','')),int(b.replace(',',''))) for a,b in PAIR.findall(text)}
     if len(pairs)!=1:return None
     current,target=pairs.pop()
     if not 0<=current<=target<=10_000_000 or target==0:return None
     heading=re.sub(r'^[^\w\[]+','',scope[0]).strip()
-    detail=re.sub(r'^[^\w\[]+','',PAIR.sub('',scope[objective])).strip().rstrip(' ()')
+    detail=re.sub(r'^[^\w\[]+','',PAIR.sub('',text).splitlines()[0]).strip().rstrip(' ()')
     return {'current':current,'target':target,'label':heading[:120],'objective':detail[:160]}
 
 

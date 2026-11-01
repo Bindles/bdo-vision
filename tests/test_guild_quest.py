@@ -30,6 +30,11 @@ class QuestParsingTests(unittest.TestCase):
         result=parse_quest_text('[Alchemy] Guild Supply Mission\nProduce elixirs (1,000/1,000)')
         self.assertEqual((result['current'],result['target']),(1000,1000))
 
+    def test_wrapped_separator_noise_keeps_new_quest_count(self):
+        result=parse_quest_text('[Alchemy] Glorious Guild Supply Mission\nObtain Mysterious Catalyst via Alchemy (13\n/-600)\n[Bonus] Make Reagent (8/100)')
+        self.assertEqual((result['current'],result['target']),(13,600))
+        self.assertIsNone(parse_quest_text('[Alchemy] Guild Supply Mission\nObtain Catalyst (13/-600)'))
+
     def test_real_ocr_of_generated_mission_widget(self):
         engine=Path(r'C:\Program Files\Tesseract-OCR\tesseract.exe')
         if not engine.exists():self.skipTest('Tesseract unavailable')
