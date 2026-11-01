@@ -31,14 +31,14 @@ def parse_objectives(text):
     starts=[i for i,s in enumerate(lines) if re.search(r'\[(?:bonus|daily|weekly|alchemy|main|event)\b',s,re.I)]
     for n,start in enumerate(starts):
         header=lines[start];kind=re.search(r'\[(Daily|Bonus)\]',header,re.I)
-        if not kind or 'alchemy' not in header.casefold():continue
+        if not kind:continue
         stop=starts[n+1] if n+1<len(starts) else len(lines)
         scope=lines[start+1:stop]
         for i,line in enumerate(scope):
             if not OBJECTIVE.search(line):continue
             block=objective_block(scope,i);pair=counter_in(block)
             if not pair:continue
-            detail=re.sub(r'^[^\w]+','',PAIR.sub('',block).splitlines()[0]).strip().rstrip(' ()')
+            detail=re.sub(r'^[^\w]+','',PAIR.sub('',block).splitlines()[0]).strip().rstrip(" ()'\"")
             key=kind[1].casefold()+':'+re.sub(r'[^a-z]','',detail.casefold())[:100]
             rows.append({'key':key,'kind':kind[1].title(),'label':header[:120],'objective':detail[:160],'current':pair[0],'target':pair[1]})
     return rows[:8]
@@ -64,7 +64,8 @@ def parse_quest_text(text):
     current,target=pairs.pop()
     if not 0<=current<=target<=10_000_000 or target==0:return None
     heading=re.sub(r'^[^\w\[]+','',scope[0]).strip()
-    detail=re.sub(r'^[^\w\[]+','',PAIR.sub('',text).splitlines()[0]).strip().rstrip(' ()')
+    detail=re.sub(r'^[^\w\[]+','',PAIR.sub('',text).splitlines()[0]).strip().rstrip(" ()'\"")
+    detail=re.sub(r'(?<=[A-Za-z])[\\/](?=[A-Za-z])',' ',detail)
     result={'current':current,'target':target,'label':heading[:120],'objective':detail[:160]}
     remaining=re.search(r'Remaining\s*:\s*(\d{1,4})\s*min','\n'.join(scope),re.I)
     if remaining:result['remaining_minutes']=int(remaining[1])
@@ -109,7 +110,8 @@ def recognize_quest(image,tess):
     a,b=readings
     agreed=a if a and b and (a['current'],a['target'])==(b['current'],b['target']) else None
     focused=[]
-    if not agreed or not (parse_objectives(texts[0]) and parse_objectives(texts[1])):
+    kinds=[{r['kind'] for r in parse_objectives(text)} for text in texts]
+    if not agreed or {'Daily','Bonus'}-(kinds[0]&kinds[1]):
         headings=guild_heading_crops(image)
         for index,crop in enumerate(headings):
             remaining=deadline-time.monotonic()
@@ -123,7 +125,7 @@ def recognize_quest(image,tess):
             if 'guild' in folded and 'alchemy' in folded and any(w in folded for w in ('supp','mission','quest')):
                 a,b=[parse_quest_text(header+'\n'+text) for text in texts]
                 if a and b and (a['current'],a['target'])==(b['current'],b['target']):agreed=a
-            if not re.search(r'\[(Daily|Bonus)\]',header,re.I) or 'alchemy' not in folded or 'quest_box' not in crop.info:continue
+            if not re.search(r'\[(Daily|Bonus)\]',header,re.I) or 'quest_box' not in crop.info:continue
             source=crop.info['quest_box'];stop=min(image.height,source[3]+120)
             if index+1<len(headings) and 'quest_box' in headings[index+1].info:stop=min(stop,headings[index+1].info['quest_box'][1])
             if stop-source[3]<12:continue
@@ -150,13 +152,14 @@ class GuildQuestProgress:
     def __init__(self,db):
         self.db=db;self.current=None;self.target=None;self.label='Alchemy guild mission';self.objective='';self.last_at=None
         self.near_sent=False;self.complete_sent=False;self.available=False;self.reason='No verified guild mission yet'
-        self.samples=deque(maxlen=8);self.pending=None;self.mission_deadline=None
+        self.samples=deque(maxlen=8);self.pending=None;self.mission_deadline=None;self.legacy_saved=False
         db.execute('CREATE TABLE IF NOT EXISTS guild_quest_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS guild_quest_history (id INTEGER PRIMARY KEY, saved_at REAL NOT NULL, label TEXT NOT NULL, current INTEGER NOT NULL, target INTEGER NOT NULL)');db.commit()
         row=db.execute('SELECT payload FROM guild_quest_state WHERE id=1').fetchone()
         if row:
             try:
                 state=json.loads(row[0]);a,b=state['current'],state['target']
+                self.legacy_saved='mission_deadline' not in state
                 if type(a) is int and type(b) is int and 0<=a<=b<=10_000_000 and b:
                     self.current=a;self.target=b;self.label=str(state.get('label',self.label))[:120]
                     self.objective=str(state.get('objective',''))[:160]
@@ -177,7 +180,7 @@ class GuildQuestProgress:
     def reset(self):
         if self.current is not None:
             with self.db:self.db.execute('INSERT INTO guild_quest_history(saved_at,label,current,target) VALUES (?,?,?,?)',(time.time(),self.label,self.current,self.target))
-        self.current=self.target=self.last_at=None;self.near_sent=self.complete_sent=False;self.samples.clear();self.pending=None;self.mission_deadline=None
+        self.current=self.target=self.last_at=None;self.near_sent=self.complete_sent=False;self.samples.clear();self.pending=None;self.mission_deadline=None;self.legacy_saved=False
         self.pause('Ready for the next alchemy guild mission');self.save()
 
     def pause(self,reason):
@@ -190,12 +193,13 @@ class GuildQuestProgress:
         if self.current is not None and (b!=self.target or a<self.current):
             candidate=self.pending
             timer_reset=deadline is not None and self.mission_deadline is not None and deadline>self.mission_deadline+120
-            if (self.complete_sent or timer_reset) and candidate and candidate[1]==b and candidate[0]<=a and 1<=at-candidate[2]<=60:self.reset()
+            legacy_restart=self.legacy_saved and deadline is not None
+            if (self.complete_sent or timer_reset or legacy_restart) and candidate and candidate[1]==b and candidate[0]<=a and 1<=at-candidate[2]<=60:self.reset()
             else:
                 self.pending=(a,b,at);self.pause('Counter decreased or target changed. Confirm the new quest, or use NEXT QUEST.');return []
         self.pending=None;changed=(a,b)!=(self.current,self.target)
         self.current=a;self.target=b;self.label=str(reading.get('label','Alchemy guild mission'))[:120];self.objective=str(reading.get('objective',''))[:160];self.last_at=at
-        if deadline is not None:self.mission_deadline=deadline
+        if deadline is not None:self.mission_deadline=deadline;self.legacy_saved=False
         self.available=True;self.reason='Verified visible mission counter'
         if not self.samples or self.samples[-1][1]!=a:self.samples.append((at,a))
         alerts=[];threshold=max(1,min(99,int(threshold)))

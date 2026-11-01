@@ -647,7 +647,7 @@ class App:
    elif not self.bdo_foreground():
     self.auto_health.set('Auto OCR: waiting for BDO in front')
     if finder and not self.busy:self.set_tool_stage('paused','Bring BDO to the front. Last verified counters are preserved; no hidden tool is read.')
-   elif self.busy or self.loot.busy or self.loot.guild.waiting:self.auto_health.set('Auto OCR: scan in progress')
+   elif self.busy or self.loot.busy or getattr(getattr(self.loot,'guild',None),'waiting',False):self.auto_health.set('Auto OCR: scan in progress')
    else:
     if finder and getattr(getattr(self,'tool_status',None),'stage',None)=='paused':
      self.tool_reader.next_due=0

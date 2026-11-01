@@ -498,13 +498,14 @@ class AutomaticToolReader:
         self.last_pair=-1e9
 
     def read(self,tess,bounds,grab,now=None,interval=10,confirm_pair=False):
-        _budget.deadline=time.monotonic()+6
+        started=time.monotonic();_budget.deadline=started+6
         try:
             report=self._read(tess,bounds,grab,now,interval)
             if confirm_pair and not report['active_id'] and report['tools'] and time.monotonic()-self.last_pair>=15 and _budget.deadline-time.monotonic()>=2.5:
                 self.last_pair=time.monotonic()
                 try:report=self.compare_pair(tess,bounds,grab,report,interval)
                 except (RuntimeError,TimeoutError,subprocess.TimeoutExpired):report['pair_result']='Comparison interrupted; no active tool inferred'
+            report['duration']=time.monotonic()-started
             return report
         finally:del _budget.deadline
 

@@ -115,6 +115,17 @@ class QuestStateTests(unittest.TestCase):
         self.assertEqual(self.state.current,12);self.assertFalse(self.state.complete_sent)
         self.assertEqual(self.db.execute('SELECT current FROM guild_quest_history').fetchone()[0],590)
 
+    def test_legacy_saved_mission_migrates_only_after_two_new_visible_reads(self):
+        self.state.accept(reading(414),at=100)
+        payload=json.loads(self.db.execute('SELECT payload FROM guild_quest_state').fetchone()[0]);payload.pop('mission_deadline')
+        self.db.execute('UPDATE guild_quest_state SET payload=?',(json.dumps(payload),));self.db.commit()
+        migrated=GuildQuestProgress(self.db)
+        migrated.accept({**reading(57),'remaining_minutes':299},at=200)
+        self.assertEqual(migrated.current,414)
+        migrated.accept({**reading(60),'remaining_minutes':299},at=210)
+        self.assertEqual(migrated.current,60);self.assertFalse(migrated.complete_sent)
+        self.assertEqual(self.db.execute('SELECT current FROM guild_quest_history').fetchone()[0],414)
+
     def test_near_and_complete_alert_once_and_survive_restart(self):
         self.assertEqual(self.state.accept(reading(184),90,100),[])
         self.assertEqual(self.state.accept(reading(540),90,120),['near'])
