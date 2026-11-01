@@ -42,6 +42,11 @@ class QuestParsingTests(unittest.TestCase):
         for counter in ("?62'//600", "362'//60?", "362'//-600", "362'///600"):
             self.assertIsNone(parse_quest_text('[Alchemy] Guild Supply Mission\nObtain Catalyst ('+counter+')'),counter)
 
+    def test_live_unpaired_goal_quote_keeps_525_and_rejects_damaged_digits(self):
+        result=parse_quest_text("[Alchemy] Glorious Guild Supply Mission\nObtain Mysterious Catalyst via Alchemy (\n525 /'600))\n[Daily] Make Oil (27/100)")
+        self.assertEqual((result['current'],result['target']),(525,600))
+        self.assertIsNone(parse_quest_text("[Alchemy] Guild Supply Mission\nObtain Catalyst (525 /'60?)"))
+
     def test_real_ocr_of_generated_mission_widget(self):
         engine=Path(r'C:\Program Files\Tesseract-OCR\tesseract.exe')
         if not engine.exists():self.skipTest('Tesseract unavailable')
