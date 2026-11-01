@@ -1,3 +1,7 @@
+# BDO Vision 1.12.1-rc.2 — integrated workshop and timer-only mode
+
+Adds a Workshop dashboard with recorded output, bounded graphs, market item value and milestones; direct workspace navigation; tool debugging that retains captures on timeout and shows comparison input; and expanded Place Mode search when the central header misses. Guild recognition is unchanged. Lite Use pauses loot, quest and equipment OCR immediately, obtains initial tool durability, then stops automatic tool OCR while the estimated timer continues. Existing enabled preferences are preserved. Work already in progress may finish; stale loot/quest results are discarded. Recognition remains conservative and cannot guarantee every frame.
+
 # BDO Vision 1.12.1-rc.1 â€” OCR inspection and Developer Handbook
 
 Tool Reader and Quests each include an optional Live OCR Reader showing actual input, recognized text and acceptance/rejection evidence. No extra scan loop or persistent screenshots are added. Tool position selection excludes empty/unverified fields; a changing neighbor cannot confirm a conflicting Place Mode choice. Guild fallback can read the focused objective in both wrapped layouts within its existing budget. Unreadable bright/overlapping text can still be rejected; this is not a perfect-accuracy claim.

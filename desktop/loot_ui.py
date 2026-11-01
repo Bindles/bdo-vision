@@ -109,6 +109,9 @@ class LootTracker:
         self.visible_tree=table('Live',[('item','RECOGNIZED ITEM',420),('qty','QUANTITY',100),('kind','ACTIVITY',120),('source','FEED',130)])
         self.tree=table('Loot',[('time','TIME',145),('item','ITEM',320),('qty','QUANTITY',90),('kind','ACTIVITY',100),('source','FEED',110)])
         self.crafts_tree=table('Crafts',[('item','CRAFTED ITEM',500),('qty','QUANTITY',120)])
+        from craft_dashboard import CraftDashboard
+        self.craft_dashboard=CraftDashboard(self,self.crafts_tree.master)
+        self.craft_dashboard.frame.pack(before=self.crafts_tree,side='top',fill='x')
         self.totals_tree=table('Totals',[('item','ITEM',440),('qty','QUANTITY',100),('kind','ACTIVITY',130)])
         self.insights.build(tabs)
         self.silver.build(tabs)
@@ -136,6 +139,7 @@ class LootTracker:
             key=(row[2],row[6]);totals[key]=totals.get(key,0)+row[3]
             if row[6] in ('Crafted','Rare craft'):crafts[row[2]]=crafts.get(row[2],0)+row[3]
         rare=sum(r[3] for r in current if r[6] in ('Rare drop','Rare craft'))
+        if hasattr(self,'craft_dashboard') and self.craft_dashboard.frame.winfo_exists():self.craft_dashboard.update(current)
         self.summary.set(f'Saved history: {len(rows):,} events · {sum(r[3] for r in rows):,} items   |   Today ({today}): {sum(r[3] for r in current):,} items')
         if self.tree and self.tree.winfo_exists():
             cache=getattr(self,'_history_display_cache',{})
@@ -183,6 +187,7 @@ class LootTracker:
         return feeds
 
     def can_capture(self):
+        if getattr(self.app,'lite_use',None) is not None and self.app.lite_use.get():return False,'Lite Use · loot OCR paused'
         regions=list(self.capture_regions().values())
         ready,reason=capture_budget(regions)
         return item_regions_visible(regions) if ready else (False,reason)
