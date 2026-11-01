@@ -50,6 +50,18 @@ class QuestParsingTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):recognize_quest(Image.new('RGB',(300,100)),'engine')
             engine.assert_not_called()
 
+    def test_focused_gold_header_recovers_near_complete_counter(self):
+        bodies=[b"Remaining: 258 min\nObtain Mysterious Catalyst via Alchemy (\n593:/'600')\nMake Oil (20/100)",b'Remaining: 258 min\nObtain Mysterious Catalyst via Alchemy (\n593/600)\nMake Oil (20/100)',b'[Alchemy] Glorious Guild Supp...']
+        responses=[type('Result',(),{'returncode':0,'stdout':t})() for t in bodies]
+        with patch('guild_quest.run_ocr',side_effect=responses),patch('guild_quest.guild_heading_crops',return_value=[Image.new('RGB',(240,20),'black')]):
+            result,_=recognize_quest(Image.new('RGB',(300,100),'black'),'engine')
+        self.assertEqual((result['current'],result['target']),(593,600))
+
+    def test_focused_personal_header_cannot_supply_guild_context(self):
+        bodies=[b'Obtain Mysterious Catalyst via Alchemy (593/600)']*2+[b'[Daily] Alchemy Mission']
+        with patch('guild_quest.run_ocr',side_effect=[type('Result',(),{'returncode':0,'stdout':t})() for t in bodies]),patch('guild_quest.guild_heading_crops',return_value=[Image.new('RGB',(240,20),'black')]):
+            self.assertIsNone(recognize_quest(Image.new('RGB',(300,100),'black'),'engine')[0])
+
 
 class QuestStateTests(unittest.TestCase):
     def setUp(self):self.db=sqlite3.connect(':memory:');self.state=GuildQuestProgress(self.db)
