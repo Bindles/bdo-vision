@@ -161,7 +161,7 @@ class GuildQuestProgress:
         if row:
             try:
                 state=json.loads(row[0]);a,b=state['current'],state['target']
-                self.legacy_saved='mission_deadline' not in state
+                self.legacy_saved=bool(state.get('legacy_saved','mission_deadline' not in state))
                 if type(a) is int and type(b) is int and 0<=a<=b<=10_000_000 and b:
                     self.current=a;self.target=b;self.label=str(state.get('label',self.label))[:120]
                     self.objective=str(state.get('objective',''))[:160]
@@ -176,7 +176,7 @@ class GuildQuestProgress:
         if self.current is None:
             with self.db:self.db.execute('DELETE FROM guild_quest_state WHERE id=1')
             return
-        state={key:getattr(self,key) for key in ('current','target','label','objective','last_at','near_sent','complete_sent','mission_deadline')}
+        state={key:getattr(self,key) for key in ('current','target','label','objective','last_at','near_sent','complete_sent','mission_deadline','legacy_saved')}
         with self.db:self.db.execute('INSERT INTO guild_quest_state VALUES (1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',(json.dumps(state),))
 
     def reset(self):

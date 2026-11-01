@@ -123,9 +123,10 @@ class QuestStateTests(unittest.TestCase):
 
     def test_legacy_saved_mission_migrates_only_after_two_new_visible_reads(self):
         self.state.accept(reading(414),at=100)
-        payload=json.loads(self.db.execute('SELECT payload FROM guild_quest_state').fetchone()[0]);payload.pop('mission_deadline')
+        payload=json.loads(self.db.execute('SELECT payload FROM guild_quest_state').fetchone()[0]);payload.pop('mission_deadline');payload.pop('legacy_saved')
         self.db.execute('UPDATE guild_quest_state SET payload=?',(json.dumps(payload),));self.db.commit()
         migrated=GuildQuestProgress(self.db)
+        migrated.save();migrated=GuildQuestProgress(self.db)
         migrated.accept({**reading(57),'remaining_minutes':299},at=200)
         self.assertEqual(migrated.current,414)
         migrated.accept({**reading(60),'remaining_minutes':299},at=210)
