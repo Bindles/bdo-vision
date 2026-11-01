@@ -1,5 +1,16 @@
 """Bounded native crafting progress; uses recorded events, never another capture."""
 import tkinter as tk
+from decimal import Decimal,InvalidOperation
+
+
+def profit_breakdown(gross,ingredients,retention,expenses,unpriced=0):
+    if gross is None or unpriced:return 'Profit unavailable · some recorded output has no price.'
+    try:
+        cost,keep,extra=[Decimal(str(v).replace(',','').strip()) for v in (ingredients,retention,expenses)]
+        if not all(v.is_finite() for v in (cost,keep,extra)) or not 0<=keep<=100 or not 0<=cost<=10**15 or not 0<=extra<=10**15:raise ValueError()
+    except (InvalidOperation,ValueError):return 'Enter today’s ingredient spend, sale retention (0–100%) and other costs to model profit. Enter 0 for a known zero cost.'
+    gross=Decimal(str(gross));proceeds=gross*keep/100;tax=gross-proceeds
+    return f'MODELED PROFIT: {proceeds-cost-extra:,.0f} silver\nGross {gross:,.0f} − tax/fees {tax:,.0f} − ingredients {cost:,.0f} − other costs {extra:,.0f}. Assumes all recorded output sells; no sale is confirmed.'
 
 
 class CraftDashboard:
@@ -16,6 +27,19 @@ class CraftDashboard:
         self.note=tk.StringVar()
         self.market=tk.StringVar(value='Market valuation appears as quotes become available.')
         tk.Label(self.frame,textvariable=self.market,bg=c['bg'],fg=c['bright'],font=('Segoe UI Semibold',11),wraplength=820,justify='left').pack(anchor='w',pady=8)
+        import time
+        saved=tracker.craft_economy if tracker.craft_economy.get('day')==time.strftime('%Y-%m-%d') else {}
+        self.inputs={name:tk.StringVar(value=saved.get(name,'')) for name in ('ingredients','retention','expenses')}
+        fields=tk.Frame(self.frame,bg=c['bg']);fields.pack(fill='x')
+        for name,label in [('ingredients','Ingredients spent TODAY'),('retention','Sale retention % after tax'),('expenses','Other costs TODAY')]:
+            col=tk.Frame(fields,bg=c['bg']);col.pack(side='left',fill='x',expand=True,padx=4)
+            tk.Label(col,text=label,bg=c['bg'],fg=c['secondary'],font=('Segoe UI',9)).pack(anchor='w')
+            entry=tk.Entry(col,textvariable=self.inputs[name],bg=c['panel2'],fg=c['text'],insertbackground=c['text'],width=18);entry.pack(fill='x')
+            entry.bind('<FocusOut>',lambda event:self.save_economy())
+        self.profit=tk.StringVar()
+        tk.Label(self.frame,textvariable=self.profit,bg=c['bg'],fg=c['text'],wraplength=820,justify='left').pack(anchor='w',pady=8)
+        self.last_value=None
+        for variable in self.inputs.values():variable.trace_add('write',lambda *args:self.refresh_profit())
         tk.Label(self.frame,textvariable=self.note,bg=c['bg'],fg=c['secondary'],wraplength=820,justify='left').pack(anchor='w',pady=8)
         actions=tk.Frame(self.frame,bg=c['bg']);actions.pack(fill='x')
         tracker.app.text_button(actions,'CRAFTING PLANNER',tracker.app.open_planner).pack(side='left')
@@ -25,11 +49,22 @@ class CraftDashboard:
         self.canvas.bind('<Configure>',lambda event:self.draw())
         self.update([])
 
+    def refresh_profit(self):
+        if self.last_value is None:return
+        value=self.last_value
+        self.profit.set(profit_breakdown(value['market_silver'],*(self.inputs[k].get() for k in ('ingredients','retention','expenses')),value['unpriced_types']))
+
+    def save_economy(self):
+        import time
+        self.tracker.craft_economy={'day':time.strftime('%Y-%m-%d'),**{k:v.get() for k,v in self.inputs.items()}}
+        self.tracker.app.save_quietly()
+
     def update(self, rows):
         events=sorted((r for r in rows if r[6] in ('Crafted','Rare craft')),key=lambda r:r[0])
         units=sum(r[3] for r in events);rare=sum(r[3] for r in events if r[6]=='Rare craft')
         from silver_loot import silver_snapshot
         value=silver_snapshot(events,self.tracker.insights.prices.all())
+        self.last_value=value;self.refresh_profit()
         amount=f"{value['market_silver']:,}" if value['market_silver'] is not None else "unavailable"
         self.market.set(f"Recorded item value: {amount} silver · {value['unpriced_types']} unpriced types excluded · before costs and fees")
         totals={}

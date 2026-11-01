@@ -35,6 +35,7 @@ class LootTracker:
         self.rare_region=settings.get('rare_drop_region')
         self.feed=tk.StringVar(value=settings.get('loot_feed','Item Drop logs'))
         self.crafting=tk.BooleanVar(value=bool(settings.get('craft_tracking',False)))
+        self.craft_economy=settings.get('craft_economy',{})
         self.track_rare=tk.BooleanVar(value=bool(settings.get('track_rare',True)))
         self.interval=tk.StringVar(value=str(settings.get('loot_interval',2)))
         self.enabled=tk.BooleanVar(value=bool(settings.get('loot_enabled',False) and self.region))
@@ -58,7 +59,7 @@ class LootTracker:
         self.root.after(250,self.poll)
 
     def settings(self):
-        return {'loot_region':self.region,'item_drop_region':self.region,'rare_drop_region':self.rare_region,'loot_enabled':self.enabled.get(),'loot_feed':self.feed.get(),'craft_tracking':self.crafting.get(),'track_rare':self.track_rare.get(),'loot_interval':self.safe_interval(),'record_loot':self.recording.get(),'share_crafting_loot':self.share_loot.get(),'loot_diagnostics':self.diagnostics.get(),**self.guild.settings()}
+        return {'craft_economy':self.craft_economy,'loot_region':self.region,'item_drop_region':self.region,'rare_drop_region':self.rare_region,'loot_enabled':self.enabled.get(),'loot_feed':self.feed.get(),'craft_tracking':self.crafting.get(),'track_rare':self.track_rare.get(),'loot_interval':self.safe_interval(),'record_loot':self.recording.get(),'share_crafting_loot':self.share_loot.get(),'loot_diagnostics':self.diagnostics.get(),**self.guild.settings()}
 
     def safe_interval(self):
         try:return max(.5,min(30,float(self.interval.get())))

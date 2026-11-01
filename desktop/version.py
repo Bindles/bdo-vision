@@ -1,2 +1,1 @@
-"""Shared release identity."""
-APP_VERSION='1.12.1-rc.2'
+APP_VERSION="1.12.1-rc.3"
