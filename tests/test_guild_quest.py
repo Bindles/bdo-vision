@@ -1,0 +1,86 @@
+import io,json,sqlite3,sys,tempfile,unittest
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image,ImageDraw,ImageFont
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'desktop'))
+from guild_quest import GuildQuestProgress,parse_quest_text,recognize_quest
+
+
+def reading(current,target=600):return {'current':current,'target':target,'label':'[Alchemy] Glorious Guild Supply Mission','objective':'Obtain Mysterious Catalyst via Alchemy'}
+
+
+class QuestParsingTests(unittest.TestCase):
+    def test_wrapped_real_widget_ignores_personal_quest_counter(self):
+        text='Unaccepted Quest\n[Alchemy] Glorious Guild Supp...\nRemaining: 287 min\n- Obtain Mysterious Catalyst via Alchemy (\n184 / 600 )\n[Bonus] Skill Up for Alchemy\nMake Pure Powder Reagent (2/100)'
+        result=parse_quest_text(text);self.assertEqual((result['current'],result['target']),(184,600));self.assertIn('Mysterious Catalyst',result['objective'])
+
+    def test_missing_next_heading_still_uses_only_guild_objective(self):
+        result=parse_quest_text('[Alchemy] Guild Supply Mission\nObtain Mysterious Catalyst via Alchemy (\n184/600)\nMake Pure Powder Reagent (2/100)')
+        self.assertEqual(result['current'],184)
+
+    def test_no_counter_can_be_borrowed_from_a_personal_quest(self):
+        self.assertIsNone(parse_quest_text('[Alchemy] Guild Supply Mission\nRemaining: 1 min\n[Bonus] Alchemy\nMake Pure Powder Reagent (2/100)'))
+        self.assertIsNone(parse_quest_text('[Bonus] Alchemy\nObtain Mysterious Catalyst via Alchemy (184/600)'))
+
+    def test_damaged_or_ambiguous_quantities_are_not_shortened(self):
+        for counter in ('?84/600','1,84/600','184/60?','700/600','184/0','10/20 184/600'):
+            self.assertIsNone(parse_quest_text('[Alchemy] Guild Supply Mission\nObtain Mysterious Catalyst '+counter),counter)
+
+    def test_thousands_and_exact_completion(self):
+        result=parse_quest_text('[Alchemy] Guild Supply Mission\nProduce elixirs (1,000/1,000)')
+        self.assertEqual((result['current'],result['target']),(1000,1000))
+
+    def test_real_ocr_of_generated_mission_widget(self):
+        engine=Path(r'C:\Program Files\Tesseract-OCR\tesseract.exe')
+        if not engine.exists():self.skipTest('Tesseract unavailable')
+        image=Image.new('RGB',(480,170),(20,21,25));draw=ImageDraw.Draw(image);font=ImageFont.truetype('C:/Windows/Fonts/arial.ttf',16)
+        for at,text in enumerate(('[Alchemy] Glorious Guild Supply Mission','Obtain Mysterious Catalyst via Alchemy','(540 / 600)','[Bonus] Skill Up for Alchemy','Make Pure Powder Reagent (2/100)')):draw.text((12,10+at*29),text,font=font,fill=(245,211,150) if at==0 else 'white')
+        result,_=recognize_quest(image,str(engine));self.assertIsNotNone(result);self.assertEqual(result['current'],540)
+
+    def test_two_passes_must_agree_before_progress_changes(self):
+        texts=[b'[Alchemy] Guild Supply Mission\nObtain Catalyst (184/600)',b'[Alchemy] Guild Supply Mission\nObtain Catalyst (84/600)']
+        with patch('guild_quest.run_ocr',side_effect=[type('Result',(),{'returncode':0,'stdout':t})() for t in texts]):
+            self.assertIsNone(recognize_quest(Image.new('RGB',(300,100),'black'),'engine')[0])
+
+
+class QuestStateTests(unittest.TestCase):
+    def setUp(self):self.db=sqlite3.connect(':memory:');self.state=GuildQuestProgress(self.db)
+    def tearDown(self):self.db.close()
+
+    def test_near_and_complete_alert_once_and_survive_restart(self):
+        self.assertEqual(self.state.accept(reading(184),90,100),[])
+        self.assertEqual(self.state.accept(reading(540),90,120),['near'])
+        self.assertEqual(self.state.accept(reading(590),90,130),[])
+        self.assertEqual(self.state.accept(reading(600),90,140),['complete'])
+        restarted=GuildQuestProgress(self.db)
+        self.assertFalse(restarted.snapshot(141)['available'])
+        self.assertEqual(restarted.accept(reading(600),90,150),[])
+
+    def test_first_complete_read_has_one_completion_alert(self):
+        self.assertEqual(self.state.accept(reading(600),90,100),['complete'])
+
+    def test_blocked_capture_retains_actual_value_and_clears_eta(self):
+        self.state.accept(reading(100),at=100);self.state.accept(reading(200),at=120)
+        self.assertEqual(self.state.snapshot(120)['eta'],80)
+        self.state.pause('Window covered');view=self.state.snapshot(130)
+        self.assertEqual(view['current'],200);self.assertFalse(view['available']);self.assertIsNone(view['eta'])
+
+    def test_old_reading_is_stale_without_advancing_progress(self):
+        self.state.accept(reading(184),at=100);view=self.state.snapshot(136)
+        self.assertFalse(view['available']);self.assertEqual(view['remaining'],416)
+
+    def test_unexpected_decrease_or_target_change_cannot_reset_live_quest(self):
+        self.state.accept(reading(400),at=100)
+        for at,r in ((110,reading(40)),(120,reading(400,1000))):
+            self.assertEqual(self.state.accept(r,at=at),[]);self.assertEqual(self.state.current,400);self.assertEqual(self.state.target,600)
+
+    def test_completed_quest_reset_needs_two_separate_readings(self):
+        self.state.accept(reading(600),at=100)
+        self.state.accept(reading(0),at=110);self.assertEqual(self.state.current,600)
+        self.state.accept(reading(2),at=120);self.assertEqual(self.state.current,2)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM guild_quest_history').fetchone()[0],1)
+
+    def test_next_quest_archives_previous_progress(self):
+        self.state.accept(reading(184),at=100);self.state.reset()
+        self.assertIsNone(self.state.current)
+        self.assertEqual(self.db.execute('SELECT current,target FROM guild_quest_history').fetchone(),(184,600))
