@@ -84,6 +84,11 @@ class QuestStateTests(unittest.TestCase):
     def setUp(self):self.db=sqlite3.connect(':memory:');self.state=GuildQuestProgress(self.db)
     def tearDown(self):self.db.close()
 
+    def test_default_warning_waits_until_95_percent(self):
+        self.assertEqual(self.state.accept(reading(569),at=100),[])
+        self.assertEqual(self.state.accept(reading(570),at=110),['near'])
+        self.assertEqual(self.state.accept(reading(571),at=120),[])
+
     def test_near_and_complete_alert_once_and_survive_restart(self):
         self.assertEqual(self.state.accept(reading(184),90,100),[])
         self.assertEqual(self.state.accept(reading(540),90,120),['near'])
