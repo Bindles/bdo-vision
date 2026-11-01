@@ -222,7 +222,7 @@ class App:
 
  def open_activity(self,section):
   self.loot.open()
-  targets={'craft':self.loot.crafts_tree.master,'grind':self.loot.grind.frame,'reader':self.loot.preview.master}
+  targets={'craft':self.loot.craft_tab,'grind':self.loot.grind.frame,'reader':self.loot.preview.master}
   self.loot.tabs.select(targets[section])
 
  def tool_mode_changed(self):

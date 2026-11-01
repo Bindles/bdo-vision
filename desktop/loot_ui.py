@@ -103,6 +103,15 @@ class LootTracker:
         self.tabs=tabs=ttk.Notebook(main,style='Loot.TNotebook');tabs.pack(fill='both',expand=True)
         def table(title,columns):
             frame=tk.Frame(tabs,bg=c['bg']);tabs.add(frame,text=title)
+            if title=='Crafts':
+                self.craft_tab=frame
+                canvas=tk.Canvas(frame,bg=c['bg'],highlightthickness=0,takefocus=True)
+                scrollbar=ttk.Scrollbar(frame,orient='vertical',command=canvas.yview);scrollbar.pack(side='right',fill='y')
+                canvas.configure(yscrollcommand=scrollbar.set);canvas.pack(fill='both',expand=True)
+                frame=tk.Frame(canvas,bg=c['bg']);content=canvas.create_window(0,0,window=frame,anchor='nw')
+                frame.bind('<Configure>',lambda e:canvas.configure(scrollregion=canvas.bbox('all')))
+                canvas.bind('<Configure>',lambda e:canvas.itemconfigure(content,width=e.width))
+                canvas.bind('<Next>',lambda e:canvas.yview_scroll(1,'pages'));canvas.bind('<Prior>',lambda e:canvas.yview_scroll(-1,'pages'))
             tree=ttk.Treeview(frame,columns=tuple(name for name,_,_ in columns),show='headings',style='Loot.Treeview',height=8)
             for name,label,width in columns:tree.heading(name,text=label);tree.column(name,width=width,minwidth=60,stretch=name=='item')
             tree.pack(side='left',fill='both',expand=True);scroll=ttk.Scrollbar(frame,orient='vertical',command=tree.yview);scroll.pack(side='right',fill='y');tree.configure(yscrollcommand=scroll.set)
