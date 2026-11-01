@@ -138,7 +138,7 @@ class GuildQuestTracker:
             for event in self.model.accept(reading,self.safe_threshold(),captured):self.alert(event)
         else:self.model.pause('No agreed guild objective counter. Keep the guild heading and progress visible.')
         self.debug.set(f"Reader {duration:.2f}s · "+('unchanged verified pixels reused' if reused else 'two OCR passes')+' · no screenshot saved')
-        self.refresh();self.schedule()
+        self.refresh();self.schedule(10000 if reading else 30000)
 
     def failed(self,message,generation):
         self.busy=False;self.app.busy=False

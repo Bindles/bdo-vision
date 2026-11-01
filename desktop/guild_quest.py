@@ -32,10 +32,12 @@ def recognize_quest(image,tess):
     if image.width<30 or image.height<15 or image.width*image.height>250_000:raise ValueError('Select only the current mission heading and progress, up to 250,000 pixels.')
     gray=ImageOps.autocontrast(image.convert('RGB').getchannel('R'));scale=min(2.5,math.sqrt(1_500_000/(gray.width*gray.height)))
     gray=gray.resize((max(1,int(gray.width*scale)),max(1,int(gray.height*scale))),Image.Resampling.LANCZOS)
-    readings=[];texts=[]
+    readings=[];texts=[];deadline=time.monotonic()+3
     for prepared in (gray,ImageOps.invert(gray)):
         data=io.BytesIO();prepared.save(data,format='PNG')
-        result=run_ocr([tess,'stdin','stdout','--psm','11','-l','eng'],input=data.getvalue(),capture_output=True,timeout=3)
+        remaining=deadline-time.monotonic()
+        if remaining<.15:raise RuntimeError('Guild reader reached its work budget; retrying.')
+        result=run_ocr([tess,'stdin','stdout','--psm','11','-l','eng'],input=data.getvalue(),capture_output=True,timeout=min(1.5,remaining))
         if result.returncode:raise RuntimeError('Guild mission OCR failed; retrying automatically.')
         text=result.stdout.decode('utf-8','replace')[:6000];texts.append(text);readings.append(parse_quest_text(text))
     a,b=readings

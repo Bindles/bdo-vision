@@ -42,6 +42,14 @@ class QuestParsingTests(unittest.TestCase):
         with patch('guild_quest.run_ocr',side_effect=[type('Result',(),{'returncode':0,'stdout':t})() for t in texts]):
             self.assertIsNone(recognize_quest(Image.new('RGB',(300,100),'black'),'engine')[0])
 
+    def test_oversized_crop_and_exhausted_budget_do_not_launch_ocr(self):
+        with patch('guild_quest.run_ocr') as engine:
+            with self.assertRaises(ValueError):recognize_quest(Image.new('RGB',(1000,1000)),'engine')
+            engine.assert_not_called()
+            with patch('guild_quest.time.monotonic',side_effect=[0,3.1]):
+                with self.assertRaises(RuntimeError):recognize_quest(Image.new('RGB',(300,100)),'engine')
+            engine.assert_not_called()
+
 
 class QuestStateTests(unittest.TestCase):
     def setUp(self):self.db=sqlite3.connect(':memory:');self.state=GuildQuestProgress(self.db)

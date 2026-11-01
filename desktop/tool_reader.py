@@ -326,9 +326,13 @@ def discover_scene(image,tess):
             if row.get('numbers'):
                 a,b,c,d=row['numbers'];row['numbers']=[a+box[0],b+box[1],c+box[0],d+box[1]]
         return regions
-    top=max(0,int(anchor['y']-height*.36));bottom=max(top+1,min(height,int(anchor['y']-height*.046)))
+    top=max(0,int(anchor['y']-height*.278));bottom=max(top+1,min(height,int(anchor['y']-height*.046)))
     regions=band((0,top,width,bottom),anchor);calls+=1
     bar_regions,used_calls=discover_bar_labels(image,tess,regions);calls+=used_calls
+    if not bar_regions and not any(r.get('numbers') for r in regions):
+        wide_top=max(0,int(anchor['y']-height*.36))
+        wider=band((0,wide_top,width,bottom),anchor);calls+=1
+        if any(r.get('numbers') for r in wider):regions=wider
     if regions or bar_regions:return (regions+bar_regions)[:MAX_TOOLS],{**anchor,'evidence':'visible durability bars + label band' if bar_regions else anchor['evidence']},calls
     # A fallback broad pass also locates a movable Place Mode button. It is a
     # search aid only, never evidence that the nearest utensil is active.
