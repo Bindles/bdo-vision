@@ -1,6 +1,6 @@
 """Optional, visible alchemy guild-mission progress. No inferred guild credit."""
 from collections import deque
-import io,json,math,re,time
+import io,json,math,re,time,subprocess
 from PIL import ImageOps,Image,ImageChops
 from ocr_runtime import run_ocr
 
@@ -119,7 +119,8 @@ def recognize_quest(image,tess):
             prepared=ImageOps.autocontrast(crop.convert('RGB').getchannel('R'))
             prepared=prepared.resize((prepared.width*3,prepared.height*3),Image.Resampling.LANCZOS)
             data=io.BytesIO();prepared.save(data,format='PNG')
-            result=run_ocr([tess,'stdin','stdout','--psm','7','-l','eng'],input=data.getvalue(),capture_output=True,timeout=min(1,remaining))
+            try:result=run_ocr([tess,'stdin','stdout','--psm','7','-l','eng'],input=data.getvalue(),capture_output=True,timeout=min(1,remaining))
+            except subprocess.TimeoutExpired:break
             header=result.stdout.decode('utf-8','replace').strip()[:240] if not result.returncode else ''
             folded=header.casefold()
             if 'guild' in folded and 'alchemy' in folded and any(w in folded for w in ('supp','mission','quest')):
@@ -136,7 +137,8 @@ def recognize_quest(image,tess):
                 remaining=deadline-time.monotonic()
                 if remaining<.15:break
                 data=io.BytesIO();variant.save(data,format='PNG')
-                response=run_ocr([tess,'stdin','stdout','--psm','6','-l','eng'],input=data.getvalue(),capture_output=True,timeout=min(1,remaining))
+                try:response=run_ocr([tess,'stdin','stdout','--psm','6','-l','eng'],input=data.getvalue(),capture_output=True,timeout=min(1,remaining))
+                except subprocess.TimeoutExpired:break
                 verified.append(parse_objectives(header+'\n'+response.stdout.decode('utf-8','replace')) if not response.returncode else [])
             if len(verified)==2:
                 right={r['key']:r for r in verified[1]}

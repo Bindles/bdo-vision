@@ -1,4 +1,4 @@
-import io,json,sqlite3,sys,tempfile,unittest
+import io,json,sqlite3,sys,tempfile,unittest,subprocess
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image,ImageDraw,ImageFont
@@ -10,6 +10,12 @@ def reading(current,target=600):return {'current':current,'target':target,'label
 
 
 class QuestParsingTests(unittest.TestCase):
+    def test_optional_caption_timeout_preserves_verified_guild_counter(self):
+        body=b'[Alchemy] Guild Supply Mission\nObtain Catalyst (184/600)'
+        success=type('Result',(),{'returncode':0,'stdout':body})()
+        with patch('guild_quest.run_ocr',side_effect=[success,success,subprocess.TimeoutExpired('engine',1)]),patch('guild_quest.guild_heading_crops',return_value=[Image.new('RGB',(200,20),'black')]):
+            result,_=recognize_quest(Image.new('RGB',(300,100),'black'),'engine')
+        self.assertEqual(result['current'],184)
     def test_daily_bonus_require_each_counter_to_agree(self):
         one='[Daily][Alchemy] Striving\nMake Oil (31/100)\n[Bonus] Skill Up for Alchemy\nMake Reagent (21/100)'
         two=one.replace('31/100','30/100')

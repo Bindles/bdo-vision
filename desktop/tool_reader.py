@@ -369,7 +369,7 @@ def discover_scene(image,tess):
     header_raw=ocr(header,tess,11);calls+=1;place=None
     for group in lines(words(header_raw)):
         if 'placemode' not in re.sub(r'\W','',' '.join(w['text'] for w in group)).casefold():continue
-        group=[w for w in group if re.search(r'place|mode',w['text'],re.I)]
+        group=[w for w in group if re.search(r'place|mode',w['text'],re.I)] or group
         place={'x':sum(w['x']+w['w']/2 for w in group)/len(group)/header_scale+header_box[0],
                'y':sum(w['y']+w['h']/2 for w in group)/len(group)/header_scale+header_box[1],
                'evidence':'Place Mode anchor'};break
