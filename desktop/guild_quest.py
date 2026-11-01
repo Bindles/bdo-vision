@@ -6,6 +6,42 @@ from ocr_runtime import run_ocr
 
 NUMBER=r'(?:[1-9]\d{0,2}(?:,\d{3})+|0|[1-9]\d{0,7})'
 PAIR=re.compile(r"(?<![\w,.?])("+NUMBER+r")\s*[:;]?\s*['‘’]?\s*/\s*/?\s*['‘’]?\s*("+NUMBER+r")(?![\w,.?])")
+OBJECTIVE=re.compile(r'\b(?:obtain|produce|make|craft|perform|talk|reach|defeat|collect)\b',re.I)
+
+
+def objective_block(lines,index):
+    block=[lines[index]]
+    for line in lines[index+1:index+4]:
+        if OBJECTIVE.search(line) or re.search(r'\[(?:bonus|daily|weekly|alchemy)\b',line,re.I):break
+        block.append(line)
+    return '\n'.join(block)
+
+
+def counter_in(text):
+    text=re.sub(r'(?m)^\s*/\s*[-–—]\s*(?=\d)','/',text)
+    pairs={(int(a.replace(',','')),int(b.replace(',',''))) for a,b in PAIR.findall(text)}
+    if len(pairs)!=1:return None
+    a,b=pairs.pop()
+    return (a,b) if 0<=a<=b<=10_000_000 and b else None
+
+
+def parse_objectives(text):
+    """Named Daily/Bonus objectives, independently scoped and bounded."""
+    lines=[s.strip() for s in str(text)[:6000].splitlines() if s.strip()];rows=[]
+    starts=[i for i,s in enumerate(lines) if re.search(r'\[(?:bonus|daily|weekly|alchemy|main|event)\b',s,re.I)]
+    for n,start in enumerate(starts):
+        header=lines[start];kind=re.search(r'\[(Daily|Bonus)\]',header,re.I)
+        if not kind or 'alchemy' not in header.casefold():continue
+        stop=starts[n+1] if n+1<len(starts) else len(lines)
+        scope=lines[start+1:stop]
+        for i,line in enumerate(scope):
+            if not OBJECTIVE.search(line):continue
+            block=objective_block(scope,i);pair=counter_in(block)
+            if not pair:continue
+            detail=re.sub(r'^[^\w]+','',PAIR.sub('',block).splitlines()[0]).strip().rstrip(' ()')
+            key=kind[1].casefold()+':'+re.sub(r'[^a-z]','',detail.casefold())[:100]
+            rows.append({'key':key,'kind':kind[1].title(),'label':header[:120],'objective':detail[:160],'current':pair[0],'target':pair[1]})
+    return rows[:8]
 
 
 def parse_quest_text(text):
@@ -18,7 +54,7 @@ def parse_quest_text(text):
         scope.append(line)
     objective=next((i for i,line in enumerate(scope[1:],1) if re.search(r'\b(?:obtain|produce|make|craft|perform)\b',line,re.I)),None)
     if objective is None:return None
-    text='\n'.join(scope[objective:objective+2])
+    text=objective_block(scope,objective)
     text=re.sub(r'(?<=\d)\s*[:;]\s*(?=/)','',text)
     text=re.sub(r"/\s*['‘’](\d[\d,]*)['‘’]",r'/\1',text)
     text=re.sub(r'(?m)^\s*/\s*[-–—]\s*(?=\d)','/',text)
@@ -29,7 +65,10 @@ def parse_quest_text(text):
     if not 0<=current<=target<=10_000_000 or target==0:return None
     heading=re.sub(r'^[^\w\[]+','',scope[0]).strip()
     detail=re.sub(r'^[^\w\[]+','',PAIR.sub('',text).splitlines()[0]).strip().rstrip(' ()')
-    return {'current':current,'target':target,'label':heading[:120],'objective':detail[:160]}
+    result={'current':current,'target':target,'label':heading[:120],'objective':detail[:160]}
+    remaining=re.search(r'Remaining\s*:\s*(\d{1,4})\s*min','\n'.join(scope),re.I)
+    if remaining:result['remaining_minutes']=int(remaining[1])
+    return result
 
 
 def guild_heading_crops(image):
@@ -49,7 +88,9 @@ def guild_heading_crops(image):
     result=[]
     for a,bottom in bands[:6]:
         box=mask.crop((0,a,mask.width,bottom)).getbbox()
-        if box:result.append(image.crop((max(0,box[0]-6),max(0,a-4),min(image.width,box[2]+6),min(image.height,bottom+4))))
+        if box:
+            source=(max(0,box[0]-6),max(0,a-4),min(image.width,box[2]+6),min(image.height,bottom+4))
+            crop=image.crop(source);crop.info['quest_box']=source;result.append(crop)
     return result[:4]
 
 
@@ -67,8 +108,10 @@ def recognize_quest(image,tess):
         text=result.stdout.decode('utf-8','replace')[:6000];texts.append(text);readings.append(parse_quest_text(text))
     a,b=readings
     agreed=a if a and b and (a['current'],a['target'])==(b['current'],b['target']) else None
-    if not agreed:
-        for crop in guild_heading_crops(image):
+    focused=[]
+    if not agreed or not (parse_objectives(texts[0]) and parse_objectives(texts[1])):
+        headings=guild_heading_crops(image)
+        for index,crop in enumerate(headings):
             remaining=deadline-time.monotonic()
             if remaining<.15:break
             prepared=ImageOps.autocontrast(crop.convert('RGB').getchannel('R'))
@@ -77,9 +120,29 @@ def recognize_quest(image,tess):
             result=run_ocr([tess,'stdin','stdout','--psm','7','-l','eng'],input=data.getvalue(),capture_output=True,timeout=min(1,remaining))
             header=result.stdout.decode('utf-8','replace').strip()[:240] if not result.returncode else ''
             folded=header.casefold()
-            if not ('guild' in folded and 'alchemy' in folded and any(w in folded for w in ('supp','mission','quest'))):continue
-            a,b=[parse_quest_text(header+'\n'+text) for text in texts]
-            if a and b and (a['current'],a['target'])==(b['current'],b['target']):agreed=a;break
+            if 'guild' in folded and 'alchemy' in folded and any(w in folded for w in ('supp','mission','quest')):
+                a,b=[parse_quest_text(header+'\n'+text) for text in texts]
+                if a and b and (a['current'],a['target'])==(b['current'],b['target']):agreed=a
+            if not re.search(r'\[(Daily|Bonus)\]',header,re.I) or 'alchemy' not in folded or 'quest_box' not in crop.info:continue
+            source=crop.info['quest_box'];stop=min(image.height,source[3]+120)
+            if index+1<len(headings) and 'quest_box' in headings[index+1].info:stop=min(stop,headings[index+1].info['quest_box'][1])
+            if stop-source[3]<12:continue
+            body=image.crop((max(0,source[0]-12),source[3],image.width,stop))
+            field=ImageOps.autocontrast(body.convert('L')).resize((body.width*3,body.height*3),Image.Resampling.LANCZOS)
+            verified=[]
+            for variant in (field,ImageOps.invert(field)):
+                remaining=deadline-time.monotonic()
+                if remaining<.15:break
+                data=io.BytesIO();variant.save(data,format='PNG')
+                response=run_ocr([tess,'stdin','stdout','--psm','6','-l','eng'],input=data.getvalue(),capture_output=True,timeout=min(1,remaining))
+                verified.append(parse_objectives(header+'\n'+response.stdout.decode('utf-8','replace')) if not response.returncode else [])
+            if len(verified)==2:
+                right={r['key']:r for r in verified[1]}
+                focused.extend(r for r in verified[0] if r['key'] in right and (r['current'],r['target'])==(right[r['key']]['current'],right[r['key']]['target']))
+    left={r['key']:r for r in parse_objectives(texts[0])};right={r['key']:r for r in parse_objectives(texts[1])}
+    objectives=[r for key,r in left.items() if key in right and (r['current'],r['target'])==(right[key]['current'],right[key]['target'])]
+    objectives=list({r['key']:r for r in [*objectives,*focused]}.values())[:8]
+    if objectives:agreed={**(agreed or {}),'objectives':objectives}
     return agreed,'\n\n'.join(texts)[:1200]
 
 
@@ -87,7 +150,7 @@ class GuildQuestProgress:
     def __init__(self,db):
         self.db=db;self.current=None;self.target=None;self.label='Alchemy guild mission';self.objective='';self.last_at=None
         self.near_sent=False;self.complete_sent=False;self.available=False;self.reason='No verified guild mission yet'
-        self.samples=deque(maxlen=8);self.pending=None
+        self.samples=deque(maxlen=8);self.pending=None;self.mission_deadline=None
         db.execute('CREATE TABLE IF NOT EXISTS guild_quest_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS guild_quest_history (id INTEGER PRIMARY KEY, saved_at REAL NOT NULL, label TEXT NOT NULL, current INTEGER NOT NULL, target INTEGER NOT NULL)');db.commit()
         row=db.execute('SELECT payload FROM guild_quest_state WHERE id=1').fetchone()
@@ -100,19 +163,21 @@ class GuildQuestProgress:
                     self.near_sent=bool(state.get('near_sent'));self.complete_sent=bool(state.get('complete_sent'))
                     stamp=state.get('last_at');self.last_at=float(stamp) if type(stamp) in (int,float) and math.isfinite(stamp) else None
                     self.reason='Last saved progress; waiting for a fresh visible counter'
+                    deadline=state.get('mission_deadline')
+                    if type(deadline) in (int,float) and math.isfinite(deadline):self.mission_deadline=deadline
             except (ValueError,TypeError,KeyError):pass
 
     def save(self):
         if self.current is None:
             with self.db:self.db.execute('DELETE FROM guild_quest_state WHERE id=1')
             return
-        state={key:getattr(self,key) for key in ('current','target','label','objective','last_at','near_sent','complete_sent')}
+        state={key:getattr(self,key) for key in ('current','target','label','objective','last_at','near_sent','complete_sent','mission_deadline')}
         with self.db:self.db.execute('INSERT INTO guild_quest_state VALUES (1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',(json.dumps(state),))
 
     def reset(self):
         if self.current is not None:
             with self.db:self.db.execute('INSERT INTO guild_quest_history(saved_at,label,current,target) VALUES (?,?,?,?)',(time.time(),self.label,self.current,self.target))
-        self.current=self.target=self.last_at=None;self.near_sent=self.complete_sent=False;self.samples.clear();self.pending=None
+        self.current=self.target=self.last_at=None;self.near_sent=self.complete_sent=False;self.samples.clear();self.pending=None;self.mission_deadline=None
         self.pause('Ready for the next alchemy guild mission');self.save()
 
     def pause(self,reason):
@@ -121,13 +186,16 @@ class GuildQuestProgress:
     def accept(self,reading,threshold=95,at=None):
         at=time.time() if at is None else at;a,b=reading['current'],reading['target']
         if type(a) is not int or type(b) is not int or not 0<=a<=b<=10_000_000 or not b:return []
+        minutes=reading.get('remaining_minutes');deadline=at+minutes*60 if type(minutes) is int and 0<=minutes<=1440 else None
         if self.current is not None and (b!=self.target or a<self.current):
             candidate=self.pending
-            if self.complete_sent and candidate and candidate[1]==b and candidate[0]<=a and 1<=at-candidate[2]<=60:self.reset()
+            timer_reset=deadline is not None and self.mission_deadline is not None and deadline>self.mission_deadline+120
+            if (self.complete_sent or timer_reset) and candidate and candidate[1]==b and candidate[0]<=a and 1<=at-candidate[2]<=60:self.reset()
             else:
                 self.pending=(a,b,at);self.pause('Counter decreased or target changed. Confirm the new quest, or use NEXT QUEST.');return []
         self.pending=None;changed=(a,b)!=(self.current,self.target)
         self.current=a;self.target=b;self.label=str(reading.get('label','Alchemy guild mission'))[:120];self.objective=str(reading.get('objective',''))[:160];self.last_at=at
+        if deadline is not None:self.mission_deadline=deadline
         self.available=True;self.reason='Verified visible mission counter'
         if not self.samples or self.samples[-1][1]!=a:self.samples.append((at,a))
         alerts=[];threshold=max(1,min(99,int(threshold)))
