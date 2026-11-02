@@ -36,6 +36,7 @@ class LootTracker:
         self.feed=tk.StringVar(value=settings.get('loot_feed','Item Drop logs'))
         self.crafting=tk.BooleanVar(value=bool(settings.get('craft_tracking',False)))
         self.craft_economy=settings.get('craft_economy',{})
+        self.platform_preferences=settings.get('platform_preferences',{})
         self.track_rare=tk.BooleanVar(value=bool(settings.get('track_rare',True)))
         self.interval=tk.StringVar(value=str(settings.get('loot_interval',2)))
         self.enabled=tk.BooleanVar(value=bool(settings.get('loot_enabled',False) and self.region))
@@ -59,7 +60,7 @@ class LootTracker:
         self.root.after(250,self.poll)
 
     def settings(self):
-        return {'craft_economy':self.craft_economy,'loot_region':self.region,'item_drop_region':self.region,'rare_drop_region':self.rare_region,'loot_enabled':self.enabled.get(),'loot_feed':self.feed.get(),'craft_tracking':self.crafting.get(),'track_rare':self.track_rare.get(),'loot_interval':self.safe_interval(),'record_loot':self.recording.get(),'share_crafting_loot':self.share_loot.get(),'loot_diagnostics':self.diagnostics.get(),**self.guild.settings()}
+        return {'platform_preferences':self.platform_preferences,'craft_economy':self.craft_economy,'loot_region':self.region,'item_drop_region':self.region,'rare_drop_region':self.rare_region,'loot_enabled':self.enabled.get(),'loot_feed':self.feed.get(),'craft_tracking':self.crafting.get(),'track_rare':self.track_rare.get(),'loot_interval':self.safe_interval(),'record_loot':self.recording.get(),'share_crafting_loot':self.share_loot.get(),'loot_diagnostics':self.diagnostics.get(),**self.guild.settings()}
 
     def safe_interval(self):
         try:return max(.5,min(30,float(self.interval.get())))
@@ -94,7 +95,7 @@ class LootTracker:
         picker=ttk.Combobox(options,style='Vision.TCombobox',textvariable=self.interval,values=('0.5','1','2','3','5','10'),state='readonly',width=4);picker.pack(side='left');picker.bind('<<ComboboxSelected>>',lambda e:self.toggle())
         tk.Label(self.setup_frame,text='For grinding, Text feed + the personal “You have obtained…” panel retains drops longer. Select one feed only. Keep at least 6–8 complete rows visible. Crafting mode labels captured items as craft output.',bg=c['bg'],fg=c['muted'],font=('Segoe UI',9),wraplength=880,justify='left').pack(anchor='w',pady=(10,5))
         ttk.Checkbutton(self.setup_frame,text='Save OCR diagnostic images locally (for troubleshooting)',variable=self.diagnostics,command=self.app.save_quietly,style='Vision.TCheckbutton').pack(anchor='w',pady=(0,8))
-        if self.region:self.setup_frame.pack_forget()
+        self.setup_frame.pack_forget()
         tk.Label(main,textvariable=self.capture_state,bg=c['bg'],fg=c['bright'],font=('Segoe UI Semibold',10)).pack(anchor='w')
         tk.Label(main,textvariable=self.status,bg=c['bg'],fg=c['secondary'],wraplength=880,justify='left').pack(anchor='w',pady=(5,12))
         tk.Label(main,textvariable=self.last_read,bg=c['panel'],fg=c['text'],font=('Segoe UI Semibold',10),padx=12,pady=8,wraplength=850,justify='left').pack(fill='x')
@@ -127,6 +128,8 @@ class LootTracker:
         self.silver.build(tabs)
         self.grind.build(tabs)
         self.guild.build(tabs)
+        from platform_home import PlatformHome
+        self.home=PlatformHome(self,tabs)
         reader=tk.Frame(tabs,bg=c['bg']);tabs.add(reader,text='OCR reader')
         self.preview=tk.Label(reader,bg=c['panel'],fg=c['muted'],text='Latest capture will appear here.');self.preview.pack(fill='x',pady=8)
         self.debug_text=tk.Text(reader,height=10,bg=c['panel'],fg=c['text'],font=('Consolas',10),wrap='word',relief='flat',state='disabled');self.debug_text.pack(fill='both',expand=True)
@@ -137,8 +140,10 @@ class LootTracker:
         tabs.select(self.silver.frame)
 
     def toggle_setup(self):
-        if self.setup_frame.winfo_ismapped():self.setup_frame.pack_forget()
-        else:self.setup_frame.pack(fill='x',pady=(0,12))
+        if self.setup_frame.winfo_ismapped():
+            self.setup_frame.pack_forget();self.tracker_setup_button.configure(text='CAPTURE SETUP')
+        else:
+            self.setup_frame.pack(fill='x',pady=(0,12));self.tracker_setup_button.configure(text='HIDE SETUP')
 
     def refresh(self):
         key=(self.ledger.revision,time.strftime('%Y-%m-%d'))
@@ -385,7 +390,7 @@ class LootTracker:
         self.refresh()
 
     def close(self):
-        self.closed=True;self.generation+=1;self.guild.close();self.capture_clock.save();self.silver.close();self.insights.close();self.ledger.close()
+        self.closed=True;self.generation+=1;self.guild.close();self.capture_clock.tick(False,'Application closing');self.capture_clock.save();self.silver.close();self.insights.close();self.ledger.close()
 
     def planner_loot_snapshot(self):
         prices=self.insights.prices

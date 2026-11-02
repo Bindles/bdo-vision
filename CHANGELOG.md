@@ -1,5 +1,14 @@
 # BDO Vision Lite changelog
 
+## 1.13.0-rc.1 · integrated platform candidate
+
+- Unified Home with reader/session states, daily goals and persistent deduplicated milestones; collapsed occasional capture setup.
+- Linked recipe session output, existing exact quotes and planner yield/tax/expense assumptions; frozen receipts and bounded gross/net graphs.
+- Guarded numeric OCR/cache against fresh context conflicts and suspicious drops without inventing digits or adding regular OCR passes.
+- Added reviewed, deduplicated Fairy journal receipts; retained unknown kills and separate collection ownership.
+- Reduced repeated Lite-mode work, used SQLite Home aggregates and bounded shared run history; no additional runtime dependency.
+- Isolated development/test histories and documented platform editing contracts in handbook chapter 19.
+
 ## 1.12.1-rc.1 · OCR inspection and developer edition
 
 - Added opt-in Tool and Quest OCR image/text inspection with no independent capture loop or screenshot logging.
