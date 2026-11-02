@@ -20,7 +20,8 @@ class SilverLooted:
 
     def build(self,tabs):
         self._rendered_key=None
-        c=self.tracker.app.colors;self.frame=frame=tk.Frame(tabs,bg=c['bg'],padx=16,pady=12);tabs.add(frame,text='Silver')
+        from ui_scroll import notebook_page
+        c=self.tracker.app.colors;self.frame,frame=notebook_page(tabs,'Silver',c)
         controls=tk.Frame(frame,bg=c['bg']);controls.pack(fill='x')
         picker=ttk.Combobox(controls,style='Vision.TCombobox',textvariable=self.scope,values=('Today','Timed session','All recorded'),state='readonly',width=18);picker.pack(side='left');picker.bind('<<ComboboxSelected>>',lambda e:self.refresh())
         self.tracker.app.text_button(controls,'REFRESH MARKET MATCHES',lambda:self.tracker.insights.prices.refresh_async(force=True)).pack(side='left',padx=12)

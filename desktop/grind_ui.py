@@ -51,7 +51,8 @@ class GrindTracker:
         self.insights.session.db.execute('CREATE TABLE IF NOT EXISTS grind_details (session TEXT PRIMARY KEY, spot TEXT NOT NULL, goal INTEGER NOT NULL)');self.insights.session.db.commit()
 
     def build(self,tabs):
-        c=self.tracker.app.colors;self.frame=frame=tk.Frame(tabs,bg=c['bg'],padx=16,pady=14);tabs.add(frame,text='Grind')
+        from ui_scroll import notebook_page
+        c=self.tracker.app.colors;self.frame,frame=notebook_page(tabs,'Grind',c)
         top=tk.Frame(frame,bg=c['bg']);top.pack(fill='x')
         for title,var,width in [('SPOT / ROUTE',self.spot,27),('TREASURE PURSUIT · OPTIONAL',self.target,28),('GOAL',self.goal,5)]:
             field=tk.Frame(top,bg=c['bg']);field.pack(side='left',fill='x',expand=title!='GOAL',padx=(0,12))

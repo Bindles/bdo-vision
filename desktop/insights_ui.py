@@ -32,7 +32,8 @@ class LootInsights:
 
     def build(self,notebook):
         c=self.tracker.app.colors
-        self.frame=frame=tk.Frame(notebook,bg=c['bg'],padx=12,pady=12);notebook.add(frame,text='Insights')
+        from ui_scroll import notebook_page
+        self.frame,frame=notebook_page(notebook,'Insights',c)
         controls=tk.Frame(frame,bg=c['bg']);controls.pack(fill='x')
         scope=ttk.Combobox(controls,style='Vision.TCombobox',textvariable=self.scope,values=('Today','Timed session'),state='readonly',width=16);scope.pack(side='left',padx=(0,10));scope.bind('<<ComboboxSelected>>',lambda e:self.refresh())
         self.tracker.app.action(controls,'START NEW SESSION',self.start).pack(side='left')
@@ -142,7 +143,8 @@ class LootInsights:
 
     def build_sessions(self,notebook):
         c=self.tracker.app.colors
-        frame=self.sessions_frame=tk.Frame(notebook,bg=c['bg'],padx=12,pady=10);notebook.add(frame,text='Sessions')
+        from ui_scroll import notebook_page
+        self.sessions_frame,frame=notebook_page(notebook,'Sessions',c)
         fields=tk.Frame(frame,bg=c['bg']);fields.pack(fill='x')
         for label,var,width in [('Session name',self.session_name,24),('Treasure target names (comma-separated)',self.targets,36)]:
             field=tk.Frame(fields,bg=c['bg']);field.pack(side='left',fill='x',expand=True,padx=(0,10));tk.Label(field,text=label,bg=c['bg'],fg=c['secondary'],font=('Segoe UI',9)).pack(anchor='w');ttk.Entry(field,textvariable=var,width=width,style='Vision.TEntry').pack(fill='x',pady=(4,0))

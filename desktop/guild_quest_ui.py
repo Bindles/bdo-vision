@@ -40,14 +40,8 @@ class GuildQuestTracker:
         except (ValueError,TypeError):return 95
 
     def build(self,tabs):
-        c=self.app.colors;self.frame=outer=tk.Frame(tabs,bg=c['bg']);tabs.add(outer,text='Quests')
-        canvas=tk.Canvas(outer,bg=c['bg'],highlightthickness=0,takefocus=True)
-        scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);scroll.pack(side='right',fill='y')
-        canvas.configure(yscrollcommand=scroll.set);canvas.pack(side='left',fill='both',expand=True)
-        frame=tk.Frame(canvas,bg=c['bg'],padx=20,pady=16);content=canvas.create_window(0,0,window=frame,anchor='nw')
-        frame.bind('<Configure>',lambda e:canvas.configure(scrollregion=canvas.bbox('all')))
-        canvas.bind('<Configure>',lambda e:canvas.itemconfigure(content,width=e.width))
-        canvas.bind('<Next>',lambda e:canvas.yview_scroll(1,'pages'));canvas.bind('<Prior>',lambda e:canvas.yview_scroll(-1,'pages'))
+        from ui_scroll import notebook_page
+        c=self.app.colors;self.frame,frame=notebook_page(tabs,'Quests',c)
         row=tk.Frame(frame,bg=c['bg']);row.pack(fill='x')
         ttk.Checkbutton(row,text='Track Guild / Daily / Bonus quests',variable=self.enabled,command=self.toggle,style='Vision.TCheckbutton').pack(side='left')
         ttk.Checkbutton(row,text='Sound alerts',variable=self.sound,command=self.app.save_quietly,style='Vision.TCheckbutton').pack(side='right')

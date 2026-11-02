@@ -12,6 +12,8 @@ The compact header retains capture/recording state; detailed capture instruction
 
 `desktop/main_ui.py` constructs the compact 380×560 timer and exposes existing controller widget attributes. Advanced controls expand inside the same scrolling canvas; they do not resize the window. The detailed activity workspace defaults to 860×650. Shared buttons use six pixels of vertical padding (five for flat actions). Tool/debug windows open smaller while the full image remains inspectable. The source no longer mixes the main layout construction into OCR/controller code.
 
+Silver, Grind, Insights, Sessions and Quests use `ui_scroll.notebook_page`. The returned outer frame remains the direct notebook child for navigation/visibility checks; controls live in the returned scrollable content. This prevents lower tables/footnotes disappearing at smaller heights. Its outer frame exposes `page_canvas` and `page_content` for geometry verification. Wheel input over a table remains assigned to that table. Other page margins/labels scroll the whole page.
+
 ## Home and quiet progress
 
 `desktop/platform_home.py` owns the scrollable overview. It reads the existing tool status, capture status, quest model and recording session. It does not start a reader. Lite Use is explicit, including why loot and quests are paused. A session whose switch is on while capture is unavailable is described as armed with excluded time.
