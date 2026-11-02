@@ -14,7 +14,7 @@ from tracking_core import ReadingGate, remaining_at, align_to_capture, estimate_
 from spatial_ocr import tsv_candidates, choose_spatial_pair
 from ocr_runtime import run_ocr
 from tool_reader import AutomaticToolReader
-from ocr_debug import OCRReaderView,label_montage,preview_image
+from ocr_debug import OCRReaderView,label_montage,preview_image,source_image
 from tool_status import ToolStatus,estimate_durability
 from windows_bdo import foreground_bdo_capture_bounds
 
@@ -328,7 +328,7 @@ class App:
   debug_token=self.tool_debug.token();debug_frames=[]
   def diagnostic(crops,observations,scene):
    if self.tool_debug.token()==debug_token and debug_token is not None:
-    debug_frames[:]=[preview_image(scene) if scene is not None else label_montage(crops)]
+    debug_frames[:]=[source_image(scene) if scene is not None else label_montage(crops)]
   reader.diagnostic=diagnostic if debug_token is not None else None
   def work():
    try:
@@ -338,7 +338,7 @@ class App:
      if foreground_bdo_capture_bounds()!=bounds:raise RuntimeError('BDO moved or lost focus; waiting to reacquire tool labels')
      image=ImageGrab.grab(bbox=box,all_screens=True)
      if debug_token is not None and self.tool_debug.token()==debug_token:
-      preview=preview_image(image);observed=time.time()
+      preview=source_image(image);observed=time.time()
       self.root.after(0,lambda:self.tool_debug.show(debug_token,preview,'Capture received. Recognition in progress; this image remains available if OCR times out.',observed))
      return image
     captured_at=time.time();captured_mono=time.monotonic()
@@ -359,6 +359,7 @@ class App:
   if self.scan_button:self.scan_button.configure(state='normal',text='◎  SCAN & TRACK')
   if reader is self.tool_reader:self.set_tool_stage('error',message)
   self.tool_debug.paused(message)
+  if getattr(reader,'last_failure_trace',''):self.tool_debug.paused(message+'\nPARTIAL OCR OUTPUT:\n'+reader.last_failure_trace)
 
  def finish_tools(self,report,reader,automatic,captured_at,captured_mono):
   self.busy=False
