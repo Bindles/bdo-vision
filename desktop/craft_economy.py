@@ -80,7 +80,7 @@ class SessionCostView:
         self.tracker=tracker;self.last_key=None;c=tracker.app.colors
         self.frame=tk.Frame(parent,bg=c['panel'],padx=12,pady=12);self.frame.pack(fill='x',pady=10)
         tk.Label(self.frame,text='RECIPE-LINKED SESSION PROFIT',bg=c['panel'],fg=c['bright'],font=('Segoe UI Semibold',12)).pack(anchor='w')
-        self.text=tk.StringVar();tk.Label(self.frame,textvariable=self.text,bg=c['panel'],fg=c['text'],wraplength=810,justify='left').pack(anchor='w',pady=8)
+        self.text=tk.StringVar();tk.Label(self.frame,textvariable=self.text,bg=c['panel'],fg=c['text'],font=('Segoe UI',10),wraplength=810,justify='left').pack(anchor='w',pady=8)
         self.materials=ttk.Treeview(self.frame,columns=('name','quantity','price'),show='headings',height=4,style='Loot.Treeview')
         for name,title,width in [('name','INGREDIENT',340),('quantity','MODELED QUANTITY',150),('price','UNIT SILVER',130)]:
             self.materials.heading(name,text=title);self.materials.column(name,width=width,minwidth=60)

@@ -1,12 +1,14 @@
 # 19. Integrated platform workflows
 
-This chapter describes the 1.13.0-rc.1 candidate. Read [architecture](02-architecture.md), [storage](04-state-storage.md), [tools](06-tools.md), [economics](09-economy.md) and [bridge security](10-bridge-security.md) for the underlying contracts. The candidate keeps the existing Python/Tk runtime and Tesseract reader; the native experiment is not silently substituted.
+This chapter describes the 1.13.0-rc.2 candidate. Read [architecture](02-architecture.md), [storage](04-state-storage.md), [tools](06-tools.md), [economics](09-economy.md) and [bridge security](10-bridge-security.md) for the underlying contracts. The candidate keeps the existing Python/Tk runtime and Tesseract reader; the native experiment is not silently substituted.
 
 ## One source of observations
 
 BDO visibility and reader gates come before recognition. Accepted item events enter `LootLedger`; goals, graphs, silver, sessions and the optional Fairy adapter consume those events. A graph must never manufacture loot, complete a quest or imply owned treasure. Tool durability and guild counters have their own verified models because they are not inventory observations.
 
 The native main navigation opens Home, Workshop, Grind or Loot Reader in the same activity window. Gear, Quests and Fairy remain directly accessible. `App.open_activity` is the route map; adding a label without updating that map creates a dead destination. The Capture Setup section starts collapsed, with a visible toggle. Setup is an occasional task, not half of every working screen.
+
+The compact header retains capture/recording state; detailed capture instructions and last-item evidence live in Live. Workshop and Home support mouse-wheel and Page Up/Down navigation. `ui_scroll.enable_page_wheel` scopes wheel input to canvas descendants and leaves tables/text/comboboxes to their own handlers. Nested economics tabs use the existing `Loot.TNotebook` theme.
 
 ## Home and quiet progress
 

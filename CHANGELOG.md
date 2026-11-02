@@ -1,6 +1,6 @@
 # BDO Vision Lite changelog
 
-## 1.13.0-rc.1 · integrated platform candidate
+## 1.13.0-rc.2 · integrated platform candidate
 
 - Unified Home with reader/session states, daily goals and persistent deduplicated milestones; collapsed occasional capture setup.
 - Linked recipe session output, existing exact quotes and planner yield/tax/expense assumptions; frozen receipts and bounded gross/net graphs.

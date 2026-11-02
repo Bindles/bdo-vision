@@ -1,4 +1,6 @@
-# BDO Vision 1.13.0-rc.1 - Integrated workspace and guarded tool readings
+# BDO Vision 1.13.0-rc.2 - Integrated workspace and guarded tool readings
+
+Visual review reduced repeated header detail, moved OCR-specific instructions/readouts into Live, kept recording state visible globally, renamed the populated Crafts page to Workshop, applied the shared dark-purple tab style to nested economics panels, and increased economic explanation typography.
 
 Home brings reader availability, session state, a daily recorded-unit goal and persistent quiet milestones together. Capture Setup starts collapsed. Workshop links accepted session output to the existing recipe and exact market quotes, applies the planner's yield/tax/expense model, and shows modeled net value, ingredients, observed/excluded time and a bounded gross/net graph. Finished crafting sessions freeze those assumptions. Manual daily estimates remain a separate scope. Material consumption is yield-based, not verified inventory usage; missing prices withhold profit.
 

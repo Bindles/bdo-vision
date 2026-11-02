@@ -28,7 +28,7 @@ class CraftDashboard:
         self.note=tk.StringVar()
         self.market=tk.StringVar(value='Market valuation appears as quotes become available.')
         tk.Label(self.frame,textvariable=self.market,bg=c['bg'],fg=c['bright'],font=('Segoe UI Semibold',11),wraplength=820,justify='left').pack(anchor='w',pady=8)
-        scopes=ttk.Notebook(self.frame);scopes.pack(fill='x',pady=8)
+        scopes=ttk.Notebook(self.frame,style='Loot.TNotebook');scopes.pack(fill='x',pady=8)
         self.recipe_frame=tk.Frame(scopes,bg=c['bg']);scopes.add(self.recipe_frame,text='Recipe session profit')
         manual_frame=tk.Frame(scopes,bg=c['bg'],padx=10,pady=10);scopes.add(manual_frame,text='Manual daily estimate')
         tk.Label(manual_frame,text='Independent daily budget estimate. Do not add this to session profit.',bg=c['bg'],fg=c['secondary'],wraplength=800,justify='left').pack(anchor='w',pady=8)

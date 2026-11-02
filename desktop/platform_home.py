@@ -41,6 +41,8 @@ class PlatformHome:
         content.bind('<Configure>',lambda event:canvas.configure(scrollregion=canvas.bbox('all')))
         canvas.bind('<Configure>',lambda event:canvas.itemconfigure(window,width=event.width))
         canvas.bind('<Next>',lambda event:canvas.yview_scroll(1,'pages'));canvas.bind('<Prior>',lambda event:canvas.yview_scroll(-1,'pages'))
+        from ui_scroll import enable_page_wheel
+        enable_page_wheel(canvas)
         tk.Label(content,text='YOUR VISION WORKSPACE',bg=c['bg'],fg=c['text'],font=('Segoe UI Semibold',21)).pack(anchor='w')
         self.mode=tk.StringVar();tk.Label(content,textvariable=self.mode,bg=c['panel2'],fg=c['bright'],padx=12,pady=10,wraplength=850,justify='left').pack(fill='x',pady=(10,14))
         nav=tk.Frame(content,bg=c['bg']);nav.pack(fill='x')
