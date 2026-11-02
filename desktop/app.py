@@ -322,6 +322,15 @@ class App:
    if wanted:self.tool_empty.place_forget()
    else:self.tool_empty.place(relx=.5,rely=.55,anchor='center')
 
+ def wait_for_tool_capture(self,tess,deadline):
+  if self.bdo_foreground():self.capture_tools(tess,False);return
+  if time.monotonic()>=deadline:
+   self.busy=False
+   if self.scan_button:self.scan_button.configure(state='normal',text='◎  SCAN & TRACK')
+   self.set_tool_stage('paused','No game capture taken: BDO did not come to the front. Press READ NOW and switch to BDO.');return
+  self.set_tool_stage('waiting','Waiting for BDO in front; no OCR runs until the game is visible.')
+  self.root.after(250,lambda:self.wait_for_tool_capture(tess,deadline))
+
  def capture_tools(self,tess,automatic=False):
   self.set_tool_stage('reading','Checking visible tool labels and durability. Loot recording remains independent.')
   reader=self.tool_reader;interval=self.safe_scan_interval()
@@ -788,7 +797,8 @@ class App:
      self.status.set('Switch to BDO now — finding visible tools in 3 seconds…')
      self.set_tool_stage('waiting','Switch to BDO. Reading starts in 3 seconds.')
     if self.scan_button:self.scan_button.configure(state='disabled',text='FINDING TOOLS…')
-    self.root.after(3000 if delayed else 1,lambda:self.capture_tools(tess,automatic))
+    if delayed and not automatic:self.root.after(3000,lambda:self.wait_for_tool_capture(tess,time.monotonic()+12))
+    else:self.root.after(1,lambda:self.capture_tools(tess,automatic))
     return
    x,y,w,h=[int(v.get()) for v in self.region]
    if w<3 or h<3:raise ValueError('Select a valid capture region.')
