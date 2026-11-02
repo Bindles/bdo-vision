@@ -51,3 +51,7 @@ must become the new explicit default, with incomplete quotes visible.
 
 This is a scoped structural cleanup, not a claim that the entire codebase was cut
 in half or that FPS, total memory, or OCR accuracy improved by a measured percentage.
+
+## Follow-through in the crafting expansion
+
+The Research profit form now delegates to Studio and no longer exposes separate sale-price/tax/yield arithmetic. Its saved historical snapshots remain preserved. Region changes rerender crafting using the selected region. Recipes are no longer mutated with a second sell-price field. The source catalog uses one recipe per line for reviewable diffs; shared metadata is formatted for editing, while delivery HTML is compacted by the builder.
