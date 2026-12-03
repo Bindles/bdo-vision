@@ -1,9 +1,32 @@
 """Compact live dashboard, with settings reachable even when click-through is on."""
 import tkinter as tk
 from tkinter import ttk
-from game_overlay import OverlaySurface, label, button, INK, PANEL, LINE, MUTED, VIOLET, TEAL, GOLD
+from game_overlay import (OverlaySurface, accent_rail, label, button, INK, PANEL,
+                          LINE, TEXT, MUTED, VIOLET, TEAL, GOLD)
 from overlay_layout import preferences, compact_silver
 from tracking_core import CraftPhase
+
+
+DOCK_ACTION = '#211934'
+LIVE_WASH = '#132a2c'
+IDLE_WASH = '#211b30'
+CAUTION_WASH = '#30251f'
+
+
+def hud_text(parent, text, size, color=TEXT, *, strong=False, numeric=False):
+    family = 'Cascadia Mono' if numeric else 'Segoe UI Semibold' if strong else 'Segoe UI'
+    return tk.Label(parent, text=text, fg=color, bg=parent.cget('bg'),
+                    font=(family, -size), anchor='w', padx=0, pady=0, bd=0, highlightthickness=0)
+
+
+def hud_button(parent, text, command, *, primary=False, padding=8):
+    return tk.Button(parent, text=text, command=command,
+                     bg=DOCK_ACTION if primary else parent.cget('bg'),
+                     fg=VIOLET if primary else TEXT,
+                     activebackground='#3d2d59', activeforeground=TEXT,
+                     relief='flat', bd=0, highlightthickness=0,
+                     font=('Segoe UI Semibold', -11), padx=padding, pady=4,
+                     takefocus=False, cursor='hand2')
 
 
 class LiveHUD:
@@ -13,36 +36,95 @@ class LiveHUD:
         wide = self.options['density'] == 'Comfortable';self.width = 380 if wide else 320
         self.surface = OverlaySurface(self.app.root, 'Vision · Grind overlay', (self.width, 284 if wide else 268), self.options, self.save_position)
         body = self.surface.body
-        rail = tk.Frame(body, bg=VIOLET, height=2);rail.pack(fill='x')
-        head = tk.Frame(body, bg=INK);head.pack(fill='x', padx=12, pady=(3, 2))
-        brand = label(head, '◇  VISION / GRIND', 9, VIOLET);brand.pack(side='left')
-        button(head, '×', self.dismiss).pack(side='right')
-        button(head, 'CRAFT', self.app.show_dock_craft, TEAL).pack(side='right')
-        button(head, 'SETUP', self.live.settings).pack(side='right')
-        dock = button(head, 'APPS', self.open_apps)
-        dock.pack(side='right')
-        self.apps_button = dock
-        self.surface.draggable(head, brand)
+        accent_rail(body, self.width - 2)
+        head = tk.Frame(body, bg=INK)
+        head.pack(fill='x', padx=10, pady=(7, 5))
+        mark = hud_text(head, '◆', 13, VIOLET)
+        mark.pack(side='left', padx=(0, 6))
+        self.brand = hud_text(head, 'Vision', 14, strong=True)
+        self.brand.pack(side='left')
+        self.mode = hud_text(head, 'GRIND', 9, MUTED, strong=True)
+        self.mode.pack(side='left', padx=(6, 0))
+        hud_button(head, '×', self.dismiss, padding=5).pack(side='right')
+        self.craft_button = hud_button(head, 'Craft', self.app.show_dock_craft, primary=True)
+        self.craft_button.pack(side='right', padx=(2, 3))
+        self.setup_button = hud_button(head, 'Setup', self.live.settings)
+        self.setup_button.pack(side='right')
+        self.apps_button = hud_button(head, 'Apps', self.open_apps)
+        self.apps_button.pack(side='right')
+        self.surface.draggable(head, mark, self.brand, self.mode)
         self.surface.follow=self.follow_panels
-        self.surface.feedback = lambda text:brand.configure(text=text)
-        self.status = label(body, 'READY · Start a grind run', 9, TEAL, anchor='w');self.status.pack(fill='x', padx=12)
-        metrics = tk.Frame(body, bg=INK);metrics.pack(fill='x', padx=12, pady=(5, 3))
-        metrics.columnconfigure(0, weight=1);metrics.columnconfigure(1, weight=1)
-        self.value_label=label(metrics, 'RECORDED VALUE', 8, MUTED);self.value_label.grid(row=0, column=0, sticky='w')
-        self.rate_label=label(metrics, 'SILVER / OBSERVED H', 8, MUTED);self.rate_label.grid(row=0, column=1, sticky='w', padx=(8, 0))
-        self.value = label(metrics, '—', 24 if wide else 22);self.value.grid(row=1, column=0, sticky='w')
-        self.rate = label(metrics, '—', 18, TEAL);self.rate.grid(row=1, column=1, sticky='w', padx=(8, 0))
-        self.goal = label(body, 'Set a silver goal in Grind', 9, MUTED, anchor='w');self.goal.pack(fill='x', padx=12)
-        self.bar = tk.Canvas(body, height=3, bg=LINE, highlightthickness=0);self.bar.pack(fill='x', padx=12, pady=(4, 7))
-        self.fill = self.bar.create_rectangle(0, 0, 0, 3, fill=TEAL, outline='')
-        self.latest = label(body, 'Latest drop · Waiting for accepted loot', 9, VIOLET, anchor='w');self.latest.pack(fill='x', padx=12)
-        self.guild = label(body, 'Guild quest / no verified snapshot', 9, GOLD, anchor='w');self.guild.pack(fill='x', padx=12)
-        self.time = label(body, 'Observed —  /  excluded —', 8, MUTED, anchor='w');self.time.pack(fill='x', padx=12, pady=(4, 0))
-        footer = tk.Frame(body, bg=PANEL);footer.pack(fill='x', side='bottom')
-        self.pause = button(footer, 'PAUSE / RESUME', self.live.grind.pause, TEAL);self.pause.pack(side='left', padx=5)
-        button(footer, 'TRACKING', lambda:self.app.show_timer(toggle=True)).pack(side='right',padx=5)
-        button(footer, 'GRIND', lambda:self.app.open_activity('grind',toggle=True)).pack(side='right')
+        self.surface.feedback = self.drag_feedback
+
+        state = tk.Frame(body, bg=IDLE_WASH, padx=8, pady=4)
+        state.pack(fill='x', padx=10)
+        self.state = state
+        self.dot = hud_text(state, '●', 9, VIOLET)
+        self.dot.pack(side='left', padx=(0, 6))
+        self.status = hud_text(state, 'READY · Start a grind run', 11, VIOLET, strong=True)
+        self.status.pack(side='left', fill='x', expand=True)
+
+        metrics = tk.Frame(body, bg=INK)
+        metrics.pack(fill='x', padx=10, pady=7)
+        metrics.columnconfigure((0, 1), weight=1, uniform='metrics')
+        self.value_label, self.value = self.metric(metrics, 0, 'RECORDED VALUE', TEXT, wide)
+        self.rate_label, self.rate = self.metric(metrics, 1, 'SILVER / OBSERVED H', TEAL, wide)
+
+        progress = tk.Frame(body, bg=INK)
+        progress.pack(fill='x', padx=11, pady=(0, 7))
+        self.goal = hud_text(progress, 'Set a silver goal in Grind', 11, MUTED)
+        self.goal.pack(fill='x')
+        self.bar = tk.Canvas(progress, height=4, bg=LINE, bd=0, highlightthickness=0)
+        self.bar.pack(fill='x', pady=(4, 0))
+        self.fill = self.bar.create_rectangle(0, 0, 0, 4, fill=VIOLET, outline='')
+
+        signals = tk.Frame(body, bg=PANEL, padx=8, pady=5)
+        signals.pack(fill='x', padx=10)
+        self.latest_caption, self.latest = self.detail(signals, 0, 'LOOT', 'Waiting for accepted loot', TEXT)
+        _, self.guild = self.detail(signals, 1, 'QUEST', 'No verified snapshot', GOLD)
+        _, self.time = self.detail(signals, 2, 'TIME', 'Observed —  /  excluded —', MUTED)
+        footer = tk.Frame(body, bg=INK)
+        footer.pack(fill='x', side='bottom', padx=10, pady=(2, 5))
+        self.pause = hud_button(footer, 'PAUSE / RESUME', self.live.grind.pause, primary=True)
+        self.pause.pack(side='left')
+        self.tracking_button = hud_button(footer, 'Tracking', lambda:self.app.show_timer(toggle=True))
+        self.tracking_button.pack(side='right')
+        self.grind_button = hud_button(footer, 'Grind', lambda:self.app.open_activity('grind',toggle=True))
+        self.grind_button.pack(side='right')
         self.key = None;self.surface.place();self.shown = self.surface.show()
+
+    @staticmethod
+    def metric(parent, column, title, color, wide):
+        card = tk.Frame(parent, bg=PANEL, highlightbackground=LINE, highlightthickness=1, padx=9, pady=6)
+        card.grid(row=0, column=column, sticky='nsew', padx=(0, 3) if column == 0 else (3, 0))
+        caption = hud_text(card, title, 10, MUTED, strong=True)
+        caption.pack(fill='x')
+        value = hud_text(card, '—', 25 if wide else 23, color, numeric=True)
+        value.pack(pady=(3, 0), fill='x')
+        return caption, value
+
+    @staticmethod
+    def detail(parent, row, title, value, color):
+        caption = hud_text(parent, title, 9, MUTED, strong=True)
+        caption.grid(row=row, column=0, sticky='w', padx=(0, 8), pady=1)
+        field = hud_text(parent, value, 11, color)
+        field.grid(row=row, column=1, sticky='ew', pady=1)
+        parent.columnconfigure(1, weight=1)
+        return caption, field
+
+    def drag_feedback(self, text):
+        if text == '◇  VISION / GRIND':
+            self.brand.configure(text='Vision')
+            self.mode.pack(side='left', after=self.brand, padx=(6, 0))
+        else:
+            self.mode.pack_forget()
+            hint = text.removeprefix('RELEASE TO ').removeprefix('DRAG · ')
+            self.brand.configure(text=hint.capitalize())
+
+    def show_status(self, text, color, wash):
+        self.state.configure(bg=wash)
+        self.dot.configure(bg=wash, fg=color)
+        self.status.configure(text=text, bg=wash, fg=color)
 
     def open_apps(self):
         from live_dock import open_apps
@@ -69,24 +151,30 @@ class LiveHUD:
         from guild_summary import guild_summary
         quest=self.tracker.guild
         progress,note=guild_summary(quest.model.snapshot(),quest.enabled.get())
-        self.guild.configure(text=('Guild quest / '+progress+' / '+(quest.forecast_text() or note))[:65])
+        guild_text = (progress+' · '+(quest.forecast_text() or note)) if progress != '—' else note
+        if self.guild.cget('text') != guild_text:
+            self.guild.configure(text=guild_text)
         craft=self.app.craft_state()
         if not self.app.grind_owns_tracking() and craft.show_on_dock(data.get('sessionActive')):
+            self.mode.configure(text='CRAFT')
+            self.latest_caption.configure(text='TOOL')
             if craft.remaining is None:
                 stage=self.app.tool_status.snapshot()
-                self.status.configure(text='CRAFT TIMER / '+craft.phase.value.upper(),fg=GOLD)
+                self.show_status('CRAFT TIMER · '+craft.phase.value.upper(), GOLD, CAUTION_WASH)
                 self.value_label.configure(text='TOOL USES LEFT');self.rate_label.configure(text='TIME LEFT')
                 self.value.configure(text='—');self.rate.configure(text='—')
                 self.goal.configure(text=stage['title'],fg=MUTED)
                 self.latest.configure(text='Show tool label and start crafting')
                 self.time.configure(text='Checking durability use')
                 self.pause.configure(command=self.app.read_ocr,text='SCAN TOOL')
-                self.bar.coords(self.fill,0,0,0,3);self.key=None;return
+                self.bar.coords(self.fill,0,0,0,4);self.key=None;return
             remaining=craft.remaining
             try:seconds=remaining*max(.05,float(self.app.speed.get()))
             except ValueError:seconds=remaining
             verified=craft.tool if craft.detailed else None
-            self.status.configure(text='CRAFT TIMER / '+craft.phase.value.upper(),fg=TEAL)
+            visible = craft.phase is CraftPhase.TRACKING
+            self.show_status('CRAFT TIMER · '+craft.phase.value.upper(),
+                             TEAL if visible else GOLD, LIVE_WASH if visible else CAUTION_WASH)
             self.pause.configure(command=self.app.toggle_craft_pause,text='PAUSE CRAFT' if craft.running else 'RESUME CRAFT')
             if craft.phase is CraftPhase.FINISHED:self.pause.configure(command=self.app.read_ocr,text='SCAN TOOL')
             self.value_label.configure(text='TOOL USES LEFT');self.rate_label.configure(text='TIME LEFT')
@@ -105,20 +193,21 @@ class LiveHUD:
                 loot = f'Craft loot · {lead} × {counts[lead]:,}' if lead else 'Craft loot · waiting for recorded output'
                 if len(counts)>1:
                     loot += f' (+{len(counts)-1} types)'
-            self.goal.configure(text=loot, fg=MUTED, wraplength=self.width-24)
+            self.goal.configure(text=loot, fg=MUTED)
             notes={CraftPhase.TRACKING:'Tool and quest recheck while visible',CraftPhase.VERIFYING:'Checking tool · countdown is estimated',CraftPhase.ESTIMATING:'Assumes crafting continues',CraftPhase.PAUSED:'Countdown paused',CraftPhase.FINISHED:'Scan the next tool to continue'}
-            self.time.configure(text=notes[craft.phase]);self.bar.coords(self.fill,0,0,0,3);self.key=None;return
-        self.pause.configure(command=self.live.grind.pause)
+            self.time.configure(text=notes[craft.phase]);self.bar.coords(self.fill,0,0,0,4);self.key=None;return
         early=data.get('earlyRate') if data.get('rate') is None else None
-        self.value_label.configure(text='RECORDED VALUE');self.rate_label.configure(text='EST. TRASH / H' if early is not None else 'SILVER / OBSERVED H')
         key = repr({k:v for k,v in data.items() if k != 'updatedAt'})
         if key == self.key:return
         self.key = key
+        self.mode.configure(text='GRIND')
+        self.latest_caption.configure(text='LOOT')
+        self.pause.configure(command=self.live.grind.pause)
+        self.value_label.configure(text='RECORDED VALUE');self.rate_label.configure(text='EST. TRASH / H' if early is not None else 'SILVER / OBSERVED H')
         status = data.get('status', 'No active run')
-        self.status.configure(text=('LIVE · ' if data.get('available') else 'PAUSED · ' if data.get('sessionActive') else 'READY · ')+status,
-                              fg=TEAL if data.get('available') else GOLD)
-        # Clip just the long labels; the full spot / item remains in the main app.
-        self.status.configure(text=self.status.cget('text')[:48])
+        badge, color, wash = ('LIVE', TEAL, LIVE_WASH) if data.get('available') else (
+            ('PAUSED', GOLD, CAUTION_WASH) if data.get('sessionActive') else ('READY', VIOLET, IDLE_WASH))
+        self.show_status((badge+' · '+status)[:48], color, wash)
         self.value.configure(text=compact_silver(data.get('value')));self.rate.configure(text='~'+compact_silver(early) if early is not None else compact_silver(data.get('rate')))
         unpriced = data.get('unpriced', 0)
         target = data.get('silverGoal', 0);value = data.get('value')
@@ -129,9 +218,9 @@ class LiveHUD:
         else:ratio = 0;goal = 'Set a silver goal in Grind'
         if unpriced:goal = f'{unpriced} unpriced item types · partial value'
         self.goal.configure(text=goal[:53], fg=GOLD if unpriced else MUTED)
-        self.bar.coords(self.fill, 0, 0, max(0, (self.width-26)*ratio), 3)
+        self.bar.coords(self.fill, 0, 0, max(0, (self.width-24)*ratio), 4)
         recent = data.get('latest') or []
-        self.latest.configure(text=(f"+{recent[0]['quantity']}  {recent[0]['item']}" if recent else 'Latest drop · Waiting for accepted loot')[:53])
+        self.latest.configure(text=(f"+{recent[0]['quantity']}  {recent[0]['item']}" if recent else 'Waiting for accepted loot')[:53])
         self.time.configure(text='Observed / excluded  '+data.get('time','—'))
         self.pause.configure(text='PAUSE' if data.get('available') else 'PAUSE / RESUME')
 

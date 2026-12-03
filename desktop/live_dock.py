@@ -68,6 +68,8 @@ def build_apps(app, anchor):
     menu.add_checkbutton(label='Detailed Craft Tracking', variable=app.detailed_craft, command=app.change_detailed_craft)
     menu.add_command(label='Scan tool now', command=app.read_ocr)
     menu.add_command(label='Tool reader status', command=app.open_tools)
+    menu.add_command(label='Live OCR reader', command=lambda: app.open_activity('reader', toggle=True))
+    menu.add_separator()
     for label, section in [('Workshop','craft'), ('Grind','grind'),
                            ('Guild quests','quests'), ('CP Intelligence','cp'),
                            ('Imperial delivery','imperial'), ('Silver','silver'),
@@ -76,6 +78,8 @@ def build_apps(app, anchor):
     menu.add_separator()
     menu.add_command(label='Craft Planner', command=app.open_planner)
     menu.add_command(label='Market', command=lambda: app.open_planner('market'))
+    menu.add_command(label='Gear Builder', command=app.open_gear_planner)
+    menu.add_command(label='Fairy and Treasure Codex', command=app.open_fairy_desktop)
     menu.add_command(label='Screenshot Lab · Tier −1', command=app.open_heavy_tools)
     menu.add_command(label='Vision settings', command=app.open_settings)
     menu.add_separator()

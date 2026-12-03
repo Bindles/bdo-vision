@@ -95,10 +95,10 @@ class App:
   self.timer_state=tk.StringVar(value='WAITING FOR OCR')
   self.preview=None
   self.colors={
-   'bg':'#10171d','panel':'#17232b','panel2':'#22323c','line':'#38505d',
-   'muted':'#9eb3bf','secondary':'#c3d2d9','text':'#f3f8fa',
-   'violet':'#286b70','violet2':'#21585d','bright':'#a3e0dc',
-   'good':'#98e0b8','warning':'#ffc483','teal':'#79d7cf','teal_panel':'#193438'
+   'bg':'#0c0e16','panel':'#151924','panel2':'#202537','line':'#39394f',
+   'muted':'#abb3ca','secondary':'#d0d4e4','text':'#f0effa',
+   'violet':'#6943ba','violet2':'#54358f','bright':'#cfbeff',
+   'good':'#98e0b8','warning':'#f6cd8e','teal':'#82e3da','teal_panel':'#193438'
   }
   c=self.colors
   style=ttk.Style();style.theme_use('clam')

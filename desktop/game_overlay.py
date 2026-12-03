@@ -4,14 +4,29 @@ from ctypes import wintypes
 import tkinter as tk
 from overlay_layout import preferences, dock, snap, tile
 
-INK = '#0c0b13'
-PANEL = '#151320'
-LINE = '#393047'
-TEXT = '#f5f0ff'
-MUTED = '#b3aac6'
-VIOLET = '#b39aff'
-TEAL = '#70e3d0'
-GOLD = '#ffcf83'
+INK = '#0c0e16'
+PANEL = '#151924'
+LINE = '#30374b'
+TEXT = '#f0effa'
+MUTED = '#abb3ca'
+VIOLET = '#bfacff'
+TEAL = '#82e3da'
+GOLD = '#f6cd8e'
+
+
+def accent_rail(parent, width):
+    """Paint the violet-to-teal edge once per surface."""
+    start, end = (163, 107, 249), (69, 186, 197)
+    width = max(2, width)
+    pixels = ['#%02x%02x%02x' % tuple(round(a + (b-a)*i/(width-1))
+              for a,b in zip(start,end)) for i in range(width)]
+    image = tk.PhotoImage(master=parent, width=width, height=2)
+    row = '{' + ' '.join(pixels) + '}'
+    image.put(row + ' ' + row)
+    strip = tk.Label(parent, image=image, background=INK, bd=0, highlightthickness=0)
+    strip.image = image
+    strip.pack(fill='x')
+    return strip
 
 
 def native_handle(win):
@@ -73,7 +88,7 @@ class OverlaySurface:
         self.window.title(title);self.window.overrideredirect(True)
         self.window.attributes('-topmost', True);self.window.configure(bg=LINE)
         # Slight translucency is static. No idle fade, pulse or frame loop.
-        self.window.attributes('-alpha', .97)
+        self.window.attributes('-alpha', .98)
         self.body = tk.Frame(self.window, bg=INK);self.body.pack(fill='both', expand=True, padx=1, pady=1)
         self.rect = None;self.drag = None;self.feedback = None;self.follow = None
 

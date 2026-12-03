@@ -2,7 +2,7 @@
 import math
 import tkinter as tk
 
-from game_overlay import GOLD, INK, LINE, MUTED, TEAL, VIOLET, OverlaySurface, geometry, label, work_area
+from game_overlay import GOLD, INK, LINE, MUTED, TEAL, VIOLET, OverlaySurface, accent_rail, geometry, label, work_area
 from overlay_layout import compact_silver, overlap, tile
 
 
@@ -14,7 +14,7 @@ class CraftMetricsHUD:
         self.tracker = live.grind.tracker
         self.surface = OverlaySurface(self.tracker.app.root, 'Vision · Craft loot', self.SIZE, {'locked':True})
         body = self.surface.body
-        tk.Frame(body, bg=TEAL, height=2).pack(fill='x')
+        accent_rail(body, self.SIZE[0] - 2)
         self.heading = label(body, 'CRAFT / LOOT', 10, TEAL, anchor='w')
         self.heading.pack(fill='x', padx=10, pady=(4, 0))
         self.state = label(body, 'Waiting for a verified tool', 9, GOLD, anchor='w')

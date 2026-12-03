@@ -1,4 +1,11 @@
-# 1.13.0-rc.43 � Independent loot panels and production replay
+# 1.13.0-rc.44 — Compact dock refresh
+
+- The full Vision dock pairs a graphite surface and violet-to-teal edge with two metric cards, a readable state strip and dedicated rows for loot, guild quest and time.
+- Apps, Setup, Craft, Grind, Tracking and Pause/Resume stay at hand. Apps also links directly to the OCR reader, Gear Builder and Fairy and Treasure Codex.
+- The dock keeps its compact footprint, passive window behavior, snapping and attached panels. The timer window and craft metrics use the same palette.
+- This candidate builds on the full Vision rc.43 desktop and planner. The UI reuses existing readings with no new OCR or animation loop.
+
+# 1.13.0-rc.43 — Independent loot panels and production replay
 
 - A covered or invalid optional rare panel no longer blocks the visible main loot feed. Every captured panel is checked before and after capture.
 - Accuracy replay uses the shipped production reader for both feeds, including optional Windows positioned recovery. Experimental popup results are no longer silently substituted.

@@ -150,6 +150,11 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertTrue(hud.shown);self.assertEqual(hud.surface.size,(320,268))
         self.assertIn('PAUSED',hud.status.cget('text'));self.assertIn('unpriced',hud.goal.cget('text'))
         self.assertEqual(hud.value.cget('text'),'—');self.assertEqual(hud.latest.cget('text'),'+2  A drop')
+        for control in (hud.apps_button, hud.setup_button, hud.craft_button,
+                        hud.tracking_button, hud.grind_button, hud.pause, hud.guild, hud.time):
+            with self.subTest(control=control.cget('text')):
+                self.assertIn(control.winfo_manager(), ('pack', 'grid'))
+        self.assertLessEqual(hud.surface.body.winfo_reqheight(), hud.surface.size[1]-2)
         with patch.object(hud.value,'configure') as configure:hud.update(dict(data));configure.assert_not_called()
         self.assertTrue(passive(hud.surface.window,True))
         import ctypes
@@ -157,6 +162,19 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertTrue(style&0x20);self.assertTrue(style&0x08000000)
         hud.close()
         with patch.object(live,'payload') as work:live.refresh();work.assert_not_called()
+
+    def test_apps_menu_routes_to_the_full_vision_tools(self):
+        from live_dock import build_apps
+        with patch.object(self.app, 'open_gear_planner') as gear, \
+             patch.object(self.app, 'open_fairy_desktop') as fairy, \
+             patch.object(self.app, 'open_activity') as workspace:
+            menu = build_apps(self.app, self.root)
+            menu.invoke('Gear Builder')
+            menu.invoke('Fairy and Treasure Codex')
+            menu.invoke('Live OCR reader')
+            gear.assert_called_once_with()
+            fairy.assert_called_once_with()
+            workspace.assert_called_once_with('reader', toggle=True)
 
     def test_craft_loot_option_shows_only_current_tool_recorded_counts(self):
         live=self.app.loot.grind.live

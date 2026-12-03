@@ -48,6 +48,13 @@ the native capture controls; background packets never navigate or steal focus.
 | `drop_reveal.py` | One passive Big/Huge/Treasure reveal, dismissal, snooze and event-only animation |
 | `live_grind.py` | Existing session payload/cache and opt-in OBS sharing |
 
+The rc.44 dock keeps the 320 × 268 compact and 380 × 284 comfortable sizes.
+Its state strip distinguishes ready, active and paused or estimated readings.
+Grind and Craft use the existing ownership rules and show their own two
+primary metrics. Quest and observation time are visible alongside the metrics.
+The accent strip paints once when the surface opens. Apps also exposes Gear
+Builder, Fairy and Treasure Codex, and the live OCR reader.
+
 Open **Grind → Open game overlay**. Drag its header; near an edge the frame turns
 teal and labels the release destination. Release clamps/snaps and saves the
 position. Settings offer four corner buttons and two sizes. Positions respect

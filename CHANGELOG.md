@@ -1,3 +1,11 @@
+## 1.13.0-rc.44 — Compact dock refresh
+
+- Refined the existing Grind and Craft dock with graphite cards, clear state
+  colors, violet controls and a static violet-to-teal edge.
+- Added direct Apps shortcuts to the live OCR reader, Gear Builder and Fairy
+  and Treasure Codex.
+- Applied the palette to the native timer and attached craft metrics.
+
 ## 1.13.0-rc.41 — Feed calibration and capture ownership
 
 - Item Drop Log and Text Feed now keep separate capture areas. The popup reader reports a likely wrong area when it repeatedly sees personal text receipts. An isolated two-letter label needs quantity or a notification prefix to enter history.

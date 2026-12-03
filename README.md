@@ -1,4 +1,8 @@
-# BDO Vision · current test candidate 1.13.0-rc.41
+# BDO Vision · current test candidate 1.13.0-rc.44
+
+The dock keeps live loot, guild quest and timing in one compact window. Use
+**Craft** for recipe packing and **Grind** for sessions. **Apps** gives direct
+access to the planner, OCR reader, Gear Builder, CP, Imperial and the Codex.
 
 Dock **Apps → Detailed Craft Tracking** opens a compact silver and loot panel.
 **Apps → Screenshot Lab** opens a separate, on-demand workspace for reviewing
