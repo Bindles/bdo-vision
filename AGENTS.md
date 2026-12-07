@@ -10,4 +10,4 @@ Start with `docs/handbook/01-start.md`, then `python dev.py doctor`.
 - Frontend assets and embedded HTML have specific build ownership; see `docs/handbook/08-planner.md`. Check the actual shipped HTML, not only source assets.
 - Update the handbook when changing a contract. `python dev.py docs` rebuilds a linked, searchable, offline site and source reference.
 - Never publish profiles, game screenshots, diagnostic captures, credentials or personal logs. Preserve published version artifacts; use a new version for changed code.
-- Runtime sources: `desktop/` and `bdo-market-intelligence.html`. `native/` is a reader experiment, not a replacement for the production OCR pipeline.
+- Runtime sources: `desktop/` and `bdo-market-intelligence.html`. `native/` is a reader experiment, not a replacement for the production OCR pipeline. `engine/` is the in-progress Rust rewrite (P1 reader and P2 bridge previews, not shipped); see `docs/REWRITE-PLAN.md`.

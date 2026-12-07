@@ -1,0 +1,6 @@
+[package]
+name = "vision-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Pure loot-event rules for BDO Vision"

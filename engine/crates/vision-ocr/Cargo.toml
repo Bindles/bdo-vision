@@ -1,0 +1,6 @@
+[package]
+name = "vision-ocr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "PP-OCR normalization and CTC decode, no runtime dependency"

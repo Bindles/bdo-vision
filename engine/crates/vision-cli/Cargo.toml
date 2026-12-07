@@ -1,0 +1,31 @@
+[package]
+name = "vision-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "BDO Vision engine entry point"
+
+[[bin]]
+name = "vision"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ctrlc = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vision-bridge = { path = "../vision-bridge" }
+vision-capture = { path = "../vision-capture" }
+vision-catalog = { path = "../vision-catalog" }
+vision-core = { path = "../vision-core" }
+vision-evidence = { path = "../vision-evidence" }
+vision-frame = { path = "../vision-frame" }
+vision-ocr = { path = "../vision-ocr" }
+vision-pipeline = { path = "../vision-pipeline" }
+vision-store = { path = "../vision-store" }
+
+[dev-dependencies]
+tempfile = "3"

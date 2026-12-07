@@ -1,0 +1,17 @@
+[package]
+name = "vision-pipeline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Feed frame to exactly-once item events"
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std"] }
+vision-catalog = { path = "../vision-catalog" }
+vision-core = { path = "../vision-core" }
+vision-evidence = { path = "../vision-evidence" }
+vision-frame = { path = "../vision-frame" }
+vision-ocr = { path = "../vision-ocr" }
+vision-receipt = { path = "../vision-receipt" }

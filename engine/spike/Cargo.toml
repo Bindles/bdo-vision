@@ -1,0 +1,20 @@
+[package]
+name = "vision-ocr-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Deliberately a separate workspace: the spike downloads a model and ONNX
+# Runtime, and must never slow down or break `engine/cargo test --workspace`.
+[workspace]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std"] }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+vision-ocr = { path = "../crates/vision-ocr" }
+vision-frame = { path = "../crates/vision-frame" }
+vision-catalog = { path = "../crates/vision-catalog" }
+vision-core = { path = "../crates/vision-core" }
+vision-evidence = { path = "../crates/vision-evidence" }
+vision-receipt = { path = "../crates/vision-receipt" }

@@ -30,3 +30,8 @@ Thumbs.db
 # Binary assets and real capture fixtures stay local; CI generates safe fixtures.
 *.png
 *.ico
+
+# Rust engine build output
+engine/target/
+engine/spike/target/
+engine/spike/models/

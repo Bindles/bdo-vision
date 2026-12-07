@@ -1,0 +1,6 @@
+[package]
+name = "vision-catalog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Item identity for BDO Vision"

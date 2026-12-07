@@ -1,0 +1,11 @@
+[package]
+name = "vision-receipt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "OCR row text to resolved item event"
+
+[dependencies]
+vision-core = { path = "../vision-core" }
+vision-catalog = { path = "../vision-catalog" }
+regex = "1"

@@ -1,0 +1,9 @@
+[package]
+name = "vision-evidence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Exactly-once evidence model for BDO Vision"
+
+[dependencies]
+vision-core = { path = "../vision-core" }

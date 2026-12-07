@@ -1,0 +1,6 @@
+[package]
+name = "vision-frame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Per-slot change detection so unchanged rows skip OCR"

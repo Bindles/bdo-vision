@@ -1,0 +1,15 @@
+[package]
+name = "vision-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Profile ledger, catalog access and verified backups"
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+fs2 = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

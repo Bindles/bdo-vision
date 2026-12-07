@@ -1,3 +1,38 @@
+# 2.0 engine (P1 preview) — December 7, 2026
+
+- [x] One batched recognition per dirty row; a batch must decode exactly the
+  same text as single-row calls, and `vision bench` fails otherwise.
+- [x] Still frames no longer resize rows: fingerprints come from the source
+  crop, so a still frame costs 0.07–0.10 ms.
+- [x] `vision replay` reports p50/p95/p99 frame latency, abstentions, black
+  frames and peak private memory, with one-object `--json` output.
+- [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
+  frames and memory before and after the first inference.
+- [x] Engine 0.2.0; 177 Rust tests, no clippy warnings; `--rows` is bounded to
+  1–64 before any allocation and rechecked after a saved-layout move, so a
+  too-large value is a clear error instead of a zero-height band or a panic. The
+  recognizer caps each batch at three rows internally.
+- [ ] P1's 300-drop labelled corpus and live BDO acceptance; no accuracy claim yet.
+- [x] Peak private memory is 113 MB with the shipped three-row batch (77 MB
+  after one row, 43 MB after model load), inside the ≤120 MB target. Batch 4
+  peaks near 180 MB and batch 8 near 313 MB, so the pipeline cap is three.
+- [ ] The batch-3 cap and 113 MB peak are measured on this host/model/runtime;
+  a different export must be re-measured before any wider claim.
+- [ ] Windows OCR escalation (tier 2) is not wired into the pipeline.
+- [x] P2 bridge transport (`vision-bridge`, `vision bridge`): paired
+  Host/Origin + CSP, `/durability`, `/health`, planner/Fairy, snapshots,
+  acks/show, SSE takeover, eight-worker and framing/timeout limits;
+  23 HTTP regressions
+  plus a CLI smoke test.
+- [ ] P2 is not a live planner yet: no capture producer is wired to
+  `Bridge::publish_reading`, and the Python-only routes (`/prices`,
+  `/timer-earnings`, `/grind-session`, `/market-prices`, `/craft-quotes`,
+  `/craft-market`, `/craft-model`, `/craft-panel-result`, `/gear/*`,
+  `/workerman`, `/cp-read`, `/grind-command`, `/stream`) still answer 501.
+  The missing live producer is the P5 tool-durability reader plus the app loop.
+- [ ] P3 domain routes, P4 shell and P7 planners are not ported; Python remains
+  production.
+
 # rc.29 tonight test checklist — November 3, 2026
 
 - [x] Put last-seen guild progress next to native tool durability, in the live
