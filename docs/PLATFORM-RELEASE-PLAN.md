@@ -42,7 +42,7 @@ User reports tool discovery still fails and guild OCR works only intermittently.
 - [x] Observed, estimated, unknown and stale values remain distinct.
 - [ ] Complete screen-by-screen consistency audit: fonts, spacing, terminology, controls and next actions.
 - [x] One activity/mode overview with all reader states visible together; scrollable Home and collapsed occasional Capture Setup.
-- [x] Compact 380×560 main tracker, 860×650 workspace, smaller controls/debug previews, and collapsible advanced controls. Default main window area is about 61% smaller; this is UI area, not a CPU/RAM reduction.
+- [x] Compact main tracker of up to 380×600, clamped on small desktops; 860×650 workspace, smaller controls/debug previews and collapsible advanced controls. Default main window area is about 61% smaller; this is UI area, not a CPU/RAM reduction.
 - [x] Real native compact preview inspected; regressions check that primary scan/send/tray controls fit and advanced controls expand/collapse.
 - [ ] End-to-end onboarding, setup recovery, keyboard, contrast, resizing and Windows scale checks.
 - [ ] Remove remaining duplicate controls and unnecessary window switching.

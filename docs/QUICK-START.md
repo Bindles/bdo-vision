@@ -4,7 +4,7 @@ Extract the entire Windows ZIP. Close any older Vision, then double-click **OPEN
 
 Open **HOME** for all reader states, the current recording session, daily goal and progress. **CAPTURE SETUP** expands occasional setup controls; it starts collapsed. Lite Use obtains the initial tool value for a timer, then pauses every automatic OCR reader, including loot and quests. Turn Lite Use off for full recording.
 
-The compact main tracker opens at 380×560. **WORKSPACE** opens Home; **MORE CONTROLS** reveals Grind, Quests, Gear, Fairy, restore controls and diagnostics without enlarging the window. The detailed workspace opens at 860×650 and can be resized. Scroll the page for lower panels rather than keeping a full-height window over BDO.
+The compact main tracker opens at up to 380×600, with a shorter height on small desktops. **HOME**, **CRAFT** and **GRIND** switch activity views; **Open dock** opens the timer dock. **MORE CONTROLS** reveals extra actions, restore controls and diagnostics without enlarging the window. The detailed workspace opens at 860×650 and can be resized. Scroll the page for lower panels rather than keeping a full-height window over BDO.
 
 ## Start a grind
 

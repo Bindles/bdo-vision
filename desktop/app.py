@@ -38,8 +38,9 @@ class App:
  def __init__(self,root):
   self.root=root
   root.title(f'BDO Vision {APP_VERSION} · Craft timer')
-  root.geometry('380x560+12+60')
-  root.minsize(340,420)
+  height=max(460,min(600,root.winfo_screenheight()-160))
+  root.geometry(f'380x{height}+12+60')
+  root.minsize(340,460)
   root.configure(bg='#08070d')
   try:
    icon_path=ROOT/'assets'/'bdo-lite.png'
@@ -98,7 +99,7 @@ class App:
    'bg':'#0c0e16','panel':'#151924','panel2':'#202537','line':'#39394f',
    'muted':'#abb3ca','secondary':'#d0d4e4','text':'#f0effa',
    'violet':'#6943ba','violet2':'#54358f','bright':'#cfbeff',
-   'good':'#98e0b8','warning':'#f6cd8e','teal':'#82e3da','teal_panel':'#193438'
+   'good':'#98e0b8','warning':'#f6cd8e','danger':'#ff8b93','teal':'#82e3da','teal_panel':'#193438'
   }
   c=self.colors
   style=ttk.Style();style.theme_use('clam')
@@ -108,6 +109,8 @@ class App:
   style.configure('TButton',padding=(10,6),bordercolor=c['line'])
   style.map('TButton',background=[('active',c['violet2'])],foreground=[('disabled',c['muted'])])
   style.configure('Vision.Horizontal.TProgressbar',troughcolor=c['panel2'],background=c['violet'],bordercolor=c['panel2'],lightcolor=c['violet'],darkcolor=c['violet'],thickness=8)
+  for name,color in (('Vision.Warning.Horizontal.TProgressbar',c['warning']),('Vision.Danger.Horizontal.TProgressbar',c['danger'])):
+   style.configure(name,troughcolor=c['panel2'],background=color,bordercolor=c['panel2'],lightcolor=color,darkcolor=color,thickness=8)
   style.configure('Vision.TCombobox',fieldbackground=c['panel2'],background=c['panel2'],foreground=c['text'],arrowcolor=c['bright'],bordercolor=c['line'],padding=3)
   style.map('Vision.TCombobox',fieldbackground=[('readonly',c['panel2'])],foreground=[('readonly',c['text'])],selectbackground=[('readonly',c['panel2'])],selectforeground=[('readonly',c['text'])])
   style.configure('Vision.TEntry',fieldbackground=c['panel2'],foreground=c['text'],insertcolor=c['text'],bordercolor=c['line'],padding=3)
@@ -122,6 +125,7 @@ class App:
 
   from main_ui import build_main_ui
   build_main_ui(self)
+  self.bind_shortcuts()
   self.send_button.configure(state='disabled')
   self.tray_button.configure(state='disabled')
   self.root.after(200,self.refresh_action_states)
@@ -129,8 +133,8 @@ class App:
   self.bridge=None;self.bridge_server=None
   self.start_bridge()
   if self.bridge and self.bridge.server:
-   self.connection.set('●  LOCAL SERVER READY  ·  PORT '+str(self.bridge.port))
-  else:self.connection.set('●  LOCAL SERVER OFFLINE  ·  CHECK SETTINGS')
+   self.set_connection('●  LOCAL SERVER READY  ·  PORT '+str(self.bridge.port),'good')
+  else:self.set_connection('●  LOCAL SERVER OFFLINE  ·  CHECK SETTINGS','danger')
   self.root.after(400,self.tick)
   self.root.after(500,self.poll_auto_ocr)
   from live_dock import DockPanels
@@ -144,6 +148,88 @@ class App:
    if str(button['state'])!=wanted:button.configure(state=wanted)
   self.root.after(400,self.refresh_action_states)
 
+ def bind_shortcuts(self):
+  for key,action in (('<F5>',self.read_ocr),('<F6>',self.send_to_planner),('<F7>',self.send_and_tray)):
+   self.root.bind(key,lambda event,run=action:(run(),'break')[1])
+
+ def set_connection(self,text,kind='good'):
+  self.connection.set(text)
+  label=getattr(self,'connection_label',None)
+  try:
+   if label is not None and label.winfo_exists():label.configure(fg=self.colors.get(kind,self.colors['muted']))
+  except tk.TclError:pass
+
+ def notify(self,message,kind='good',seconds=4.0):
+  """Show a short banner and tint the status line; text stays the source of truth."""
+  self.status.set(message)
+  color=self.colors.get(kind,self.colors['secondary'])
+  label=getattr(self,'status_label',None)
+  toast=getattr(self,'toast_label',None)
+  try:
+   if label is not None and label.winfo_exists():label.configure(fg=color)
+   if toast is None:
+    toast=tk.Label(self.root,bg=self.colors['panel2'],fg=color,font=('Segoe UI Semibold',9),
+                   padx=10,pady=6,justify='left',wraplength=340,highlightthickness=1,
+                   highlightbackground=color,takefocus=False,cursor='hand2')
+    toast.bind('<Button-1>',lambda event:self.dismiss_notice())
+    self.toast_label=toast
+   toast.configure(text=message,fg=color,highlightbackground=color)
+   toast.place(x=0,rely=1.0,y=-44,anchor='sw',relwidth=1.0)
+   toast.lift()
+  except tk.TclError:pass
+  self._notice_serial=getattr(self,'_notice_serial',0)+1
+  serial=self._notice_serial
+  def reset():
+   if serial!=getattr(self,'_notice_serial',0):return
+   self.dismiss_notice()
+  try:self.root.after(max(500,int(seconds*1000)),reset)
+  except tk.TclError:pass
+
+ def dismiss_notice(self):
+  label=getattr(self,'status_label',None);toast=getattr(self,'toast_label',None)
+  try:
+   if label is not None and label.winfo_exists():label.configure(fg=self.colors['secondary'])
+   if toast is not None and toast.winfo_exists():toast.place_forget()
+  except tk.TclError:pass
+
+ def timer_level(self):
+  if not self.has_reading:return 'idle'
+  try:
+   seconds=max(.05,float(self.speed.get()));warning=max(0.,float(self.warning.get()))
+  except (TypeError,ValueError):return 'paused'
+  if self.value<=0:return 'danger'
+  if self.running and self.value*seconds<=warning:return 'warning'
+  return 'active' if self.running else 'paused'
+
+ def apply_timer_appearance(self):
+  level=self.timer_level();c=self.colors
+  fg={'idle':c['muted'],'paused':c['secondary'],'active':c['text'],'warning':c['warning'],'danger':c['danger']}.get(level,c['text'])
+  style=('Vision.Warning.Horizontal.TProgressbar' if level=='warning' else
+         'Vision.Danger.Horizontal.TProgressbar' if level=='danger' else
+         'Vision.Horizontal.TProgressbar')
+  for label in (getattr(self,'durability_label',None),getattr(self,'count_label',None)):
+   if label is None:continue
+   try:
+    if str(label.cget('fg'))!=fg:label.configure(fg=fg)
+   except tk.TclError:pass
+  bar=getattr(self,'bar',None)
+  if bar is not None:
+   try:
+    if str(bar.cget('style'))!=style:bar.configure(style=style)
+   except tk.TclError:pass
+
+ def flash_hero(self,steps=6):
+  hero=getattr(self,'hero',None)
+  if hero is None:return
+  c=self.colors
+  def set_color(color):
+   try:
+    if hero.winfo_exists():hero.configure(highlightbackground=color)
+   except tk.TclError:pass
+  for index in range(steps):
+   self.root.after(index*150,lambda hot=index%2==0:set_color(c['warning'] if hot else c['line']))
+  self.root.after(steps*150,lambda:set_color(c['line']))
+
  def action(self,parent,text,command,primary=False,flat=False):
   c=self.colors
   bg=c['violet'] if primary else c['panel2'] if not flat else c['panel']
@@ -154,7 +240,10 @@ class App:
 
  def text_button(self,parent,text,command):
   c=self.colors
-  return tk.Button(parent,text=text,command=command,bg=c['bg'],fg=c['bright'],activebackground=c['panel'],activeforeground='#ffffff',font=('Segoe UI Semibold',9),padx=3,pady=3,borderwidth=0,relief='flat',highlightthickness=1,highlightbackground=c['bg'],highlightcolor=c['bright'],takefocus=True,cursor='hand2')
+  btn=tk.Button(parent,text=text,command=command,bg=c['bg'],fg=c['bright'],activebackground=c['panel'],activeforeground='#ffffff',font=('Segoe UI Semibold',9),padx=3,pady=3,borderwidth=0,relief='flat',highlightthickness=1,highlightbackground=c['bg'],highlightcolor=c['bright'],takefocus=True,cursor='hand2')
+  btn.bind('<Enter>',lambda e:btn.configure(bg=c['panel']) if btn['state']=='normal' else None)
+  btn.bind('<Leave>',lambda e:btn.configure(bg=c['bg']) if btn['state']=='normal' else None)
+  return btn
 
  def open_gear_planner(self):
   if self.bridge and self.bridge.server:webbrowser.open(self.bridge.base_url+'/planner#gear')
@@ -570,6 +659,7 @@ class App:
  def test_connection(self):
   """Measure the actual listener response and report browser acknowledgments."""
   def check():
+   ok=True
    try:
     if not self.bridge or not self.bridge.base_url:
      raise RuntimeError('No free port from 7283–7292. Close extra BDO Vision programs.')
@@ -587,8 +677,8 @@ class App:
      msg=(f'Bridge OK on port {self.bridge.port}, but website has not acknowledged reading #{sent}. '
           'Click OPEN PLANNER and check that the correct tab says App connected.')
    except Exception as exc:
-    msg='Bridge connection failed: '+str(exc)
-   self.root.after(0,lambda: self.status.set(msg))
+    ok=False;msg='Bridge connection failed: '+str(exc)
+   self.root.after(0,lambda: self.notify(msg,'good' if ok else 'danger',6))
   threading.Thread(target=check,daemon=True).start()
 
  def send_and_tray(self):
@@ -596,12 +686,12 @@ class App:
   if not self.bridge or not self.bridge.server:
    self.status.set('Cannot send: local planner bridge is offline. Click TEST LINK.');return
   if not self.send_to_planner():return
-  self.status.set('Reading sent. Switch to BDO now — Ctrl+V in 2 seconds…')
+  self.notify('Reading sent. Switch to BDO now — Ctrl+V in 2 seconds…','good',4)
   self.root.after(2000,self._finish_tray)
 
  def _finish_tray(self):
   ok,msg=send_ctrl_v_if_bdo_foreground()
-  self.status.set(msg)
+  self.notify(msg,'good' if ok else 'warning',4)
   if ok:
    # A delivered shortcut is not proof that the game entered native tray mode.
    self.root.after(1400,self._verify_tray)
@@ -749,7 +839,7 @@ class App:
                           session_id=self.session_id,source=('estimate' if self.running and measurement is None else source),**extra)
    self.sync_armed=True
    self.pending_signal=event['signal'];self.pending_since=time.monotonic();self.ack_timed_out=False
-   self.status.set(f'Sent {d:,}/{m:,} to planner. Waiting for confirmation…')
+   self.notify(f'Sent {d:,}/{m:,} to planner. Waiting for confirmation…','good',4)
    return True
   except Exception as exc:
    self.status.set('Send failed: '+str(exc))
@@ -760,12 +850,12 @@ class App:
   acknowledged,_=self.bridge.acknowledgment()
   if acknowledged>=self.pending_signal and acknowledged!=self.last_ack_seen:
    self.last_ack_seen=acknowledged;self.pending_signal=0;self.ack_timed_out=False
-   self.connection.set('●  PLANNER SYNC CONFIRMED   ·   port '+str(self.bridge.port))
-   self.status.set('Planner confirmed · your live session is linked and will update with OCR.')
+   self.set_connection('●  PLANNER SYNC CONFIRMED   ·   port '+str(self.bridge.port),'good')
+   self.notify('Planner confirmed · your live session is linked and will update with OCR.','good',5)
   elif time.monotonic()-self.pending_since>=8 and not self.ack_timed_out:
    self.ack_timed_out=True
-   self.connection.set('●  BRIDGE ONLINE  ·  PLANNER NOT CONFIRMED')
-   self.status.set('Bridge is online, but the website has not acknowledged. Click OPEN PLANNER and TEST LINK.')
+   self.set_connection('●  BRIDGE ONLINE  ·  PLANNER NOT CONFIRMED','warning')
+   self.notify('Bridge is online, but the website has not acknowledged. Click OPEN PLANNER and TEST LINK.','warning',6)
 
  def parse_inputs(self):
   d=int(self.dur.get().replace(',',''));m=int(self.maximum.get().replace(',',''));s=float(self.speed.get());w=float(self.warning.get())
@@ -812,7 +902,10 @@ class App:
    except:s=1.0
    self.value=max(0,self.value-(now-self.anchor)/s);self.anchor=now
  def backup_history(self):
-  folder=backup_profile(DATA_ROOT,'manual');self.status.set('History backup saved and verified.');os.startfile(str(folder))
+  try:folder=backup_profile(DATA_ROOT,'manual')
+  except Exception as exc:
+   messagebox.showerror('Back up history','The live history is still in place; the backup was not published.\n'+str(exc)[:300],parent=self.root);return
+  self.notify('History backup saved and verified.','good',5);os.startfile(str(folder))
 
  def show_saved_history(self):
   if self.loot.grind.live.hud is not None:self.open_activity('sessions')
@@ -848,17 +941,21 @@ class App:
    elif self.running:self.timer_state.set('MANUAL ESTIMATE')
    elif self.has_reading:self.timer_state.set('PAUSED / FINISHED')
    else:self.timer_state.set('WAITING FOR OCR')
-   if self.running and not getattr(self,'_tool_timer_estimated',False) and not self.lite_scan_complete and not getattr(self,'_tool_scan_latched',False) and self.last_ocr_at and time.monotonic()-self.last_ocr_at < 15:
+   if self.has_reading and self.value<=0:self.state_label.configure(fg=self.colors['danger'])
+   elif self.running and not getattr(self,'_tool_timer_estimated',False) and not self.lite_scan_complete and not getattr(self,'_tool_scan_latched',False) and self.last_ocr_at and time.monotonic()-self.last_ocr_at < 15:
     self.state_label.configure(fg=self.colors['good'])
    elif self.running:
     self.state_label.configure(fg=self.colors['warning'])
    else:
     self.state_label.configure(fg=self.colors['muted'])
    left=self.value*s;self.count.set(self.fmt(left) if self.running else '--:--');self.alarm_in.set(self.fmt(max(0,left-w)) if self.running else '--:--')
-   if self.running and not self.alarmed and left<=w:self.alarmed=True;self.alarm();self.alarm_state.set('ALARM TRIGGERED • Change tool soon!');self.status.set('ALARM • Change your tool! (estimated)')
+   self.apply_timer_appearance()
+   if self.running and not self.alarmed and left<=w:
+    self.alarmed=True;self.alarm();self.flash_hero();self.alarm_state.set('ALARM TRIGGERED • Change tool soon!')
+    self.notify('ALARM • Change your tool! (estimated)','warning',6)
   except Exception:pass
   try:self.track_ack()
-  except Exception as exc:self.connection.set('Planner check retry pending: '+str(exc))
+  except Exception as exc:self.set_connection('●  PLANNER CHECK RETRY PENDING  ·  '+str(exc)[:70],'warning')
   self.root.after(400,self.tick)
  def change_detailed_craft(self):
   if self.detailed_craft.get():

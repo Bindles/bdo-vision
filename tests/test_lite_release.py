@@ -51,6 +51,7 @@ class LiteReleaseTests(unittest.TestCase):
             pending_signal=0,
             pending_since=0,
             ack_timed_out=False,
+            notify=MagicMock(),
         )
         self.assertTrue(App.send_to_planner(a))
         self.assertEqual(events[0][0],345)

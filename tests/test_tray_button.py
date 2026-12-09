@@ -10,7 +10,7 @@ class SendTrayTests(unittest.TestCase):
     def test_successful_send_schedules_shortcut_after_two_seconds(self):
         shell=types.SimpleNamespace(bridge=types.SimpleNamespace(server=object()),
                                     send_to_planner=lambda:True,
-                                    status=MagicMock(),root=types.SimpleNamespace(after=MagicMock()),
+                                    status=MagicMock(),notify=MagicMock(),root=types.SimpleNamespace(after=MagicMock()),
                                     _finish_tray=lambda:None)
         App.send_and_tray(shell)
         shell.root.after.assert_called_once_with(2000,shell._finish_tray)

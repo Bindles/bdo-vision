@@ -13,7 +13,7 @@ def build_main_ui(app):
     canvas.configure(yscrollcommand=scroll.set)
     scroll.pack(side='right', fill='y')
     canvas.pack(side='left', fill='both', expand=True)
-    main = tk.Frame(canvas, bg=c['bg'], padx=16, pady=14)
+    main = tk.Frame(canvas, bg=c['bg'], padx=16, pady=12)
     content = canvas.create_window(0, 0, window=main, anchor='nw')
     main.bind('<Configure>', lambda event: canvas.configure(scrollregion=canvas.bbox('all')))
     canvas.bind('<Configure>', lambda event: canvas.itemconfigure(content, width=event.width))
@@ -26,10 +26,20 @@ def build_main_ui(app):
     tk.Label(title,text='Craft timer',bg=c['bg'],fg=c['text'],font=('Segoe UI Semibold',18)).pack(anchor='w')
     app.text_button(header,'Settings',app.open_settings).pack(side='right')
     app.text_button(header,'Open dock',app.open_dock).pack(side='right',padx=5)
+    app.connection_label = tk.Label(main, textvariable=app.connection, bg=c['bg'], fg=c['muted'],
+                                    font=('Segoe UI', 8), wraplength=315, justify='left')
+    app.connection_label.pack(anchor='w', pady=(3, 0))
 
-    hero = tk.Frame(main, bg=c['panel'], padx=12, pady=10,
-                    highlightbackground=c['line'], highlightthickness=1)
-    hero.pack(fill='x', pady=(10, 8))
+    app.hero = tk.Frame(main, bg=c['panel'], highlightbackground=c['line'], highlightthickness=1)
+    app.hero.pack(fill='x', pady=(6, 6))
+    accent = tk.Frame(app.hero, bg=c['violet'], height=2)
+    accent.pack(fill='x')
+    accent.pack_propagate(False)
+    for column, (color, weight) in enumerate(((c['violet'], 7), (c['violet2'], 2), (c['teal'], 2))):
+        accent.columnconfigure(column, weight=weight)
+        tk.Frame(accent, bg=color, height=2).grid(row=0, column=column, sticky='nsew')
+    hero = tk.Frame(app.hero, bg=c['panel'], padx=12, pady=9)
+    hero.pack(fill='x')
     cap = tk.Frame(hero, bg=c['panel'])
     cap.pack(fill='x')
     tk.Label(cap, text='CURRENT TOOL', bg=c['panel'], fg=c['muted'],
@@ -38,8 +48,9 @@ def build_main_ui(app):
                                fg=c['good'], font=('Segoe UI Semibold', 8), padx=5, pady=2)
     app.state_label.pack(side='right')
     headline = tk.Frame(hero, bg=c['panel']);headline.pack(fill='x', pady=(2, 4))
-    tk.Label(headline, textvariable=app.durability_display, bg=c['panel'], fg=c['text'],
-             font=('Segoe UI Semibold', 24)).pack(side='left')
+    app.durability_label = tk.Label(headline, textvariable=app.durability_display, bg=c['panel'], fg=c['text'],
+                                    font=('Segoe UI Semibold', 24))
+    app.durability_label.pack(side='left')
     quest = tk.Frame(headline, bg=c['panel']);quest.pack(side='right', padx=(8,0))
     app.guild_summary = tk.StringVar(value='Read quest')
     tk.Label(quest,text='GUILD · LAST SEEN',bg=c['panel'],fg=c['muted'],font=('Segoe UI',8)).pack(anchor='e')
@@ -58,8 +69,11 @@ def build_main_ui(app):
         col = tk.Frame(metrics, bg=c['panel'])
         col.pack(side='left', fill='x', expand=True)
         tk.Label(col, text=title, bg=c['panel'], fg=c['muted'], font=('Segoe UI', 8)).pack(anchor='w')
-        tk.Label(col, textvariable=value, bg=c['panel'], fg=c['bright'],
-                 font=('Cascadia Mono', 16)).pack(anchor='w')
+        value_label = tk.Label(col, textvariable=value, bg=c['panel'], fg=c['bright'],
+                               font=('Cascadia Mono', 16))
+        value_label.pack(anchor='w')
+        if title == 'REMAINING':
+            app.count_label = value_label
 
     pace = tk.Frame(main, bg=c['bg']);pace.pack(fill='x', pady=(0,6))
     tk.Label(pace,text='Seconds / craft',bg=c['bg'],fg=c['muted'],font=('Segoe UI',9)).pack(side='left')
@@ -83,11 +97,14 @@ def build_main_ui(app):
     app.tray_button = app.action(actions, 'SEND + TRAY', app.send_and_tray)
     planner = app.action(actions, 'PLANNER', app.open_planner, flat=True)
     for index, button in enumerate((app.scan_button, app.send_button, app.tray_button, planner)):
-        button.grid(row=index // 2, column=index % 2, sticky='ew', padx=2, pady=3)
+        button.grid(row=index // 2, column=index % 2, sticky='ew', padx=2, pady=2)
+    shortcut_hint = tk.Label(main, text='F5 SCAN  ·  F6 SEND  ·  F7 TRAY',
+                             bg=c['bg'], fg=c['muted'], font=('Segoe UI', 7), anchor='w')
+    shortcut_hint.pack(fill='x', pady=(2, 0))
     ttk.Checkbutton(main, text='Lite Use · initial scan, then timer only', variable=app.lite_use,
-                    command=app.change_lite_use, style='Vision.TCheckbutton').pack(anchor='w', pady=(6,2))
+                    command=app.change_lite_use, style='Vision.TCheckbutton').pack(anchor='w', pady=(4,1))
     ttk.Checkbutton(main,text='Detailed Craft Tracking · tool, loot and guild quest',variable=app.detailed_craft,
-                    command=app.change_detailed_craft,style='Vision.TCheckbutton').pack(anchor='w',pady=(0,6))
+                    command=app.change_detailed_craft,style='Vision.TCheckbutton').pack(anchor='w',pady=(0,4))
 
     nav = tk.Frame(main, bg=c['bg'])
     nav.pack(fill='x')
@@ -126,8 +143,6 @@ def build_main_ui(app):
         tk.Label(details, textvariable=value, bg=c['bg'], fg=c['muted'],
                  font=('Segoe UI', 9), wraplength=315, justify='left').grid(column=0, columnspan=2, sticky='w', pady=2)
 
-    app.connection_label = tk.Label(main, textvariable=app.connection, bg=c['bg'], fg=c['good'],
-                                    font=('Segoe UI', 8), wraplength=315, justify='left')
-    app.connection_label.pack(anchor='w', pady=(5, 2))
-    tk.Label(main, textvariable=app.status, bg=c['bg'], fg=c['secondary'], font=('Segoe UI', 9),
-             wraplength=315, justify='left').pack(anchor='w')
+    app.status_label = tk.Label(main, textvariable=app.status, bg=c['bg'], fg=c['secondary'],
+                                font=('Segoe UI', 9), wraplength=315, justify='left')
+    app.status_label.pack(anchor='w', pady=(5, 2))
