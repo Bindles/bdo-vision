@@ -53,6 +53,15 @@ pub struct LootRow {
     pub kind: String,
 }
 
+/// One accepted loot row plus the optional Big Drops moment. Timing and the
+/// linked session stay absent when the profile has no recorded moment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LootObservation {
+    pub row: LootRow,
+    pub session_id: Option<String>,
+    pub observed_seconds: Option<f64>,
+}
+
 /// A profile's ledger. Open the same file Python opens.
 #[derive(Debug)]
 pub struct Store {
@@ -142,6 +151,42 @@ impl Store {
         rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
+    /// Every accepted row, newest first, joined to the additive Python
+    /// `big_drop_moments` table when it exists. This reader never creates or
+    /// migrates that table: a profile without it keeps timing unknown.
+    pub fn loot_observations(&self) -> Result<Vec<LootObservation>, StoreError> {
+        let kind = self.kind_column()?;
+        let moments = table_exists(&self.db, "big_drop_moments")?;
+        let (join, session, seconds) = if moments {
+            (
+                "LEFT JOIN big_drop_moments b ON b.loot_id=l.id",
+                "b.session_id",
+                "b.observed_seconds",
+            )
+        } else {
+            ("", "NULL", "NULL")
+        };
+        let mut statement = self.db.prepare(&format!(
+            "SELECT l.id, l.recorded_at, l.item, l.quantity, l.source, l.session, {kind}, {session}, {seconds} FROM loot l {join} ORDER BY l.id DESC"
+        ))?;
+        let rows = statement.query_map([], |row| {
+            Ok(LootObservation {
+                row: LootRow {
+                    id: row.get(0)?,
+                    recorded_at: row.get(1)?,
+                    item: row.get(2)?,
+                    quantity: row.get(3)?,
+                    source: row.get(4)?,
+                    session: row.get(5)?,
+                    kind: row.get(6)?,
+                },
+                session_id: row.get(7)?,
+                observed_seconds: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
     pub fn count(&self) -> Result<i64, StoreError> {
         Ok(self
             .db
@@ -206,6 +251,19 @@ impl Store {
             "'Drop'"
         })
     }
+}
+
+fn table_exists(db: &Connection, name: &str) -> Result<bool, rusqlite::Error> {
+    db.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        [name],
+        |_| Ok(()),
+    )
+    .map(|()| true)
+    .or_else(|error| match error {
+        rusqlite::Error::QueryReturnedNoRows => Ok(false),
+        other => Err(other),
+    })
 }
 
 fn has_kind(db: &Connection) -> Result<bool, rusqlite::Error> {
@@ -370,6 +428,48 @@ mod tests {
         assert_eq!(rows[1].id, first);
         assert_eq!(store.count().unwrap(), 2);
         assert_eq!(store.revision(), 2);
+    }
+
+    #[test]
+    fn loot_observations_keep_moment_time_and_never_create_the_table() {
+        let (_folder, path) = profile();
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, session TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL);
+                 CREATE TABLE big_drop_moments (loot_id INTEGER PRIMARY KEY, session_id TEXT, observed_seconds REAL);
+                 INSERT INTO loot VALUES (1,'2026-01-01T00:00:00.000+00:00','s','Kabua''s Artifact',1,'OCR','Drop');
+                 INSERT INTO loot VALUES (2,'2026-01-01T00:01:00.000+00:00','s','Unknown Drop',1,'OCR','Drop');
+                 INSERT INTO big_drop_moments VALUES (1,'run-1',123.5);",
+            )
+            .unwrap();
+        }
+        let store = Store::open_read_only(&path).unwrap();
+        let rows = store.loot_observations().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].row.id, 2);
+        assert!(rows[0].session_id.is_none() && rows[0].observed_seconds.is_none());
+        assert_eq!(rows[1].session_id.as_deref(), Some("run-1"));
+        assert_eq!(rows[1].observed_seconds, Some(123.5));
+
+        let (_folder, plain) = profile();
+        {
+            let db = Connection::open(&plain).unwrap();
+            db.execute_batch(
+                "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, session TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL);
+                 INSERT INTO loot VALUES (1,'2026-01-01T00:00:00.000+00:00','s','Old Drop',3,'OCR');",
+            )
+            .unwrap();
+        }
+        let store = Store::open_read_only(&plain).unwrap();
+        let rows = store.loot_observations().unwrap();
+        assert_eq!(rows[0].row.kind, "Drop");
+        assert!(rows[0].session_id.is_none() && rows[0].observed_seconds.is_none());
+        let db = Connection::open_with_flags(&plain, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert!(
+            !table_exists(&db, "big_drop_moments").unwrap(),
+            "a read must not create the optional moment table"
+        );
     }
 
     #[test]

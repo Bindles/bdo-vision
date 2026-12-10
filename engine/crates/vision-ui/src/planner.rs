@@ -1,0 +1,2011 @@
+//! Shared native planner host and its views.
+//!
+//! The host owns navigation, focus, selection and scrolling. A [`PlannerSource`]
+//! supplies a [`BigDropsPage`] or a [`CpPage`]; the window never opens SQLite or
+//! reads a profile. A view displays only values that its source supplies. The
+//! CP view also holds local target and count inputs: they change only the loaded
+//! page and never write a profile. A missing value, time, count or price stays
+//! visibly unknown and never becomes a zero.
+
+use crate::UiError;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The planner view that has a native renderer. Each new view also needs its
+/// page type, source method, layout and paint branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlannerSection {
+    BigDrops,
+    Cp,
+}
+
+impl PlannerSection {
+    pub const ALL: [Self; 2] = [Self::BigDrops, Self::Cp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BigDrops => "Big Drops",
+            Self::Cp => "CP Intelligence",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::BigDrops => 0,
+            Self::Cp => 1,
+        }
+    }
+
+    /// Move one view, clamped to the ends. The host has no wrap-around.
+    pub fn next(self, delta: isize) -> Self {
+        let index = (self.index() as isize + delta).clamp(0, Self::ALL.len() as isize - 1);
+        Self::ALL[index as usize]
+    }
+}
+
+/// The load state of one planner page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageState {
+    Loading,
+    Ready,
+    Unavailable(String),
+}
+
+impl PageState {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
+/// One accepted journal entry. Prices are whole silver or absent; a non-whole
+/// or non-finite value is treated as unknown rather than rounded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BigDropRow {
+    pub id: i64,
+    pub at: String,
+    pub item: String,
+    pub quantity: i64,
+    pub category: String,
+    pub detail: String,
+    pub source: String,
+    pub session_id: Option<String>,
+    pub observed_seconds: Option<f64>,
+    pub unit_price: Option<i64>,
+    pub value: Option<i64>,
+    pub price_source: String,
+    pub lifetime_units: Option<i64>,
+}
+
+/// The read-only Big Drops page. `entries` stays in the journal's order, which
+/// is newest first. `latest` comes from the same journal contract, so the
+/// summary does not depend on that order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BigDropsPage {
+    pub state: PageState,
+    pub entries: Vec<BigDropRow>,
+    pub latest: Option<BigDropRow>,
+    pub lifetime_events: Option<i64>,
+    pub lifetime_units: Option<i64>,
+    pub basis: String,
+}
+
+impl Default for BigDropsPage {
+    fn default() -> Self {
+        Self::loading()
+    }
+}
+
+impl BigDropsPage {
+    pub fn loading() -> Self {
+        Self {
+            state: PageState::Loading,
+            entries: Vec::new(),
+            latest: None,
+            lifetime_events: None,
+            lifetime_units: None,
+            basis: String::new(),
+        }
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            state: PageState::Unavailable(message.into()),
+            entries: Vec::new(),
+            latest: None,
+            lifetime_events: None,
+            lifetime_units: None,
+            basis: String::new(),
+        }
+    }
+
+    /// Parse the exact object returned by `vision_planners::big_drops::journal`.
+    /// A malformed contract is an error so the view can say unavailable instead
+    /// of presenting a partial journal as complete.
+    pub fn from_journal(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "the journal is not an object".to_owned())?;
+        let entries = object
+            .get("entries")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "the journal entries are missing".to_owned())?;
+        let lifetime_events = required_i64(object, "lifetime_events")?;
+        let lifetime_units = required_i64(object, "lifetime_units")?;
+        let basis = required_text(object, "basis")?;
+        let mut rows = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            rows.push(
+                BigDropRow::from_json(entry).map_err(|error| format!("entry {index}: {error}"))?,
+            );
+        }
+        let latest = match object.get("latest") {
+            Some(Value::Null) if rows.is_empty() => None,
+            Some(Value::Null) => return Err("latest is null but entries are not empty".to_owned()),
+            Some(value) => {
+                Some(BigDropRow::from_json(value).map_err(|error| format!("latest: {error}"))?)
+            }
+            None => return Err("latest is missing".to_owned()),
+        };
+        Ok(Self {
+            state: PageState::Ready,
+            entries: rows,
+            latest,
+            lifetime_events: Some(lifetime_events),
+            lifetime_units: Some(lifetime_units),
+            basis,
+        })
+    }
+
+    pub fn latest(&self) -> Option<&BigDropRow> {
+        self.latest.as_ref()
+    }
+}
+
+impl BigDropRow {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "the entry is not an object".to_owned())?;
+        let id = required_i64(object, "id")?;
+        let at = required_text(object, "at")?;
+        let item = required_text(object, "item")?;
+        let quantity = required_i64(object, "quantity")?;
+        let category = required_text(object, "category")?;
+        let detail = required_text(object, "detail")?;
+        let source = required_text(object, "source")?;
+        let price_source = required_text(object, "price_source")?;
+        Ok(Self {
+            id,
+            at,
+            item,
+            quantity,
+            category,
+            detail,
+            source,
+            session_id: optional_text(object, "session_id"),
+            observed_seconds: object
+                .get("observed_seconds")
+                .and_then(Value::as_f64)
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0),
+            unit_price: silver(object.get("unit_price")),
+            value: silver(object.get("value")),
+            price_source,
+            lifetime_units: object
+                .get("lifetime_units")
+                .and_then(Value::as_i64)
+                .filter(|units| *units >= 0),
+        })
+    }
+}
+
+/// One editable CP field. `Target` is the global CP target; `Count(index)` is
+/// one known byproduct row. The page owns the draft and the effective value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpField {
+    Target,
+    Count(usize),
+}
+
+impl CpField {
+    /// The same bounds as the browser input and the CP domain validator.
+    pub fn max(self) -> i64 {
+        match self {
+            Self::Target => 600,
+            Self::Count(_) => 1_000_000_000,
+        }
+    }
+
+    fn max_digits(self) -> usize {
+        match self {
+            Self::Target => 3,
+            Self::Count(_) => 10,
+        }
+    }
+}
+
+/// The active text draft for one CP field. `fresh` is true until the first
+/// number key, so typing replaces the prefilled value instead of appending to
+/// it. `rejected` marks a draft outside the field bounds; it is repainted in a
+/// warning color and never applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CpEdit {
+    pub field: CpField,
+    pub text: String,
+    /// Byte index into `text`. Digits are ASCII, so this is also the char index.
+    pub caret: usize,
+    pub fresh: bool,
+    pub rejected: bool,
+}
+
+/// One byproduct count. `quantity` is the effective value, absent when the
+/// import has no usable number and the user has not entered one. `imported`
+/// keeps the value from `planner-state.json` so the view can show both and say
+/// when an edit is not saved. `market_value` stays `None`: the state file has
+/// no quote table, so the view shows `Unpriced` rather than invent a price.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpCount {
+    pub key: String,
+    pub name: String,
+    pub quantity: Option<i64>,
+    pub imported: Option<i64>,
+    pub batch: Option<i64>,
+    pub batches: Option<i64>,
+    pub leftover: Option<i64>,
+    pub market_value: Option<i64>,
+}
+
+impl CpCount {
+    fn imported(product: &CpProduct, quantity: Option<i64>) -> Self {
+        let mut row = Self {
+            key: product.key.clone(),
+            name: product.name.clone(),
+            quantity,
+            imported: quantity,
+            batch: product.batch,
+            batches: None,
+            leftover: None,
+            market_value: None,
+        };
+        row.set_quantity(quantity);
+        row
+    }
+
+    fn unknown(key: &str, quantity: Option<i64>) -> Self {
+        Self {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            quantity,
+            imported: quantity,
+            batch: None,
+            batches: None,
+            leftover: None,
+            market_value: None,
+        }
+    }
+
+    fn set_quantity(&mut self, quantity: Option<i64>) {
+        self.quantity = quantity;
+        let split = match (quantity, self.batch) {
+            (Some(quantity), Some(batch)) => (Some(quantity / batch), Some(quantity % batch)),
+            _ => (None, None),
+        };
+        self.batches = split.0;
+        self.leftover = split.1;
+    }
+}
+
+/// One display product supplied by the planner source. The host owns the
+/// assets, so the UI never reads the CP catalog or a profile by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CpProduct {
+    pub key: String,
+    pub name: String,
+    pub batch: Option<i64>,
+}
+
+/// The CP page built from the imported `vision-cp-plan-v1` value, plus local
+/// target and byproduct inputs. Edits stay in this page; no profile write or
+/// market quote is involved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpPage {
+    pub state: PageState,
+    pub cp: Option<i64>,
+    pub percent: Option<f64>,
+    pub target: Option<i64>,
+    /// The target from the import, kept so the view can show what changed.
+    pub imported_target: Option<i64>,
+    /// The browser marks its default 490 CP / 750K catalyst view as an example.
+    pub example: bool,
+    /// Known catalog products come first and are editable. Unknown imported
+    /// keys follow and stay read-only.
+    pub counts: Vec<CpCount>,
+    /// How many leading `counts` rows have a catalog product and an input field.
+    pub input_count: usize,
+    pub edit: Option<CpEdit>,
+    pub imported_at: String,
+    pub basis: String,
+}
+
+impl Default for CpPage {
+    fn default() -> Self {
+        Self::loading()
+    }
+}
+
+impl CpPage {
+    pub fn loading() -> Self {
+        Self {
+            state: PageState::Loading,
+            cp: None,
+            percent: None,
+            target: None,
+            imported_target: None,
+            example: false,
+            counts: Vec::new(),
+            input_count: 0,
+            edit: None,
+            imported_at: String::new(),
+            basis: String::new(),
+        }
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            state: PageState::Unavailable(message.into()),
+            cp: None,
+            percent: None,
+            target: None,
+            imported_target: None,
+            example: false,
+            counts: Vec::new(),
+            input_count: 0,
+            edit: None,
+            imported_at: String::new(),
+            basis: String::new(),
+        }
+    }
+
+    /// Read the full `planner-state.json` object. A missing CP plan is an
+    /// unavailable page, not an empty ready page. Only counts and target are
+    /// imported; no price is assumed for a count. Every catalog product gets a
+    /// row and an input, so a missing count stays visibly unknown instead of
+    /// disappearing from the editor.
+    pub fn from_state(state: &Value, products: &[CpProduct]) -> Self {
+        let Some(object) = state.as_object() else {
+            return Self::unavailable("The planner state is not an object.");
+        };
+        let imported_at = object
+            .get("imported_at")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("Not recorded")
+            .to_owned();
+        let Some(value) = object.get("cp_plan") else {
+            return Self::unavailable(
+                "No CP plan is in this import. Save a CP scenario, export native state, then import it again.",
+            );
+        };
+        let Some(plan) = value.as_object() else {
+            return Self::unavailable("The imported CP plan is not an object.");
+        };
+        match Self::from_plan(plan, imported_at, products) {
+            Ok(page) => page,
+            Err(error) => Self::unavailable(error),
+        }
+    }
+
+    fn from_plan(
+        plan: &Map<String, Value>,
+        imported_at: String,
+        products: &[CpProduct],
+    ) -> Result<Self, String> {
+        let values = plan
+            .get("counts")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "The imported CP plan has no byproduct counts.".to_owned())?;
+        let mut counts = Vec::new();
+        let mut seen = HashSet::new();
+        for product in products {
+            seen.insert(product.key.as_str());
+            let quantity = values.get(&product.key).and_then(whole_count);
+            counts.push(CpCount::imported(product, quantity));
+        }
+        let mut extra: Vec<&String> = values
+            .keys()
+            .filter(|key| !seen.contains(key.as_str()))
+            .collect();
+        extra.sort();
+        for key in extra {
+            if let Some(quantity) = values.get(key).and_then(whole_count) {
+                counts.push(CpCount::unknown(key, Some(quantity)));
+            }
+        }
+        let example = plan
+            .get("example")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let target = whole_between(plan.get("target"), 0, 600);
+        Ok(Self {
+            state: PageState::Ready,
+            cp: whole_between(plan.get("cp"), 0, 600),
+            percent: plan
+                .get("percent")
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite() && (0.0..=100.0).contains(value)),
+            target,
+            imported_target: target,
+            example,
+            counts,
+            input_count: products.len().min(CP_COUNT_INPUTS),
+            edit: None,
+            imported_at,
+            basis: if example {
+                "Imported CP example; counts and target only. Market prices stay unknown."
+            } else {
+                "Imported CP plan: CP, target and byproduct counts. Market prices stay unknown."
+            }
+            .to_owned(),
+        })
+    }
+
+    /// CP still needed for the current target. A missing CP or target stays
+    /// unknown; a reached target is zero.
+    pub fn remaining(&self) -> Option<i64> {
+        match (self.cp, self.target) {
+            (Some(cp), Some(target)) => Some((target - cp).max(0)),
+            _ => None,
+        }
+    }
+
+    /// True when a target or byproduct input differs from the import. Unchanged
+    /// extras do not count, because they have no input.
+    pub fn is_edited(&self) -> bool {
+        self.target != self.imported_target
+            || self
+                .counts
+                .iter()
+                .take(self.input_count)
+                .any(|row| row.quantity != row.imported)
+    }
+
+    /// A field exists only for a ready page. Count inputs cover the leading
+    /// catalog rows; unknown imported keys keep their read-only table rows.
+    pub fn accepts(&self, field: CpField) -> bool {
+        self.state.is_ready()
+            && match field {
+                CpField::Target => true,
+                CpField::Count(index) => index < self.input_count && index < self.counts.len(),
+            }
+    }
+
+    pub fn value(&self, field: CpField) -> Option<i64> {
+        match field {
+            CpField::Target => self.target,
+            CpField::Count(index) => self.counts.get(index).and_then(|row| row.quantity),
+        }
+    }
+
+    /// Start a draft for one field. The draft starts with the effective value
+    /// and the first number key replaces it.
+    pub fn begin_edit(&mut self, field: CpField) -> bool {
+        if !self.accepts(field) {
+            return false;
+        }
+        let text = self
+            .value(field)
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        self.edit = Some(CpEdit {
+            field,
+            caret: text.len(),
+            text,
+            fresh: true,
+            rejected: false,
+        });
+        true
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.edit = None;
+    }
+
+    /// Insert one digit at the caret. The first digit replaces a prefilled
+    /// value. A draft that would exceed the field maximum stays visible in the
+    /// warning color and cannot be applied.
+    pub fn type_digit(&mut self, digit: char) -> bool {
+        if !digit.is_ascii_digit() {
+            return false;
+        }
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        if edit.fresh {
+            edit.text.clear();
+            edit.caret = 0;
+            edit.fresh = false;
+        }
+        if edit.text.len() >= edit.field.max_digits() {
+            edit.rejected = true;
+            return false;
+        }
+        edit.text.insert(edit.caret, digit);
+        edit.caret += 1;
+        edit.rejected = edit
+            .text
+            .parse::<i64>()
+            .ok()
+            .is_none_or(|value| value > edit.field.max());
+        true
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        if edit.fresh {
+            edit.text.clear();
+            edit.caret = 0;
+        } else if edit.caret > 0 {
+            edit.caret -= 1;
+            edit.text.remove(edit.caret);
+        } else {
+            return false;
+        }
+        edit.fresh = false;
+        edit.rejected = false;
+        true
+    }
+
+    pub fn delete(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        if edit.fresh {
+            edit.text.clear();
+            edit.caret = 0;
+        } else if edit.caret < edit.text.len() {
+            edit.text.remove(edit.caret);
+        } else {
+            return false;
+        }
+        edit.fresh = false;
+        edit.rejected = false;
+        true
+    }
+
+    pub fn move_caret(&mut self, delta: isize) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        edit.fresh = false;
+        let next = (edit.caret as isize + delta).clamp(0, edit.text.len() as isize) as usize;
+        if next == edit.caret {
+            return false;
+        }
+        edit.caret = next;
+        true
+    }
+
+    pub fn caret_home(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        edit.fresh = false;
+        if edit.caret == 0 {
+            return false;
+        }
+        edit.caret = 0;
+        true
+    }
+
+    pub fn caret_end(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        edit.fresh = false;
+        if edit.caret == edit.text.len() {
+            return false;
+        }
+        edit.caret = edit.text.len();
+        true
+    }
+
+    /// Apply the draft. Empty text means unknown. An out-of-range draft is
+    /// dropped and leaves the effective value unchanged. `None` means that no
+    /// edit was active.
+    pub fn commit_edit(&mut self) -> Option<bool> {
+        let edit = self.edit.as_ref()?;
+        let field = edit.field;
+        let text = edit.text.clone();
+        let value = if text.is_empty() {
+            None
+        } else {
+            match text.parse::<i64>() {
+                Ok(value) if (0..=field.max()).contains(&value) => Some(value),
+                _ => {
+                    self.edit = None;
+                    return Some(false);
+                }
+            }
+        };
+        self.edit = None;
+        Some(self.apply(field, value))
+    }
+
+    /// Apply one preset target. The target is bounded by the same 0–600 limit
+    /// as the numeric field.
+    pub fn select_target(&mut self, target: i64) -> bool {
+        if !self.state.is_ready() || !(0..=CpField::Target.max()).contains(&target) {
+            return false;
+        }
+        self.edit = None;
+        self.apply(CpField::Target, Some(target))
+    }
+
+    fn apply(&mut self, field: CpField, value: Option<i64>) -> bool {
+        let changed = match field {
+            CpField::Target => {
+                if self.target == value {
+                    false
+                } else {
+                    self.target = value;
+                    true
+                }
+            }
+            CpField::Count(index) => {
+                let Some(row) = self.counts.get_mut(index) else {
+                    return false;
+                };
+                if row.quantity == value {
+                    false
+                } else {
+                    row.set_quantity(value);
+                    true
+                }
+            }
+        };
+        if changed {
+            // The browser clears its example label when a value is edited. A
+            // locally edited scenario is not the built-in example or a saved
+            // import, so the view must not present it as either.
+            self.example = false;
+        }
+        changed
+    }
+}
+
+fn whole_count(value: &Value) -> Option<i64> {
+    let count = value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|number| {
+                number.is_finite()
+                    && number.fract() == 0.0
+                    && *number >= 0.0
+                    && *number <= 9_007_199_254_740_992.0
+            })
+            .map(|number| number as i64)
+    })?;
+    (0..=1_000_000_000_000_000)
+        .contains(&count)
+        .then_some(count)
+}
+
+fn whole_between(value: Option<&Value>, low: i64, high: i64) -> Option<i64> {
+    value
+        .and_then(Value::as_i64)
+        .filter(|value| (low..=high).contains(value))
+}
+
+/// One supplied page. The caller owns profile and asset access, so the UI
+/// cannot open a database, read the CP catalog, capture pixels or write a file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlannerPage {
+    BigDrops(Box<BigDropsPage>),
+    Cp(Box<CpPage>),
+}
+
+impl PlannerPage {
+    pub fn loading(section: PlannerSection) -> Self {
+        match section {
+            PlannerSection::BigDrops => Self::BigDrops(Box::default()),
+            PlannerSection::Cp => Self::Cp(Box::default()),
+        }
+    }
+
+    pub fn unavailable(section: PlannerSection, message: impl Into<String>) -> Self {
+        match section {
+            PlannerSection::BigDrops => {
+                Self::BigDrops(Box::new(BigDropsPage::unavailable(message)))
+            }
+            PlannerSection::Cp => Self::Cp(Box::new(CpPage::unavailable(message))),
+        }
+    }
+
+    pub fn state(&self) -> &PageState {
+        match self {
+            Self::BigDrops(page) => &page.state,
+            Self::Cp(page) => &page.state,
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.state().is_ready()
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::BigDrops(page) => page.entries.len(),
+            Self::Cp(page) => page.counts.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Compact summary for the diagnostic `--run-for-ms` page line. It reports
+    /// the values that the active page draws; it is not a second UI contract.
+    pub fn diagnostic_summary(&self) -> Value {
+        let state = if self.is_ready() {
+            "ready"
+        } else {
+            "unavailable"
+        };
+        match self {
+            Self::BigDrops(page) => json!({
+                "view": "big-drops",
+                "state": state,
+                "rows": page.entries.len(),
+            }),
+            Self::Cp(page) => {
+                let counts: BTreeMap<&str, Option<i64>> = page
+                    .counts
+                    .iter()
+                    .map(|row| (row.key.as_str(), row.quantity))
+                    .collect();
+                let imported_counts: BTreeMap<&str, Option<i64>> = page
+                    .counts
+                    .iter()
+                    .map(|row| (row.key.as_str(), row.imported))
+                    .collect();
+                let values: BTreeMap<&str, String> = page
+                    .counts
+                    .iter()
+                    .map(|row| (row.key.as_str(), format_silver(row.market_value)))
+                    .collect();
+                json!({
+                    "view": "cp",
+                    "state": state,
+                    "cp": page.cp,
+                    "target": page.target,
+                    "remaining": page.remaining(),
+                    "counts": counts,
+                    "values": values,
+                    "unpriced": page
+                        .counts
+                        .iter()
+                        .filter(|row| row.market_value.is_none())
+                        .count(),
+                    "example": page.example,
+                    "edited": page.is_edited(),
+                    "imported": {
+                        "target": page.imported_target,
+                        "counts": imported_counts,
+                    },
+                })
+            }
+        }
+    }
+
+    pub fn as_big_drops(&self) -> Option<&BigDropsPage> {
+        match self {
+            Self::BigDrops(page) => Some(page.as_ref()),
+            Self::Cp(_) => None,
+        }
+    }
+
+    pub fn as_cp(&self) -> Option<&CpPage> {
+        match self {
+            Self::BigDrops(_) => None,
+            Self::Cp(page) => Some(page.as_ref()),
+        }
+    }
+
+    pub fn as_cp_mut(&mut self) -> Option<&mut CpPage> {
+        match self {
+            Self::BigDrops(_) => None,
+            Self::Cp(page) => Some(page.as_mut()),
+        }
+    }
+}
+
+fn required_text(object: &Map<String, Value>, field: &str) -> Result<String, String> {
+    object
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{field} is missing"))
+}
+
+fn optional_text(object: &Map<String, Value>, field: &str) -> Option<String> {
+    object
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn required_i64(object: &Map<String, Value>, field: &str) -> Result<i64, String> {
+    object
+        .get(field)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| format!("{field} is missing"))
+}
+
+/// Whole, non-negative silver. A fractional value is not rounded.
+fn silver(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    if let Some(number) = value.as_i64() {
+        return (number >= 0).then_some(number);
+    }
+    let number = value.as_f64()?;
+    (number.is_finite()
+        && number >= 0.0
+        && number.fract() == 0.0
+        && number <= 9_007_199_254_740_992.0)
+        .then_some(number as i64)
+}
+
+/// Which part of the host has keyboard focus. A CP input owns a live draft
+/// while it has focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusArea {
+    Navigation,
+    Rows,
+    CpInput(CpField),
+}
+
+/// Host state that is independent of Win32. The window is a thin renderer over
+/// this model, so navigation and selection stay testable without a message loop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannerModel {
+    pub section: PlannerSection,
+    /// Both page slots exist; a load replaces its slot and `section` selects the
+    /// active one.
+    pub pages: [PlannerPage; 2],
+    pub selected: Option<usize>,
+    pub offset: usize,
+    pub focus: FocusArea,
+}
+
+impl Default for PlannerModel {
+    fn default() -> Self {
+        Self {
+            section: PlannerSection::BigDrops,
+            pages: [
+                PlannerPage::BigDrops(Box::default()),
+                PlannerPage::Cp(Box::default()),
+            ],
+            selected: None,
+            offset: 0,
+            focus: FocusArea::Rows,
+        }
+    }
+}
+
+impl PlannerModel {
+    pub fn apply(&mut self, section: PlannerSection, result: Result<PlannerPage, String>) {
+        let page = result.unwrap_or_else(|message| PlannerPage::unavailable(section, message));
+        let ready = page.is_ready();
+        let len = page.len();
+        self.pages[section.index()] = page;
+        if section != self.section {
+            return;
+        }
+        if ready && len > 0 {
+            let selected = self.selected.unwrap_or(0).min(len - 1);
+            self.selected = Some(selected);
+            self.offset = self.offset.min(len - 1);
+        } else {
+            self.selected = None;
+            self.offset = 0;
+        }
+    }
+
+    pub fn set_loading(&mut self, section: PlannerSection) {
+        self.pages[section.index()] = PlannerPage::loading(section);
+        if section == self.section {
+            self.selected = None;
+            self.offset = 0;
+        }
+    }
+
+    /// Switch the visible page and clear the row cursor. The caller decides
+    /// whether a refresh is needed.
+    pub fn select_section(&mut self, section: PlannerSection) {
+        if self.section == section {
+            return;
+        }
+        self.section = section;
+        self.selected = None;
+        self.offset = 0;
+    }
+
+    pub fn page(&self) -> &PlannerPage {
+        &self.pages[self.section.index()]
+    }
+
+    pub fn big_drops(&self) -> Option<&BigDropsPage> {
+        self.page().as_big_drops()
+    }
+
+    pub fn cp(&self) -> Option<&CpPage> {
+        self.page().as_cp()
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.page().len()
+    }
+
+    pub fn select(&mut self, index: usize) {
+        let len = self.row_count();
+        if len == 0 {
+            self.selected = None;
+            return;
+        }
+        self.selected = Some(index.min(len - 1));
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let Some(selected) = self.selected else {
+            return;
+        };
+        let last = self.row_count().saturating_sub(1) as isize;
+        self.selected = Some((selected as isize + delta).clamp(0, last) as usize);
+    }
+
+    pub fn select_first(&mut self) {
+        self.select(0);
+    }
+
+    pub fn select_last(&mut self) {
+        let len = self.row_count();
+        if len > 0 {
+            self.select(len - 1);
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: isize, visible: usize) {
+        let max = self.row_count().saturating_sub(visible) as isize;
+        self.offset = (self.offset as isize + delta).clamp(0, max.max(0)) as usize;
+    }
+
+    pub fn ensure_visible(&mut self, visible: usize) {
+        let Some(selected) = self.selected else {
+            return;
+        };
+        if visible == 0 {
+            return;
+        }
+        if selected < self.offset {
+            self.offset = selected;
+        } else if selected >= self.offset + visible {
+            self.offset = selected + 1 - visible;
+        }
+        let max = self.row_count().saturating_sub(visible);
+        self.offset = self.offset.min(max);
+    }
+
+    /// Tab order for the active page. CP inputs sit between the navigation
+    /// rail and the table; Big Drops keeps its two-stop order.
+    pub fn focus_next(&mut self) {
+        // Leaving an input applies its draft; an invalid draft is dropped.
+        self.commit_cp_edit();
+        let next = match (self.page(), self.focus) {
+            (PlannerPage::Cp(page), FocusArea::Navigation)
+                if page.state.is_ready() && page.input_count > 0 =>
+            {
+                FocusArea::CpInput(CpField::Target)
+            }
+            (PlannerPage::Cp(page), FocusArea::CpInput(CpField::Target))
+                if page.input_count > 0 =>
+            {
+                FocusArea::CpInput(CpField::Count(0))
+            }
+            (PlannerPage::Cp(page), FocusArea::CpInput(CpField::Count(index)))
+                if index + 1 < page.input_count =>
+            {
+                FocusArea::CpInput(CpField::Count(index + 1))
+            }
+            (_, FocusArea::Rows) => FocusArea::Navigation,
+            _ => FocusArea::Rows,
+        };
+        self.focus = next;
+        if let FocusArea::CpInput(field) = next
+            && let Some(page) = self.cp_page_mut()
+        {
+            page.begin_edit(field);
+        }
+    }
+
+    pub fn cp_page_mut(&mut self) -> Option<&mut CpPage> {
+        self.pages[PlannerSection::Cp.index()].as_cp_mut()
+    }
+
+    /// Commit an active CP draft. `None` means no draft was active; `Some(false)`
+    /// means a draft was dropped because it was empty or out of range.
+    pub fn commit_cp_edit(&mut self) -> Option<bool> {
+        self.cp_page_mut()?.commit_edit()
+    }
+
+    pub fn cancel_cp_edit(&mut self) {
+        if let Some(page) = self.cp_page_mut() {
+            page.cancel_edit();
+        }
+    }
+
+    /// Focus one CP input and start a fresh draft there.
+    pub fn focus_cp_input(&mut self, field: CpField) -> bool {
+        self.commit_cp_edit();
+        let Some(page) = self.cp_page_mut() else {
+            return false;
+        };
+        if !page.accepts(field) {
+            return false;
+        }
+        page.cancel_edit();
+        if !page.begin_edit(field) {
+            return false;
+        }
+        self.focus = FocusArea::CpInput(field);
+        true
+    }
+
+    /// Apply a preset target and keep the target input focused.
+    pub fn select_cp_target(&mut self, target: i64) -> bool {
+        let changed = {
+            let Some(page) = self.cp_page_mut() else {
+                return false;
+            };
+            if !page.state.is_ready() {
+                return false;
+            }
+            let changed = page.select_target(target);
+            page.begin_edit(CpField::Target);
+            changed
+        };
+        self.focus = FocusArea::CpInput(CpField::Target);
+        changed
+    }
+}
+
+/// A supplied page. The caller owns profile access, so the UI cannot open a
+/// database, read the CP catalog, capture pixels or write a file.
+pub trait PlannerSource: Send + Sync {
+    fn big_drops(&self) -> Result<BigDropsPage, String>;
+    fn cp(&self) -> Result<CpPage, String>;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PlannerOptions {
+    /// Test/diagnostic aid: close the window after this long.
+    pub run_for: Option<Duration>,
+}
+
+/// Run the shared native planner window. On non-Windows targets the host is not
+/// available; the domain rules and page model still compile and test there.
+#[cfg(windows)]
+pub fn run(source: Arc<dyn PlannerSource>, options: PlannerOptions) -> Result<(), UiError> {
+    crate::planner_window::run(source, options)
+}
+
+#[cfg(not(windows))]
+pub fn run(_source: Arc<dyn PlannerSource>, _options: PlannerOptions) -> Result<(), UiError> {
+    Err(UiError::Unsupported)
+}
+
+/// One unscaled rectangle. Layout returns physical pixels; `scale` only changes
+/// the spacing, not the page content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.height
+    }
+
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+}
+
+/// The target presets shown next to the CP input, in the same order as the
+/// native Tk target picker.
+pub const CP_PRESETS: [i64; 6] = [500, 510, 525, 550, 575, 600];
+
+/// The CP input strip has one field per shipped byproduct. A future catalog
+/// product keeps a read-only table row until the form gains a field for it.
+pub const CP_COUNT_INPUTS: usize = 3;
+
+/// The height of the CP input strip above the table.
+pub const CP_FORM_HEIGHT: f32 = 100.0;
+
+/// Rectangles for the CP target and byproduct inputs. The form is drawn only
+/// for the CP view; Big Drops keeps the full table height.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpFormLayout {
+    pub area: Rect,
+    pub target_field: Rect,
+    pub presets: [Rect; 6],
+    pub count_fields: [Rect; CP_COUNT_INPUTS],
+    pub count_labels: [Rect; CP_COUNT_INPUTS],
+}
+
+impl CpFormLayout {
+    pub fn field_at(&self, x: f32, y: f32) -> Option<CpField> {
+        if self.target_field.contains(x, y) {
+            return Some(CpField::Target);
+        }
+        self.count_fields
+            .iter()
+            .position(|field| field.contains(x, y))
+            .map(CpField::Count)
+    }
+
+    pub fn preset_at(&self, x: f32, y: f32) -> Option<i64> {
+        self.presets
+            .iter()
+            .position(|preset| preset.contains(x, y))
+            .map(|index| CP_PRESETS[index])
+    }
+}
+
+/// The host layout. The navigation and the detail rail stay fixed; the table
+/// takes the remaining width. A minimum window size keeps every region usable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannerLayout {
+    pub nav: Rect,
+    pub nav_items: [Rect; 2],
+    pub header: Rect,
+    pub summary: [Rect; 3],
+    pub cp_form: Option<CpFormLayout>,
+    pub table: Rect,
+    pub table_header: Rect,
+    pub table_rows: Rect,
+    pub detail: Rect,
+    pub footer: Rect,
+    pub row_height: f32,
+}
+
+impl PlannerLayout {
+    pub fn for_size(width: f32, height: f32, scale: f32) -> Self {
+        Self::for_page(width, height, scale, false)
+    }
+
+    /// Lay out one page. `cp_form` reserves the CP input strip and moves the
+    /// table and detail rail below it.
+    pub fn for_page(width: f32, height: f32, scale: f32, cp_form: bool) -> Self {
+        let scale = scale.clamp(0.75, 4.0);
+        let width = width.max(1.0);
+        let height = height.max(1.0);
+        let pad = 24.0 * scale;
+        let nav_width = 232.0 * scale;
+        let gap = 18.0 * scale;
+        let header_height = 96.0 * scale;
+        let summary_height = 84.0 * scale;
+        let footer_height = 30.0 * scale;
+        let detail_width = 280.0 * scale;
+        let row_height = 34.0 * scale;
+        let table_header_height = 30.0 * scale;
+
+        let nav = Rect::new(pad, pad, nav_width, (height - 2.0 * pad).max(0.0));
+        let main_x = pad + nav_width + gap;
+        let main_width = (width - pad - main_x).max(0.0);
+        let header = Rect::new(main_x, pad, main_width, header_height);
+        let summary_y = pad + header_height + gap;
+        let card_gap = 12.0 * scale;
+        let card_width = ((main_width - 2.0 * card_gap) / 3.0).max(0.0);
+        let summary = [
+            Rect::new(main_x, summary_y, card_width, summary_height),
+            Rect::new(
+                main_x + card_width + card_gap,
+                summary_y,
+                card_width,
+                summary_height,
+            ),
+            Rect::new(
+                main_x + 2.0 * (card_width + card_gap),
+                summary_y,
+                card_width,
+                summary_height,
+            ),
+        ];
+        let content_y = summary_y + summary_height + gap;
+        let form_height = if cp_form { CP_FORM_HEIGHT * scale } else { 0.0 };
+        let content_y = content_y + if cp_form { form_height + gap } else { 0.0 };
+        let content_height = (height - pad - footer_height - content_y).max(0.0);
+        let table_width = (main_width - detail_width - gap).max(0.0);
+        let table = Rect::new(main_x, content_y, table_width, content_height);
+        let table_header = Rect::new(
+            table.x,
+            table.y,
+            table.width,
+            table_header_height.min(content_height),
+        );
+        let table_rows = Rect::new(
+            table_header.x,
+            table_header.bottom(),
+            table_header.width,
+            (content_height - table_header.height).max(0.0),
+        );
+        let detail = Rect::new(
+            main_x + table_width + gap,
+            content_y,
+            detail_width,
+            content_height,
+        );
+        let footer = Rect::new(
+            main_x,
+            height - pad - footer_height,
+            main_width,
+            footer_height,
+        );
+        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
+        for (index, item) in nav_items.iter_mut().enumerate() {
+            *item = Rect::new(
+                nav.x + 12.0 * scale,
+                nav.y + (104.0 + index as f32 * 46.0) * scale,
+                (nav.width - 24.0 * scale).max(0.0),
+                42.0 * scale,
+            );
+        }
+        let cp_form = cp_form.then(|| {
+            let area = Rect::new(
+                main_x,
+                summary_y + summary_height + gap,
+                main_width,
+                form_height,
+            );
+            let form_pad = 14.0 * scale;
+            let label_width = 92.0 * scale;
+            let field_width = 96.0 * scale;
+            let field_height = 26.0 * scale;
+            let row1 = area.y + 10.0 * scale;
+            let target_field = Rect::new(
+                area.x + form_pad + label_width,
+                row1,
+                field_width,
+                field_height,
+            );
+            let preset_width = 46.0 * scale;
+            let preset_gap = 6.0 * scale;
+            let mut presets = [Rect::new(0.0, 0.0, 0.0, 0.0); CP_PRESETS.len()];
+            let mut x = target_field.right() + 14.0 * scale;
+            for preset in presets.iter_mut() {
+                *preset = Rect::new(x, row1, preset_width, field_height);
+                x += preset_width + preset_gap;
+            }
+            let row2 = area.y + 56.0 * scale;
+            let column_gap = 12.0 * scale;
+            let column_width = ((area.width - 2.0 * form_pad - 2.0 * column_gap) / 3.0).max(0.0);
+            let mut count_fields = [Rect::new(0.0, 0.0, 0.0, 0.0); CP_COUNT_INPUTS];
+            let mut count_labels = [Rect::new(0.0, 0.0, 0.0, 0.0); CP_COUNT_INPUTS];
+            for (index, (field, label)) in count_fields
+                .iter_mut()
+                .zip(count_labels.iter_mut())
+                .enumerate()
+            {
+                let column_x = area.x + form_pad + index as f32 * (column_width + column_gap);
+                *field = Rect::new(
+                    column_x + (column_width - field_width).max(0.0),
+                    row2,
+                    field_width,
+                    field_height,
+                );
+                *label = Rect::new(
+                    column_x,
+                    row2,
+                    (column_width - field_width - 8.0 * scale).max(0.0),
+                    field_height,
+                );
+            }
+            CpFormLayout {
+                area,
+                target_field,
+                presets,
+                count_fields,
+                count_labels,
+            }
+        });
+        Self {
+            nav,
+            nav_items,
+            header,
+            summary,
+            cp_form,
+            table,
+            table_header,
+            table_rows,
+            detail,
+            footer,
+            row_height,
+        }
+    }
+
+    pub fn nav_item(&self, section: PlannerSection) -> Rect {
+        self.nav_items[section.index()]
+    }
+
+    pub fn visible_rows(&self) -> usize {
+        (self.table_rows.height / self.row_height).floor().max(0.0) as usize
+    }
+
+    /// The row under a client point, considering the current scroll offset.
+    pub fn row_at(&self, x: f32, y: f32, offset: usize, len: usize) -> Option<usize> {
+        if !self.table_rows.contains(x, y) || self.row_height <= 0.0 {
+            return None;
+        }
+        let slot = ((y - self.table_rows.y) / self.row_height).floor().max(0.0) as usize;
+        let index = offset + slot;
+        (slot < self.visible_rows() && index < len).then_some(index)
+    }
+}
+
+/// Group a non-negative whole number with commas.
+pub fn grouped(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if value < 0 {
+        out.push('-');
+    }
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// Silver shown only when it is a whole amount; an absent or fractional value
+/// is unpriced, never rounded.
+pub fn format_silver(value: Option<i64>) -> String {
+    value.map(grouped).unwrap_or_else(|| "Unpriced".to_owned())
+}
+
+pub fn format_count(value: Option<i64>) -> String {
+    value.map(grouped).unwrap_or_else(|| "—".to_owned())
+}
+
+/// Current CP with its progress. A missing CP stays a dash; a missing percent
+/// does not invent 0 %.
+pub fn format_cp(cp: Option<i64>, percent: Option<f64>) -> String {
+    match cp {
+        None => "—".to_owned(),
+        Some(cp) => match percent {
+            Some(percent) => format!("{} · {percent:.2}%", grouped(cp)),
+            None => grouped(cp),
+        },
+    }
+}
+
+/// Observed time is shown only when Big Drops captured it.
+pub fn format_observed(seconds: Option<f64>) -> String {
+    match seconds {
+        None => "Not captured".to_owned(),
+        Some(seconds) if seconds < 60.0 => format!("{seconds:.0} observed seconds"),
+        Some(seconds) => format!("{:.1} observed minutes", seconds / 60.0),
+    }
+}
+
+/// Trim a recorded timestamp to readable seconds without changing its value.
+pub fn format_recorded(at: &str) -> String {
+    let text = at.replacen('T', " ", 1);
+    let Some(dot) = text.find('.') else {
+        return text;
+    };
+    let rest = &text[dot + 1..];
+    let end = rest.find(['+', '-', 'Z']).unwrap_or(rest.len());
+    if end > 0
+        && rest[..end]
+            .chars()
+            .all(|character| character.is_ascii_digit())
+    {
+        format!("{}{}", &text[..dot], &rest[end..])
+    } else {
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn journal() -> Value {
+        let entries = vec![
+            json!({
+                "id": 4,
+                "at": "2026-12-09T10:03:00+00:00",
+                "item": "Archaeologist's Map Piece",
+                "quantity": 1,
+                "category": "Treasure",
+                "detail": "A component for the Archaeologist's Map.",
+                "source": "https://example.test/wiki",
+                "session_id": "run-1",
+                "observed_seconds": 123.5,
+                "unit_price": null,
+                "value": null,
+                "price_source": "Unpriced",
+                "lifetime_units": 1,
+                "first_at": "2026-12-09T10:03:00+00:00"
+            }),
+            json!({
+                "id": 2,
+                "at": "2026-12-09T10:01:00+00:00",
+                "item": "Test Huge Drop",
+                "quantity": 2,
+                "category": "Huge Drop",
+                "detail": "A test item.",
+                "source": "https://example.test/market",
+                "session_id": null,
+                "observed_seconds": null,
+                "unit_price": 12000000000_i64,
+                "value": 24000000000_i64,
+                "price_source": "Central Market (NA)",
+                "lifetime_units": 2,
+                "first_at": "2026-12-09T10:01:00+00:00"
+            }),
+        ];
+        let latest = entries[0].clone();
+        json!({
+            "entries": entries,
+            "latest": latest,
+            "totals": [],
+            "lifetime_units": 3,
+            "lifetime_events": 2,
+            "basis": "Accepted recorded loot only."
+        })
+    }
+
+    #[test]
+    fn a_journal_maps_without_inventing_missing_values() {
+        let page = BigDropsPage::from_journal(&journal()).unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(page.entries[0].category, "Treasure");
+        assert_eq!(page.entries[0].observed_seconds, Some(123.5));
+        assert_eq!(page.entries[0].session_id.as_deref(), Some("run-1"));
+        assert_eq!(page.entries[0].value, None);
+        assert_eq!(page.entries[1].value, Some(24_000_000_000));
+        assert_eq!(page.lifetime_events, Some(2));
+        assert_eq!(page.lifetime_units, Some(3));
+        assert_eq!(page.latest().unwrap().id, 4);
+        assert_eq!(
+            format_recorded(&page.entries[0].at),
+            "2026-12-09 10:03:00+00:00"
+        );
+        assert_eq!(
+            format_recorded("2026-12-09T10:03:00.000-05:00"),
+            "2026-12-09 10:03:00-05:00"
+        );
+        assert_eq!(
+            format_recorded("2026-12-09T10:03:00.250Z"),
+            "2026-12-09 10:03:00Z"
+        );
+    }
+
+    #[test]
+    fn the_latest_summary_comes_from_the_contract() {
+        let mut value = journal();
+        value["latest"] = value["entries"][1].clone();
+        let page = BigDropsPage::from_journal(&value).unwrap();
+        assert_eq!(page.latest().unwrap().id, 2);
+        assert_eq!(page.entries[0].id, 4);
+    }
+
+    #[test]
+    fn a_malformed_or_partial_journal_is_unavailable_not_zero() {
+        assert!(BigDropsPage::from_journal(&json!({})).is_err());
+        let mut value = journal();
+        value.as_object_mut().unwrap().remove("lifetime_events");
+        assert!(BigDropsPage::from_journal(&value).is_err());
+        let mut value = journal();
+        value["entries"][0].as_object_mut().unwrap().remove("item");
+        assert!(BigDropsPage::from_journal(&value).is_err());
+        let mut value = journal();
+        value["latest"] = Value::Null;
+        assert!(BigDropsPage::from_journal(&value).is_err());
+        let mut value = journal();
+        value.as_object_mut().unwrap().remove("latest");
+        assert!(BigDropsPage::from_journal(&value).is_err());
+        assert!(BigDropsPage::from_journal(&json!({"entries": []})).is_err());
+    }
+
+    #[test]
+    fn fractional_or_negative_silver_stays_unknown() {
+        assert_eq!(silver(Some(&json!(12.5))), None);
+        assert_eq!(silver(Some(&json!(-1))), None);
+        assert_eq!(silver(Some(&json!(12))), Some(12));
+        assert_eq!(format_silver(None), "Unpriced");
+        assert_eq!(format_silver(Some(9_350_000_000)), "9,350,000,000");
+        assert_eq!(format_count(None), "—");
+        assert_eq!(format_observed(None), "Not captured");
+        assert_eq!(format_observed(Some(30.0)), "30 observed seconds");
+        assert_eq!(format_observed(Some(90.0)), "1.5 observed minutes");
+    }
+
+    fn cp_products() -> Vec<CpProduct> {
+        vec![
+            CpProduct {
+                key: "catalyst".to_owned(),
+                name: "Mysterious Catalyst".to_owned(),
+                batch: Some(10),
+            },
+            CpProduct {
+                key: "witch".to_owned(),
+                name: "Witch's Delicacy".to_owned(),
+                batch: Some(10),
+            },
+            CpProduct {
+                key: "leaf".to_owned(),
+                name: "Blush Leaf".to_owned(),
+                batch: Some(20),
+            },
+        ]
+    }
+
+    fn cp_state() -> Value {
+        json!({
+            "schema": 1,
+            "imported_at": "2026-12-09T12:00:00Z",
+            "accepted": ["vision-cp-plan-v1"],
+            "cp_plan": {
+                "cp": 490,
+                "percent": 19.26,
+                "target": 500,
+                "counts": {"catalyst": 750_000, "witch": 0}
+            }
+        })
+    }
+
+    #[test]
+    fn cp_state_maps_counts_and_target_without_prices() {
+        let page = CpPage::from_state(&cp_state(), &cp_products());
+        assert!(page.state.is_ready());
+        assert_eq!(page.cp, Some(490));
+        assert_eq!(page.percent, Some(19.26));
+        assert_eq!(page.target, Some(500));
+        assert_eq!(page.remaining(), Some(10));
+        assert!(!page.example);
+        assert!(page.basis.contains("byproduct counts"));
+        assert_eq!(page.imported_at, "2026-12-09T12:00:00Z");
+        assert_eq!(page.counts.len(), 3);
+        assert_eq!(page.input_count, 3);
+        assert_eq!(page.counts[0].key, "catalyst");
+        assert_eq!(page.counts[0].name, "Mysterious Catalyst");
+        assert_eq!(page.counts[0].quantity, Some(750_000));
+        assert_eq!(page.counts[0].imported, Some(750_000));
+        assert_eq!(page.counts[0].batch, Some(10));
+        assert_eq!(page.counts[0].batches, Some(75_000));
+        assert_eq!(page.counts[0].leftover, Some(0));
+        assert_eq!(page.counts[0].market_value, None);
+        assert_eq!(format_silver(page.counts[0].market_value), "Unpriced");
+        assert_eq!(page.counts[1].quantity, Some(0));
+        assert_eq!(page.counts[1].batches, Some(0));
+        assert_eq!(page.counts[2].key, "leaf");
+        assert_eq!(page.counts[2].quantity, None);
+        assert_eq!(page.counts[2].imported, None);
+        assert_eq!(page.counts[2].batches, None);
+        assert!(!page.is_edited());
+        assert_eq!(format_cp(page.cp, page.percent), "490 · 19.26%");
+    }
+
+    #[test]
+    fn the_diagnostic_summary_reports_cp_values_and_unknown_prices() {
+        let page = PlannerPage::Cp(Box::new(CpPage::from_state(&cp_state(), &cp_products())));
+        let summary = page.diagnostic_summary();
+        assert_eq!(summary["view"], "cp");
+        assert_eq!(summary["state"], "ready");
+        assert_eq!(summary["cp"], 490);
+        assert_eq!(summary["target"], 500);
+        assert_eq!(summary["remaining"], 10);
+        assert_eq!(summary["counts"]["catalyst"], 750_000);
+        assert_eq!(summary["counts"]["leaf"], Value::Null);
+        assert_eq!(summary["values"]["catalyst"], "Unpriced");
+        assert_eq!(summary["values"]["leaf"], "Unpriced");
+        assert_eq!(summary["unpriced"], 3);
+        assert_eq!(summary["example"], false);
+        assert_eq!(summary["edited"], false);
+        assert_eq!(summary["imported"]["target"], 500);
+        assert_eq!(summary["imported"]["counts"]["leaf"], Value::Null);
+        let unavailable = PlannerPage::Cp(Box::new(CpPage::unavailable("no import")));
+        assert_eq!(unavailable.diagnostic_summary()["state"], "unavailable");
+    }
+
+    #[test]
+    fn cp_example_values_keep_their_provenance() {
+        let mut state = cp_state();
+        state["cp_plan"]["example"] = json!(true);
+        let page = CpPage::from_state(&state, &cp_products());
+        assert!(page.example);
+        assert_eq!(page.cp, Some(490));
+        assert!(page.basis.contains("example"));
+    }
+
+    #[test]
+    fn an_empty_counts_object_is_ready_with_unknown_rows() {
+        let mut state = cp_state();
+        state["cp_plan"]["counts"] = json!({});
+        let page = CpPage::from_state(&state, &cp_products());
+        assert!(page.state.is_ready());
+        assert_eq!(page.counts.len(), 3);
+        assert!(page.counts.iter().all(|row| row.quantity.is_none()));
+        assert!(page.counts.iter().all(|row| row.market_value.is_none()));
+        assert_eq!(page.target, Some(500));
+        assert!(!page.is_edited());
+    }
+
+    #[test]
+    fn cp_state_keeps_missing_values_unknown() {
+        let state = json!({
+            "schema": 1,
+            "cp_plan": {"counts": {"catalyst": 5}}
+        });
+        let page = CpPage::from_state(&state, &cp_products());
+        assert!(page.state.is_ready());
+        assert_eq!(page.cp, None);
+        assert_eq!(page.percent, None);
+        assert_eq!(page.target, None);
+        assert_eq!(page.remaining(), None);
+        assert_eq!(page.imported_at, "Not recorded");
+        assert_eq!(page.counts[0].quantity, Some(5));
+        assert_eq!(page.counts[1].quantity, None);
+        assert_eq!(page.counts[2].quantity, None);
+    }
+
+    #[test]
+    fn cp_state_without_a_usable_plan_is_unavailable() {
+        let no_plan = json!({"schema": 1, "accepted": []});
+        assert!(matches!(
+            CpPage::from_state(&no_plan, &cp_products()).state,
+            PageState::Unavailable(_)
+        ));
+        let no_counts = json!({"schema": 1, "cp_plan": {"target": 500}});
+        assert!(matches!(
+            CpPage::from_state(&no_counts, &cp_products()).state,
+            PageState::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn cp_state_keeps_unknown_count_keys_and_drops_bad_numbers() {
+        let state = json!({
+            "schema": 1,
+            "cp_plan": {"target": 600, "counts": {"mystery": 7, "catalyst": "bad"}}
+        });
+        let page = CpPage::from_state(&state, &cp_products());
+        assert_eq!(page.counts.len(), 4);
+        assert_eq!(page.counts[0].key, "catalyst");
+        assert_eq!(page.counts[0].quantity, None, "a bad number stays unknown");
+        assert_eq!(page.counts[3].key, "mystery");
+        assert_eq!(page.counts[3].name, "mystery");
+        assert_eq!(page.counts[3].quantity, Some(7));
+        assert_eq!(page.counts[3].batch, None);
+        assert_eq!(page.counts[3].batches, None);
+        assert_eq!(page.counts[3].market_value, None);
+        assert_eq!(page.input_count, 3, "an unknown key has no input field");
+    }
+
+    #[test]
+    fn cp_inputs_edit_the_target_and_counts_without_prices() {
+        let mut state = cp_state();
+        state["cp_plan"]["example"] = json!(true);
+        let mut page = CpPage::from_state(&state, &cp_products());
+        assert!(page.example);
+        assert!(page.begin_edit(CpField::Target));
+        assert!(page.type_digit('6'));
+        assert!(page.type_digit('0'));
+        assert!(page.type_digit('0'));
+        assert_eq!(page.edit.as_ref().unwrap().text, "600");
+        assert_eq!(page.commit_edit(), Some(true));
+        assert_eq!(page.target, Some(600));
+        assert_eq!(page.remaining(), Some(110));
+        assert!(page.is_edited());
+        assert!(
+            !page.example,
+            "a local edit clears the browser example flag"
+        );
+        assert_eq!(page.value(CpField::Target), Some(600));
+
+        assert!(page.begin_edit(CpField::Count(2)));
+        assert!(page.type_digit('2'));
+        assert!(page.type_digit('0'));
+        assert_eq!(page.commit_edit(), Some(true));
+        assert_eq!(page.counts[2].quantity, Some(20));
+        assert_eq!(page.counts[2].batches, Some(1));
+        assert_eq!(page.counts[2].leftover, Some(0));
+        assert_eq!(page.counts[2].market_value, None);
+        assert_eq!(page.counts[2].imported, None);
+        assert_eq!(format_silver(page.counts[2].market_value), "Unpriced");
+
+        // A fresh draft replaces the prefilled value; Backspace clears it.
+        assert!(page.begin_edit(CpField::Count(1)));
+        assert!(page.backspace());
+        assert_eq!(page.edit.as_ref().unwrap().text, "");
+        assert_eq!(page.commit_edit(), Some(true));
+        assert_eq!(page.counts[1].quantity, None);
+        assert_eq!(page.counts[1].batches, None);
+        assert!(page.is_edited());
+    }
+
+    #[test]
+    fn an_out_of_range_draft_does_not_apply() {
+        let mut page = CpPage::from_state(&cp_state(), &cp_products());
+        assert!(page.begin_edit(CpField::Target));
+        for digit in ['7', '0', '0'] {
+            assert!(page.type_digit(digit));
+        }
+        assert_eq!(page.edit.as_ref().unwrap().text, "700");
+        assert!(
+            page.edit.as_ref().unwrap().rejected,
+            "the draft is visibly out of range"
+        );
+        assert_eq!(page.commit_edit(), Some(false));
+        assert_eq!(
+            page.target,
+            Some(500),
+            "an invalid draft must not replace the target"
+        );
+        assert!(page.edit.is_none());
+
+        assert!(page.begin_edit(CpField::Count(0)));
+        for digit in "9999999999".chars() {
+            assert!(page.type_digit(digit));
+        }
+        assert_eq!(page.commit_edit(), Some(false));
+        assert_eq!(page.counts[0].quantity, Some(750_000));
+    }
+
+    #[test]
+    fn a_cp_preset_sets_the_target_and_ends_the_draft() {
+        let mut page = CpPage::from_state(&cp_state(), &cp_products());
+        assert!(page.begin_edit(CpField::Target));
+        assert!(page.select_target(575));
+        assert_eq!(page.target, Some(575));
+        assert_eq!(page.commit_edit(), None, "a preset ends the draft");
+        assert!(page.is_edited());
+        assert_eq!(page.remaining(), Some(85));
+    }
+
+    #[test]
+    fn the_cp_form_edits_only_its_three_catalog_inputs() {
+        let mut products = cp_products();
+        products.push(CpProduct {
+            key: "fourth".to_owned(),
+            name: "Fourth byproduct".to_owned(),
+            batch: Some(10),
+        });
+        let state = json!({
+            "schema": 1,
+            "cp_plan": {"target": 500, "counts": {"catalyst": 1, "fourth": 2}}
+        });
+        let page = CpPage::from_state(&state, &products);
+        assert_eq!(page.counts.len(), 4);
+        assert_eq!(page.input_count, CP_COUNT_INPUTS);
+        assert!(page.accepts(CpField::Count(CP_COUNT_INPUTS - 1)));
+        assert!(!page.accepts(CpField::Count(CP_COUNT_INPUTS)));
+    }
+
+    #[test]
+    fn a_cp_preset_focuses_the_target_input() {
+        let mut model = PlannerModel::default();
+        model.select_section(PlannerSection::Cp);
+        model.apply(
+            PlannerSection::Cp,
+            Ok(PlannerPage::Cp(Box::new(CpPage::from_state(
+                &cp_state(),
+                &cp_products(),
+            )))),
+        );
+        assert!(model.select_cp_target(CP_PRESETS[1]));
+        assert_eq!(model.focus, FocusArea::CpInput(CpField::Target));
+        let page = model.cp().unwrap();
+        assert_eq!(page.target, Some(CP_PRESETS[1]));
+        assert!(page.edit.is_some());
+    }
+
+    #[test]
+    fn cp_caret_editing_stays_bounded() {
+        let mut page = CpPage::from_state(&cp_state(), &cp_products());
+        assert!(page.begin_edit(CpField::Count(0)));
+        assert!(page.caret_home());
+        assert!(page.type_digit('1'));
+        assert_eq!(page.edit.as_ref().unwrap().text, "1750000");
+        assert!(page.move_caret(2));
+        assert!(page.delete());
+        assert_eq!(page.edit.as_ref().unwrap().text, "175000");
+        assert!(page.caret_end());
+        assert!(page.type_digit('0'));
+        assert_eq!(page.edit.as_ref().unwrap().text, "1750000");
+    }
+
+    #[test]
+    fn tab_reaches_each_cp_input_and_starts_a_draft() {
+        let mut model = PlannerModel::default();
+        model.select_section(PlannerSection::Cp);
+        model.apply(
+            PlannerSection::Cp,
+            Ok(PlannerPage::Cp(Box::new(CpPage::from_state(
+                &cp_state(),
+                &cp_products(),
+            )))),
+        );
+        assert_eq!(model.focus, FocusArea::Rows);
+        model.focus_next();
+        assert_eq!(model.focus, FocusArea::Navigation);
+        model.focus_next();
+        assert_eq!(model.focus, FocusArea::CpInput(CpField::Target));
+        assert!(model.cp().unwrap().edit.is_some());
+        model.focus_next();
+        assert_eq!(model.focus, FocusArea::CpInput(CpField::Count(0)));
+        model.focus_next();
+        assert_eq!(model.focus, FocusArea::CpInput(CpField::Count(1)));
+        model.focus_next();
+        assert_eq!(model.focus, FocusArea::CpInput(CpField::Count(2)));
+        model.focus_next();
+        assert_eq!(model.focus, FocusArea::Rows);
+        model.focus_next();
+        assert_eq!(model.focus, FocusArea::Navigation);
+    }
+
+    #[test]
+    fn selection_and_scrolling_stay_bounded() {
+        let mut model = PlannerModel::default();
+        model.apply(
+            PlannerSection::BigDrops,
+            Ok(PlannerPage::BigDrops(Box::new(
+                BigDropsPage::from_journal(&journal()).unwrap(),
+            ))),
+        );
+        assert_eq!(model.selected, Some(0));
+        model.move_selection(1);
+        assert_eq!(model.selected, Some(1));
+        model.move_selection(1);
+        assert_eq!(
+            model.selected,
+            Some(1),
+            "selection must not pass the last row"
+        );
+        model.select_last();
+        model.ensure_visible(1);
+        assert_eq!(model.offset, 1);
+        model.scroll_by(10, 1);
+        assert_eq!(model.offset, 1);
+        model.scroll_by(-10, 1);
+        assert_eq!(model.offset, 0);
+        model.focus_next();
+        assert_eq!(model.focus, FocusArea::Navigation);
+        model.apply(PlannerSection::BigDrops, Err("offline".to_owned()));
+        assert_eq!(model.selected, None);
+        assert_eq!(model.offset, 0);
+        assert!(matches!(model.page().state(), PageState::Unavailable(_)));
+    }
+
+    #[test]
+    fn a_section_switch_uses_the_new_page_row_count() {
+        let mut model = PlannerModel::default();
+        model.select_section(PlannerSection::Cp);
+        model.apply(
+            PlannerSection::Cp,
+            Ok(PlannerPage::Cp(Box::new(CpPage::from_state(
+                &cp_state(),
+                &cp_products(),
+            )))),
+        );
+        assert_eq!(model.selected, Some(0));
+        assert_eq!(model.row_count(), 3);
+        model.move_selection(1);
+        assert_eq!(model.selected, Some(1));
+        model.move_selection(1);
+        assert_eq!(model.selected, Some(2));
+        model.move_selection(1);
+        assert_eq!(model.selected, Some(2));
+        model.select_section(PlannerSection::BigDrops);
+        assert_eq!(model.selected, None);
+        assert_eq!(model.row_count(), 0);
+    }
+
+    #[test]
+    fn layout_keeps_the_nav_table_and_detail_separate() {
+        let layout = PlannerLayout::for_size(1120.0, 720.0, 1.0);
+        assert_eq!(layout.nav.width, 232.0);
+        assert!(
+            layout
+                .nav_item(PlannerSection::BigDrops)
+                .contains(40.0, 140.0)
+        );
+        assert!(layout.nav_item(PlannerSection::Cp).contains(40.0, 180.0));
+        assert!(layout.table.right() < layout.detail.x);
+        assert_eq!(layout.visible_rows(), 11);
+        assert_eq!(
+            layout.row_at(300.0, layout.table_rows.y + 4.0, 0, 5),
+            Some(0)
+        );
+        assert_eq!(
+            layout.row_at(300.0, layout.table_rows.y + layout.row_height + 4.0, 0, 5),
+            Some(1)
+        );
+        assert_eq!(
+            layout.row_at(300.0, layout.table_rows.y + 4.0, 3, 4),
+            Some(3)
+        );
+        assert_eq!(layout.row_at(300.0, layout.table_rows.y + 4.0, 3, 3), None);
+        assert_eq!(layout.row_at(10.0, 10.0, 0, 5), None);
+    }
+
+    #[test]
+    fn layout_reserves_the_cp_inputs_above_the_table() {
+        let layout = PlannerLayout::for_page(1120.0, 720.0, 1.0, true);
+        let form = layout.cp_form.as_ref().unwrap();
+        assert!(form.area.bottom() <= layout.table.y);
+        assert!(form.target_field.right() < form.presets[0].x);
+        assert_eq!(form.presets.len(), CP_PRESETS.len());
+        assert_eq!(
+            form.field_at(form.target_field.x + 1.0, form.target_field.y + 1.0),
+            Some(CpField::Target)
+        );
+        assert_eq!(
+            form.field_at(form.count_fields[1].x + 1.0, form.count_fields[1].y + 1.0),
+            Some(CpField::Count(1))
+        );
+        assert_eq!(
+            form.preset_at(form.presets[3].x + 1.0, form.presets[3].y + 1.0),
+            Some(CP_PRESETS[3])
+        );
+        assert_eq!(layout.visible_rows(), 8);
+        assert!(
+            PlannerLayout::for_page(1120.0, 720.0, 1.0, false)
+                .cp_form
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn layout_is_stable_at_scaled_and_small_sizes() {
+        let layout = PlannerLayout::for_size(960.0, 640.0, 1.5);
+        assert!(layout.table.width > 0.0);
+        assert!(layout.detail.width > 0.0);
+        assert!(layout.summary[0].width > 0.0);
+        assert!(layout.footer.height > 0.0);
+        assert!(layout.visible_rows() > 0);
+        let tiny = PlannerLayout::for_size(1.0, 1.0, 1.0);
+        assert_eq!(tiny.visible_rows(), 0);
+        assert!(tiny.table.width >= 0.0);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "vision-planners"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Asset-backed price book, activity, craft, Workerman and gear contracts"
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+unicode-casefold = "0.2"
+unicode-normalization = "0.1"
+thiserror = "2"
+vision-store = { path = "../vision-store" }
+
+[dev-dependencies]
+tempfile = "3"

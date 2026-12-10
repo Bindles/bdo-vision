@@ -1,0 +1,3265 @@
+{
+  "schema": 1,
+  "stamp": "2026-01-01T00:00:00+00:00",
+  "quotes": [
+    [
+      7003,
+      "Potato",
+      2000,
+      1
+    ],
+    [
+      9701,
+      "Clear Liquid Reagent",
+      12000,
+      2
+    ],
+    [
+      9501,
+      "Milk",
+      10000,
+      1
+    ],
+    [
+      9001,
+      "Stonetail Fodder",
+      4000000,
+      4
+    ],
+    [
+      9502,
+      "Beer",
+      500,
+      1
+    ]
+  ],
+  "vendor": [
+    9502,
+    "Beer",
+    500,
+    "2026-01-01T00:00:00+00:00",
+    "https://bdocodex.com/us/item/9502/"
+  ],
+  "details": {
+    "7003": {
+      "id": 7003,
+      "name": "Potato",
+      "price": 2000,
+      "stock": 4567,
+      "daily_volume": 1234
+    }
+  },
+  "loot": [
+    [
+      1,
+      "1970-01-01T00:16:40+00:00",
+      "Potato",
+      3,
+      "Grind",
+      "s1",
+      "Drop"
+    ],
+    [
+      2,
+      "1970-01-01T00:16:50+00:00",
+      "Clear Liquid Reagent",
+      2,
+      "Craft",
+      "s1",
+      "Crafted"
+    ],
+    [
+      3,
+      "1970-01-01T00:17:00+00:00",
+      "Potato",
+      5,
+      "Grind",
+      "s1",
+      "Rare drop"
+    ],
+    [
+      4,
+      "1970-01-01T00:17:10+00:00",
+      "Mystery Dust",
+      1,
+      "Grind",
+      "s1",
+      "Drop"
+    ],
+    [
+      5,
+      "1970-01-01T00:17:40+00:00",
+      "Potato",
+      100,
+      "Grind",
+      "s1",
+      "Drop"
+    ]
+  ],
+  "session": [
+    "s1",
+    900.0,
+    100.0,
+    "Evening grind",
+    "Grinding",
+    "",
+    "[\"Potato\"]",
+    null,
+    "{}"
+  ],
+  "prices": {
+    "Beer": {
+      "unit_price": 500,
+      "source": "Central Market (NA)",
+      "updated_at": "2026-01-01T00:00:00+00:00",
+      "market_name": "Beer",
+      "region": "NA",
+      "item_id": 9502
+    },
+    "Clear Liquid Reagent": {
+      "unit_price": 12000,
+      "source": "Central Market (NA)",
+      "updated_at": "2026-01-01T00:00:00+00:00",
+      "market_name": "Clear Liquid Reagent",
+      "region": "NA",
+      "item_id": 9701
+    },
+    "Milk": {
+      "unit_price": 10000,
+      "source": "Central Market (NA)",
+      "updated_at": "2026-01-01T00:00:00+00:00",
+      "market_name": "Milk",
+      "region": "NA",
+      "item_id": 9501
+    },
+    "Potato": {
+      "unit_price": 2000,
+      "source": "Central Market (NA)",
+      "updated_at": "2026-01-01T00:00:00+00:00",
+      "market_name": "Potato",
+      "region": "NA",
+      "item_id": 7003,
+      "stock": 4567,
+      "daily_volume": 1234
+    },
+    "Stonetail Fodder": {
+      "unit_price": 4000000,
+      "source": "Central Market (NA)",
+      "updated_at": "2026-01-01T00:00:00+00:00",
+      "market_name": "Stonetail Fodder",
+      "region": "NA",
+      "item_id": 9001
+    }
+  },
+  "timer_earnings": {
+    "items": [
+      {
+        "item": "Potato",
+        "quantity": 108,
+        "rare": 5,
+        "crafted": 0,
+        "unit_price": 2000,
+        "source": "Central Market (NA)",
+        "value": 216000,
+        "group": "Extras / other loot",
+        "price_updated_at": "2026-01-01T00:00:00+00:00",
+        "market_id": 7003,
+        "market_region": "NA",
+        "price_basis": "market",
+        "source_url": null
+      },
+      {
+        "item": "Clear Liquid Reagent",
+        "quantity": 2,
+        "rare": 0,
+        "crafted": 2,
+        "unit_price": 12000,
+        "source": "Central Market (NA)",
+        "value": 24000,
+        "group": "Extras / other loot",
+        "price_updated_at": "2026-01-01T00:00:00+00:00",
+        "market_id": 9701,
+        "market_region": "NA",
+        "price_basis": "market",
+        "source_url": null
+      },
+      {
+        "item": "Mystery Dust",
+        "quantity": 1,
+        "rare": 0,
+        "crafted": 0,
+        "unit_price": null,
+        "source": "Unpriced",
+        "value": null,
+        "group": "Extras / other loot",
+        "price_updated_at": null,
+        "market_id": null,
+        "market_region": null,
+        "price_basis": "market",
+        "source_url": null
+      }
+    ],
+    "market_silver": 240000,
+    "units": 111,
+    "events": 5,
+    "elixir_units": 0,
+    "extra_units": 111,
+    "rare_units": 5,
+    "unpriced_types": 1,
+    "priced_types": 2,
+    "item_types": 3,
+    "after_id": 0,
+    "event_count": 5,
+    "last_event_id": 5,
+    "latest": [
+      {
+        "id": 5,
+        "at": "1970-01-01T00:17:40+00:00",
+        "item": "Potato",
+        "quantity": 100,
+        "kind": "Drop"
+      },
+      {
+        "id": 4,
+        "at": "1970-01-01T00:17:10+00:00",
+        "item": "Mystery Dust",
+        "quantity": 1,
+        "kind": "Drop"
+      },
+      {
+        "id": 3,
+        "at": "1970-01-01T00:17:00+00:00",
+        "item": "Potato",
+        "quantity": 5,
+        "kind": "Rare drop"
+      },
+      {
+        "id": 2,
+        "at": "1970-01-01T00:16:50+00:00",
+        "item": "Clear Liquid Reagent",
+        "quantity": 2,
+        "kind": "Crafted"
+      },
+      {
+        "id": 1,
+        "at": "1970-01-01T00:16:40+00:00",
+        "item": "Potato",
+        "quantity": 3,
+        "kind": "Drop"
+      }
+    ],
+    "observed_seconds": 50.0,
+    "excluded_seconds": 50.0
+  },
+  "timer_craft": {
+    "items": [
+      {
+        "item": "Clear Liquid Reagent",
+        "quantity": 2,
+        "rare": 0,
+        "crafted": 2,
+        "unit_price": 12000,
+        "source": "Central Market (NA)",
+        "value": 24000,
+        "group": "Extras / other loot",
+        "price_updated_at": "2026-01-01T00:00:00+00:00",
+        "market_id": 9701,
+        "market_region": "NA",
+        "price_basis": "market",
+        "source_url": null
+      }
+    ],
+    "market_silver": 24000,
+    "units": 2,
+    "events": 1,
+    "elixir_units": 0,
+    "extra_units": 2,
+    "rare_units": 0,
+    "unpriced_types": 0,
+    "priced_types": 1,
+    "item_types": 1,
+    "after_id": 0,
+    "event_count": 1,
+    "last_event_id": 2,
+    "latest": [
+      {
+        "id": 2,
+        "at": "1970-01-01T00:16:50+00:00",
+        "item": "Clear Liquid Reagent",
+        "quantity": 2,
+        "kind": "Crafted"
+      }
+    ],
+    "observed_seconds": 50.0,
+    "excluded_seconds": 50.0
+  },
+  "grind_session": {
+    "id": "s1",
+    "label": "Evening grind",
+    "spot": "Gyfin Underground",
+    "started_at": 900.0,
+    "ended_at": null,
+    "observed_seconds": 100.0,
+    "activity": "Grinding",
+    "excluded_seconds": 200.0,
+    "coverage": 0.3333333333333333,
+    "available": false,
+    "reason": "Retained session",
+    "value": 240000,
+    "silver_hour": 8640000.0,
+    "early_silver_hour": null,
+    "units": 111,
+    "events": 5,
+    "rare": 5,
+    "unpriced": 1,
+    "priced": 2,
+    "items": [
+      {
+        "item": "Potato",
+        "quantity": 108,
+        "rare": 5,
+        "crafted": 0,
+        "unit_price": 2000,
+        "source": "Central Market (NA)",
+        "value": 216000
+      },
+      {
+        "item": "Clear Liquid Reagent",
+        "quantity": 2,
+        "rare": 0,
+        "crafted": 2,
+        "unit_price": 12000,
+        "source": "Central Market (NA)",
+        "value": 24000
+      },
+      {
+        "item": "Mystery Dust",
+        "quantity": 1,
+        "rare": 0,
+        "crafted": 0,
+        "unit_price": null,
+        "source": "Unpriced",
+        "value": null
+      }
+    ],
+    "latest": [
+      {
+        "id": 5,
+        "at": "1970-01-01T00:17:40+00:00",
+        "item": "Potato",
+        "quantity": 100,
+        "rare": false
+      },
+      {
+        "id": 4,
+        "at": "1970-01-01T00:17:10+00:00",
+        "item": "Mystery Dust",
+        "quantity": 1,
+        "rare": false
+      },
+      {
+        "id": 3,
+        "at": "1970-01-01T00:17:00+00:00",
+        "item": "Potato",
+        "quantity": 5,
+        "rare": true
+      },
+      {
+        "id": 2,
+        "at": "1970-01-01T00:16:50+00:00",
+        "item": "Clear Liquid Reagent",
+        "quantity": 2,
+        "rare": false
+      },
+      {
+        "id": 1,
+        "at": "1970-01-01T00:16:40+00:00",
+        "item": "Potato",
+        "quantity": 3,
+        "rare": false
+      }
+    ],
+    "target": "Potato",
+    "target_quantity": 108,
+    "goal": 20,
+    "target_progress": 1,
+    "pulse": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      5,
+      5,
+      1,
+      0,
+      100,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "events_since_target": 0,
+    "last_target_at": "1970-01-01T00:17:40+00:00",
+    "silver_goal": 0
+  },
+  "completed_session": [
+    "s2",
+    900.0,
+    100.0,
+    "Completed grind",
+    "Grinding",
+    "",
+    "[\"Potato\"]",
+    1050.0,
+    "{\"Beer\": {\"unit_price\": 500, \"source\": \"Central Market (NA)\", \"updated_at\": \"2026-01-01T00:00:00+00:00\", \"market_name\": \"Beer\", \"region\": \"NA\", \"item_id\": 9502}, \"Clear Liquid Reagent\": {\"unit_price\": 12000, \"source\": \"Central Market (NA)\", \"updated_at\": \"2026-01-01T00:00:00+00:00\", \"market_name\": \"Clear Liquid Reagent\", \"region\": \"NA\", \"item_id\": 9701}, \"Milk\": {\"unit_price\": 10000, \"source\": \"Central Market (NA)\", \"updated_at\": \"2026-01-01T00:00:00+00:00\", \"market_name\": \"Milk\", \"region\": \"NA\", \"item_id\": 9501}, \"Potato\": {\"unit_price\": 2000, \"source\": \"Central Market (NA)\", \"updated_at\": \"2026-01-01T00:00:00+00:00\", \"market_name\": \"Potato\", \"region\": \"NA\", \"item_id\": 7003, \"stock\": 4567, \"daily_volume\": 1234}, \"Stonetail Fodder\": {\"unit_price\": 4000000, \"source\": \"Central Market (NA)\", \"updated_at\": \"2026-01-01T00:00:00+00:00\", \"market_name\": \"Stonetail Fodder\", \"region\": \"NA\", \"item_id\": 9001}}"
+  ],
+  "grind_completed": {
+    "id": "s2",
+    "label": "Completed grind",
+    "spot": "Completed grind",
+    "started_at": 900.0,
+    "ended_at": 1050.0,
+    "observed_seconds": 100.0,
+    "activity": "Grinding",
+    "excluded_seconds": 50.0,
+    "coverage": 0.6666666666666666,
+    "available": false,
+    "reason": "Session completed",
+    "value": 40000,
+    "silver_hour": 1440000.0,
+    "early_silver_hour": null,
+    "units": 10,
+    "events": 3,
+    "rare": 5,
+    "unpriced": 0,
+    "priced": 2,
+    "items": [
+      {
+        "item": "Clear Liquid Reagent",
+        "quantity": 2,
+        "rare": 0,
+        "crafted": 2,
+        "unit_price": 12000,
+        "source": "Central Market (NA)",
+        "value": 24000
+      },
+      {
+        "item": "Potato",
+        "quantity": 8,
+        "rare": 5,
+        "crafted": 0,
+        "unit_price": 2000,
+        "source": "Central Market (NA)",
+        "value": 16000
+      }
+    ],
+    "latest": [
+      {
+        "id": 3,
+        "at": "1970-01-01T00:17:00+00:00",
+        "item": "Potato",
+        "quantity": 5,
+        "rare": true
+      },
+      {
+        "id": 2,
+        "at": "1970-01-01T00:16:50+00:00",
+        "item": "Clear Liquid Reagent",
+        "quantity": 2,
+        "rare": false
+      },
+      {
+        "id": 1,
+        "at": "1970-01-01T00:16:40+00:00",
+        "item": "Potato",
+        "quantity": 3,
+        "rare": false
+      }
+    ],
+    "target": "Potato",
+    "target_quantity": 8,
+    "goal": 1,
+    "target_progress": 1,
+    "pulse": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      2,
+      0,
+      5,
+      0,
+      0,
+      0,
+      0
+    ],
+    "events_since_target": 0,
+    "last_target_at": "1970-01-01T00:17:00+00:00",
+    "silver_goal": 0
+  },
+  "craft": {
+    "recipe": "alc_elixir_of_amity_4",
+    "materials": [
+      {
+        "itemId": 5423,
+        "name": "Bunch of Fire Flake Flowers",
+        "qty": 2
+      },
+      {
+        "itemId": 4901,
+        "name": "Black Stone Powder",
+        "qty": 3
+      },
+      {
+        "itemId": 5001,
+        "name": "Ash Sap",
+        "qty": 6
+      },
+      {
+        "itemId": 6351,
+        "name": "Legendary Beast's Blood",
+        "qty": 1
+      }
+    ],
+    "model_body": {
+      "recipe_id": "alc_elixir_of_amity_4",
+      "region": "na",
+      "yield": 2.5,
+      "retention": 84.5,
+      "extra": 1200,
+      "materials": [
+        {
+          "itemId": 5423,
+          "name": "Bunch of Fire Flake Flowers",
+          "qty": 2
+        },
+        {
+          "itemId": 4901,
+          "name": "Black Stone Powder",
+          "qty": 3
+        },
+        {
+          "itemId": 5001,
+          "name": "Ash Sap",
+          "qty": 6
+        },
+        {
+          "itemId": 6351,
+          "name": "Legendary Beast's Blood",
+          "qty": 1
+        }
+      ],
+      "cost_basis": "recursive_plan",
+      "input_cost_per_batch": 12345.5
+    },
+    "model": {
+      "recipe_id": "alc_elixir_of_amity_4",
+      "region": "NA",
+      "yield": 2.5,
+      "retention": 84.5,
+      "extra": 1200,
+      "materials": [
+        {
+          "itemId": 5423,
+          "name": "Bunch of Fire Flake Flowers",
+          "qty": 2
+        },
+        {
+          "itemId": 4901,
+          "name": "Black Stone Powder",
+          "qty": 3
+        },
+        {
+          "itemId": 5001,
+          "name": "Ash Sap",
+          "qty": 6
+        },
+        {
+          "itemId": 6351,
+          "name": "Legendary Beast's Blood",
+          "qty": 1
+        }
+      ],
+      "cost_basis": "recursive_plan",
+      "input_cost_per_batch": 12345.5
+    },
+    "reply_body": {
+      "recipe": "alc_elixir_of_amity_4",
+      "batches": 3,
+      "maxCrafts": 9,
+      "seconds": 27.0,
+      "output": 7.5,
+      "gross": 15000,
+      "profit": 4000,
+      "perHour": 533333.3333333334,
+      "peak": 8000,
+      "rows": [
+        {
+          "id": 4901,
+          "name": "Black Stone Powder",
+          "ratio": 3,
+          "quantity": 9,
+          "leftover": 0
+        },
+        {
+          "id": 5001,
+          "name": "Ash Sap",
+          "ratio": 0.5,
+          "quantity": 1.5,
+          "leftover": 2
+        }
+      ],
+      "fits": true,
+      "name": "Golden model",
+      "note": "Pinned"
+    },
+    "reply": {
+      "recipe": "alc_elixir_of_amity_4",
+      "batches": 3,
+      "maxCrafts": 9,
+      "seconds": 27.0,
+      "output": 7.5,
+      "gross": 15000,
+      "profit": 4000,
+      "perHour": 533333.3333333334,
+      "peak": 8000,
+      "rows": [
+        {
+          "id": 4901,
+          "name": "Black Stone Powder",
+          "ratio": 3,
+          "quantity": 9,
+          "leftover": 0
+        },
+        {
+          "id": 5001,
+          "name": "Ash Sap",
+          "ratio": 0.5,
+          "quantity": 1.5,
+          "leftover": 2
+        }
+      ],
+      "fits": true,
+      "name": "Golden model",
+      "note": "Pinned"
+    }
+  },
+  "gear": {
+    "backup": {
+      "version": 1,
+      "active": "a",
+      "builds": [
+        {
+          "id": "a",
+          "name": "A",
+          "current": {
+            "helmet": {
+              "id": 11013,
+              "name": "Giath's Helmet",
+              "enhance": 5
+            }
+          },
+          "target": {}
+        }
+      ]
+    },
+    "valid": true,
+    "enhance_31_valid": false
+  },
+  "cp": {
+    "state": {
+      "cp": 490,
+      "percent": 19.26,
+      "target": 492,
+      "counts": {
+        "catalyst": 750000
+      },
+      "delay": 3,
+      "ramp": 10,
+      "utilization": 50,
+      "setup": 100000
+    },
+    "report": {
+      "cp": 490,
+      "percent": 19.26,
+      "target": 492,
+      "days": 90,
+      "retention": 0.845,
+      "income": 0.0,
+      "deploy": 100,
+      "delay": 3.0,
+      "split": 50.0,
+      "cashPolicy": "market",
+      "nextXp": 334891.7572,
+      "nextBatches": 373,
+      "targetXp": 749669.7572,
+      "targetBatches": 833,
+      "targetReachable": true,
+      "totalXp": 67500000,
+      "totalBatches": 75000,
+      "vendorTotal": 15000000000,
+      "products": [
+        {
+          "key": "catalyst",
+          "name": "Mysterious Catalyst",
+          "skill": "Alchemy",
+          "batch": 10,
+          "xp": 900,
+          "vendor": 20000,
+          "npc": "Dalishain / Bofin (Olvia)",
+          "url": "https://bdocodex.com/us/item/9781/",
+          "rewards": [
+            [
+              "Clear Liquid Reagent",
+              200
+            ],
+            [
+              "Powder of Darkness",
+              200
+            ],
+            [
+              "Powder of Flame",
+              200
+            ],
+            [
+              "Powder of Rifts",
+              200
+            ],
+            [
+              "Powder of Earth",
+              200
+            ],
+            [
+              "Powder of Time",
+              200
+            ],
+            [
+              "Shining Powder",
+              5
+            ]
+          ],
+          "count": 750000,
+          "batches": 75000,
+          "leftover": 0,
+          "best": {
+            "item": "Clear Liquid Reagent",
+            "units": 200,
+            "unit": 12000,
+            "gross": 180000000000,
+            "net": 152100000000.0,
+            "perBatch": 2028000.0,
+            "known": true,
+            "npc": false,
+            "source": "Central Market (NA)",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "dailyVolume": null,
+            "marketVolumeDays": null
+          },
+          "routes": [
+            {
+              "item": "Direct NPC sale",
+              "units": 10,
+              "unit": 20000,
+              "gross": 15000000000,
+              "net": 15000000000,
+              "perBatch": 200000,
+              "source": "NPC · no market tax",
+              "updated_at": "2026-11-02",
+              "known": true,
+              "npc": true
+            },
+            {
+              "item": "Clear Liquid Reagent",
+              "units": 200,
+              "unit": 12000,
+              "gross": 180000000000,
+              "net": 152100000000.0,
+              "perBatch": 2028000.0,
+              "known": true,
+              "npc": false,
+              "source": "Central Market (NA)",
+              "updated_at": "2026-01-01T00:00:00+00:00",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Darkness",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Flame",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Rifts",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Earth",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Time",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Shining Powder",
+              "units": 5,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            }
+          ]
+        },
+        {
+          "key": "witch",
+          "name": "Witch's Delicacy",
+          "skill": "Cooking",
+          "batch": 10,
+          "xp": 900,
+          "vendor": 20000,
+          "npc": "Liana / Nadia Rowen (Olvia)",
+          "url": "https://bdocodex.com/us/item/9780/",
+          "rewards": [
+            [
+              "Beer",
+              500
+            ],
+            [
+              "Milk",
+              120
+            ]
+          ],
+          "count": 0,
+          "batches": 0,
+          "leftover": 0,
+          "best": {
+            "item": "Milk",
+            "units": 120,
+            "unit": 10000,
+            "gross": 0,
+            "net": 0.0,
+            "perBatch": 1014000.0,
+            "known": true,
+            "npc": false,
+            "source": "Central Market (NA)",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "dailyVolume": null,
+            "marketVolumeDays": null
+          },
+          "routes": [
+            {
+              "item": "Direct NPC sale",
+              "units": 10,
+              "unit": 20000,
+              "gross": 0,
+              "net": 0,
+              "perBatch": 200000,
+              "source": "NPC · no market tax",
+              "updated_at": "2026-11-02",
+              "known": true,
+              "npc": true
+            },
+            {
+              "item": "Beer",
+              "units": 500,
+              "unit": 500,
+              "gross": 0,
+              "net": 0.0,
+              "perBatch": 211250.0,
+              "known": true,
+              "npc": false,
+              "source": "Central Market (NA)",
+              "updated_at": "2026-01-01T00:00:00+00:00",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Milk",
+              "units": 120,
+              "unit": 10000,
+              "gross": 0,
+              "net": 0.0,
+              "perBatch": 1014000.0,
+              "known": true,
+              "npc": false,
+              "source": "Central Market (NA)",
+              "updated_at": "2026-01-01T00:00:00+00:00",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            }
+          ]
+        },
+        {
+          "key": "leaf",
+          "name": "Blush Leaf",
+          "skill": "Farming",
+          "batch": 20,
+          "xp": 900,
+          "vendor": 20000,
+          "npc": "Liana / Camellia Loggia",
+          "url": "https://bdocodex.com/us/item/9795/",
+          "rewards": [
+            [
+              "Special Pepper Seed",
+              4
+            ],
+            [
+              "Stonetail Fodder",
+              1
+            ]
+          ],
+          "count": 0,
+          "batches": 0,
+          "leftover": 0,
+          "best": {
+            "item": "Stonetail Fodder",
+            "units": 1,
+            "unit": 4000000,
+            "gross": 0,
+            "net": 0.0,
+            "perBatch": 3380000.0,
+            "known": true,
+            "npc": false,
+            "source": "Central Market (NA)",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "dailyVolume": null,
+            "marketVolumeDays": null
+          },
+          "routes": [
+            {
+              "item": "Direct NPC sale",
+              "units": 20,
+              "unit": 20000,
+              "gross": 0,
+              "net": 0,
+              "perBatch": 400000,
+              "source": "NPC · no market tax",
+              "updated_at": "2026-11-02",
+              "known": true,
+              "npc": true
+            },
+            {
+              "item": "Special Pepper Seed",
+              "units": 4,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Stonetail Fodder",
+              "units": 1,
+              "unit": 4000000,
+              "gross": 0,
+              "net": 0.0,
+              "perBatch": 3380000.0,
+              "known": true,
+              "npc": false,
+              "source": "Central Market (NA)",
+              "updated_at": "2026-01-01T00:00:00+00:00",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            }
+          ]
+        }
+      ],
+      "exchangeRoutes": [
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Direct NPC sale",
+          "units": 10,
+          "unit": 20000,
+          "gross": 15000000000,
+          "net": 15000000000,
+          "perBatch": 200000,
+          "source": "NPC · no market tax",
+          "updated_at": "2026-11-02",
+          "known": true,
+          "npc": true
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Clear Liquid Reagent",
+          "units": 200,
+          "unit": 12000,
+          "gross": 180000000000,
+          "net": 152100000000.0,
+          "perBatch": 2028000.0,
+          "known": true,
+          "npc": false,
+          "source": "Central Market (NA)",
+          "updated_at": "2026-01-01T00:00:00+00:00",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Darkness",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Flame",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Rifts",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Earth",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Time",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Shining Powder",
+          "units": 5,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        }
+      ],
+      "missing": [
+        "Powder of Darkness",
+        "Powder of Earth",
+        "Powder of Flame",
+        "Powder of Rifts",
+        "Powder of Time",
+        "Shining Powder"
+      ],
+      "cashTotal": 152100000000.0,
+      "_cashKnownTotal": 152100000000.0,
+      "cashComplete": true,
+      "curveVersion": "2026-11-02",
+      "utilization": 50.0,
+      "ramp": 10.0,
+      "setup": 100000.0,
+      "reserve": 0.0,
+      "grindRate": 0.0,
+      "incomeMode": "per_cp",
+      "referenceDeployed": 77,
+      "routes": [
+        {
+          "key": "cash",
+          "cp": 490,
+          "percent": 19.260000000000254,
+          "gained": 0,
+          "unmodeledXp": 0,
+          "batches": 0,
+          "xp": 0,
+          "cash": 152100000000.0,
+          "foregone": 0.0,
+          "setupCost": 0,
+          "investment": 0.0,
+          "allocation": [
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Milk"
+            },
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batches": 0,
+              "items": 0,
+              "remaining": 750000,
+              "cashRoute": "Clear Liquid Reagent"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "daily": 0.0,
+          "fullDaily": 0.0,
+          "deployed": 0,
+          "future": 152100000000.0,
+          "earnings": 0.0,
+          "difference": 0.0,
+          "breakEvenDays": 0,
+          "requiredPerCpDay": null,
+          "recoveryPercent": 100,
+          "roiPercent": null,
+          "costPerCp": null,
+          "costPerDeployedCp": null
+        },
+        {
+          "key": "cp",
+          "cp": 567,
+          "percent": 95.86314600076523,
+          "gained": 77,
+          "unmodeledXp": 0,
+          "batches": 75000,
+          "xp": 67500000,
+          "cash": -100000.0,
+          "foregone": 152100000000.0,
+          "setupCost": 100000.0,
+          "investment": 152100100000.0,
+          "allocation": [
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Milk"
+            },
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batches": 75000,
+              "items": 750000,
+              "remaining": 0,
+              "cashRoute": "Clear Liquid Reagent"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "daily": 0.0,
+          "fullDaily": 0.0,
+          "deployed": 77,
+          "future": -100000.0,
+          "earnings": 0.0,
+          "difference": -152100100000.0,
+          "breakEvenDays": null,
+          "requiredPerCpDay": 48178682.29331644,
+          "recoveryPercent": 0.0,
+          "roiPercent": -100.0,
+          "costPerCp": 1975325974.025974,
+          "costPerDeployedCp": 1975325974.025974
+        },
+        {
+          "key": "target",
+          "cp": 492,
+          "percent": 0.007291322105091158,
+          "gained": 2,
+          "unmodeledXp": 0,
+          "batches": 833,
+          "xp": 749700,
+          "cash": 150410576000.0,
+          "foregone": 1689324000.0,
+          "setupCost": 100000.0,
+          "investment": 1689424000.0,
+          "allocation": [
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Milk"
+            },
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batches": 833,
+              "items": 8330,
+              "remaining": 741670,
+              "cashRoute": "Clear Liquid Reagent"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "daily": 0.0,
+          "fullDaily": 0.0,
+          "deployed": 2,
+          "future": 150410576000.0,
+          "earnings": 0.0,
+          "difference": -1689424000.0,
+          "breakEvenDays": null,
+          "requiredPerCpDay": 20602731.707317073,
+          "recoveryPercent": 0.0,
+          "roiPercent": -100.0,
+          "costPerCp": 844712000.0,
+          "costPerDeployedCp": 844712000.0
+        },
+        {
+          "key": "split",
+          "cp": 541,
+          "percent": 83.04152236619073,
+          "gained": 51,
+          "unmodeledXp": 0,
+          "batches": 37500,
+          "xp": 33750000,
+          "cash": 76049900000.0,
+          "foregone": 76050000000.0,
+          "setupCost": 100000.0,
+          "investment": 76050100000.0,
+          "allocation": [
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Milk"
+            },
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batches": 37500,
+              "items": 375000,
+              "remaining": 375000,
+              "cashRoute": "Clear Liquid Reagent"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "daily": 0.0,
+          "fullDaily": 0.0,
+          "deployed": 51,
+          "future": 76049900000.0,
+          "earnings": 0.0,
+          "difference": -76050100000.0,
+          "breakEvenDays": null,
+          "requiredPerCpDay": 36370205.643232904,
+          "recoveryPercent": 0.0,
+          "roiPercent": -100.0,
+          "costPerCp": 1491178431.372549,
+          "costPerDeployedCp": 1491178431.372549
+        }
+      ],
+      "winner": "cash"
+    },
+    "target_plan": {
+      "cp": 490,
+      "percent": 19.26,
+      "target": 492,
+      "requiredXp": 749669.7572,
+      "requiredBatches": 833,
+      "exchangeXp": 749700,
+      "overshootXp": 30.242800000007264,
+      "finish": {
+        "cp": 492,
+        "percent": 0.007291322105091158,
+        "gained": 2,
+        "unmodeledXp": 0
+      },
+      "singles": [
+        {
+          "key": "catalyst",
+          "label": "Mysterious Catalyst only",
+          "allocation": [
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batch": 10,
+              "batches": 833,
+              "items": 8330,
+              "owned": 750000,
+              "usedOwned": 8330,
+              "shortage": 0,
+              "leftover": 741670,
+              "xp": 749700,
+              "ownedXp": 749700,
+              "opportunityCost": 1689324000.0,
+              "cashRoute": "Clear Liquid Reagent"
+            },
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batch": 10,
+              "batches": 0,
+              "items": 0,
+              "owned": 0,
+              "usedOwned": 0,
+              "shortage": 0,
+              "leftover": 0,
+              "xp": 0,
+              "ownedXp": 0,
+              "opportunityCost": 0.0,
+              "cashRoute": "Milk"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batch": 20,
+              "batches": 0,
+              "items": 0,
+              "owned": 0,
+              "usedOwned": 0,
+              "shortage": 0,
+              "leftover": 0,
+              "xp": 0,
+              "ownedXp": 0,
+              "opportunityCost": 0.0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "batches": 833,
+          "xp": 749700,
+          "ownedXp": 749700,
+          "missingXp": 0,
+          "missingBatches": 0,
+          "shortageItems": 0,
+          "ownedOnly": true,
+          "opportunityCost": 1689324000.0,
+          "reachesTarget": true,
+          "result": {
+            "cp": 492,
+            "percent": 0.007291322105091158,
+            "gained": 2,
+            "unmodeledXp": 0
+          }
+        },
+        {
+          "key": "witch",
+          "label": "Witch's Delicacy only",
+          "allocation": [
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batch": 10,
+              "batches": 0,
+              "items": 0,
+              "owned": 750000,
+              "usedOwned": 0,
+              "shortage": 0,
+              "leftover": 750000,
+              "xp": 0,
+              "ownedXp": 0,
+              "opportunityCost": 0.0,
+              "cashRoute": "Clear Liquid Reagent"
+            },
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batch": 10,
+              "batches": 833,
+              "items": 8330,
+              "owned": 0,
+              "usedOwned": 0,
+              "shortage": 8330,
+              "leftover": 0,
+              "xp": 749700,
+              "ownedXp": 0,
+              "opportunityCost": 844662000.0,
+              "cashRoute": "Milk"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batch": 20,
+              "batches": 0,
+              "items": 0,
+              "owned": 0,
+              "usedOwned": 0,
+              "shortage": 0,
+              "leftover": 0,
+              "xp": 0,
+              "ownedXp": 0,
+              "opportunityCost": 0.0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "batches": 833,
+          "xp": 749700,
+          "ownedXp": 0,
+          "missingXp": 749700,
+          "missingBatches": 0,
+          "shortageItems": 8330,
+          "ownedOnly": false,
+          "opportunityCost": 844662000.0,
+          "reachesTarget": true,
+          "result": {
+            "cp": 492,
+            "percent": 0.007291322105091158,
+            "gained": 2,
+            "unmodeledXp": 0
+          }
+        },
+        {
+          "key": "leaf",
+          "label": "Blush Leaf only",
+          "allocation": [
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batch": 10,
+              "batches": 0,
+              "items": 0,
+              "owned": 750000,
+              "usedOwned": 0,
+              "shortage": 0,
+              "leftover": 750000,
+              "xp": 0,
+              "ownedXp": 0,
+              "opportunityCost": 0.0,
+              "cashRoute": "Clear Liquid Reagent"
+            },
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batch": 10,
+              "batches": 0,
+              "items": 0,
+              "owned": 0,
+              "usedOwned": 0,
+              "shortage": 0,
+              "leftover": 0,
+              "xp": 0,
+              "ownedXp": 0,
+              "opportunityCost": 0.0,
+              "cashRoute": "Milk"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batch": 20,
+              "batches": 833,
+              "items": 16660,
+              "owned": 0,
+              "usedOwned": 0,
+              "shortage": 16660,
+              "leftover": 0,
+              "xp": 749700,
+              "ownedXp": 0,
+              "opportunityCost": 2815540000.0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "batches": 833,
+          "xp": 749700,
+          "ownedXp": 0,
+          "missingXp": 749700,
+          "missingBatches": 0,
+          "shortageItems": 16660,
+          "ownedOnly": false,
+          "opportunityCost": 2815540000.0,
+          "reachesTarget": true,
+          "result": {
+            "cp": 492,
+            "percent": 0.007291322105091158,
+            "gained": 2,
+            "unmodeledXp": 0
+          }
+        }
+      ],
+      "owned": {
+        "key": "owned",
+        "label": "Owned combination · lowest opportunity cost",
+        "allocation": [
+          {
+            "key": "catalyst",
+            "name": "Mysterious Catalyst",
+            "batch": 10,
+            "batches": 833,
+            "items": 8330,
+            "owned": 750000,
+            "usedOwned": 8330,
+            "shortage": 0,
+            "leftover": 741670,
+            "xp": 749700,
+            "ownedXp": 749700,
+            "opportunityCost": 1689324000.0,
+            "cashRoute": "Clear Liquid Reagent"
+          },
+          {
+            "key": "witch",
+            "name": "Witch's Delicacy",
+            "batch": 10,
+            "batches": 0,
+            "items": 0,
+            "owned": 0,
+            "usedOwned": 0,
+            "shortage": 0,
+            "leftover": 0,
+            "xp": 0,
+            "ownedXp": 0,
+            "opportunityCost": 0.0,
+            "cashRoute": "Milk"
+          },
+          {
+            "key": "leaf",
+            "name": "Blush Leaf",
+            "batch": 20,
+            "batches": 0,
+            "items": 0,
+            "owned": 0,
+            "usedOwned": 0,
+            "shortage": 0,
+            "leftover": 0,
+            "xp": 0,
+            "ownedXp": 0,
+            "opportunityCost": 0.0,
+            "cashRoute": "Stonetail Fodder"
+          }
+        ],
+        "batches": 833,
+        "xp": 749700,
+        "ownedXp": 749700,
+        "missingXp": 0,
+        "missingBatches": 0,
+        "shortageItems": 0,
+        "ownedOnly": true,
+        "opportunityCost": 1689324000.0,
+        "reachesTarget": true,
+        "result": {
+          "cp": 492,
+          "percent": 0.007291322105091158,
+          "gained": 2,
+          "unmodeledXp": 0
+        }
+      },
+      "completion": {
+        "key": "completion",
+        "label": "Owned mix + additional Witch's Delicacy",
+        "allocation": [
+          {
+            "key": "catalyst",
+            "name": "Mysterious Catalyst",
+            "batch": 10,
+            "batches": 833,
+            "items": 8330,
+            "owned": 750000,
+            "usedOwned": 8330,
+            "shortage": 0,
+            "leftover": 741670,
+            "xp": 749700,
+            "ownedXp": 749700,
+            "opportunityCost": 1689324000.0,
+            "cashRoute": "Clear Liquid Reagent"
+          },
+          {
+            "key": "witch",
+            "name": "Witch's Delicacy",
+            "batch": 10,
+            "batches": 0,
+            "items": 0,
+            "owned": 0,
+            "usedOwned": 0,
+            "shortage": 0,
+            "leftover": 0,
+            "xp": 0,
+            "ownedXp": 0,
+            "opportunityCost": 0.0,
+            "cashRoute": "Milk"
+          },
+          {
+            "key": "leaf",
+            "name": "Blush Leaf",
+            "batch": 20,
+            "batches": 0,
+            "items": 0,
+            "owned": 0,
+            "usedOwned": 0,
+            "shortage": 0,
+            "leftover": 0,
+            "xp": 0,
+            "ownedXp": 0,
+            "opportunityCost": 0.0,
+            "cashRoute": "Stonetail Fodder"
+          }
+        ],
+        "batches": 833,
+        "xp": 749700,
+        "ownedXp": 749700,
+        "missingXp": 0,
+        "missingBatches": 0,
+        "shortageItems": 0,
+        "ownedOnly": true,
+        "opportunityCost": 1689324000.0,
+        "reachesTarget": true,
+        "result": {
+          "cp": 492,
+          "percent": 0.007291322105091158,
+          "gained": 2,
+          "unmodeledXp": 0
+        }
+      },
+      "balanced": {
+        "key": "balanced",
+        "label": "Balanced combination · equal EXP shares",
+        "allocation": [
+          {
+            "key": "catalyst",
+            "name": "Mysterious Catalyst",
+            "batch": 10,
+            "batches": 278,
+            "items": 2780,
+            "owned": 750000,
+            "usedOwned": 2780,
+            "shortage": 0,
+            "leftover": 747220,
+            "xp": 250200,
+            "ownedXp": 250200,
+            "opportunityCost": 563784000.0,
+            "cashRoute": "Clear Liquid Reagent"
+          },
+          {
+            "key": "witch",
+            "name": "Witch's Delicacy",
+            "batch": 10,
+            "batches": 278,
+            "items": 2780,
+            "owned": 0,
+            "usedOwned": 0,
+            "shortage": 2780,
+            "leftover": 0,
+            "xp": 250200,
+            "ownedXp": 0,
+            "opportunityCost": 281892000.0,
+            "cashRoute": "Milk"
+          },
+          {
+            "key": "leaf",
+            "name": "Blush Leaf",
+            "batch": 20,
+            "batches": 277,
+            "items": 5540,
+            "owned": 0,
+            "usedOwned": 0,
+            "shortage": 5540,
+            "leftover": 0,
+            "xp": 249300,
+            "ownedXp": 0,
+            "opportunityCost": 936260000.0,
+            "cashRoute": "Stonetail Fodder"
+          }
+        ],
+        "batches": 833,
+        "xp": 749700,
+        "ownedXp": 250200,
+        "missingXp": 499500,
+        "missingBatches": 0,
+        "shortageItems": 8320,
+        "ownedOnly": false,
+        "opportunityCost": 1781936000.0,
+        "reachesTarget": true,
+        "result": {
+          "cp": 492,
+          "percent": 0.007291322105091158,
+          "gained": 2,
+          "unmodeledXp": 0
+        }
+      },
+      "lines": [
+        {
+          "key": "catalyst",
+          "name": "Mysterious Catalyst",
+          "points": [
+            {
+              "cp": 490,
+              "items": 0
+            },
+            {
+              "cp": 491,
+              "items": 3730
+            },
+            {
+              "cp": 492,
+              "items": 8330
+            }
+          ]
+        },
+        {
+          "key": "witch",
+          "name": "Witch's Delicacy",
+          "points": [
+            {
+              "cp": 490,
+              "items": 0
+            },
+            {
+              "cp": 491,
+              "items": 3730
+            },
+            {
+              "cp": 492,
+              "items": 8330
+            }
+          ]
+        },
+        {
+          "key": "leaf",
+          "name": "Blush Leaf",
+          "points": [
+            {
+              "cp": 490,
+              "items": 0
+            },
+            {
+              "cp": 491,
+              "items": 7460
+            },
+            {
+              "cp": 492,
+              "items": 16660
+            }
+          ]
+        }
+      ],
+      "economicOrderKnown": true,
+      "alreadyReached": false
+    }
+  },
+  "cp_incomplete": {
+    "state": {
+      "cp": 490,
+      "percent": 19.26,
+      "target": 492,
+      "counts": {
+        "catalyst": 750000
+      },
+      "delay": 3,
+      "ramp": 10,
+      "utilization": 50,
+      "setup": 100000
+    },
+    "quotes": [
+      "Potato",
+      "Stonetail Fodder"
+    ],
+    "report": {
+      "cp": 490,
+      "percent": 19.26,
+      "target": 492,
+      "days": 90,
+      "retention": 0.845,
+      "income": 0.0,
+      "deploy": 100,
+      "delay": 3.0,
+      "split": 50.0,
+      "cashPolicy": "market",
+      "nextXp": 334891.7572,
+      "nextBatches": 373,
+      "targetXp": 749669.7572,
+      "targetBatches": 833,
+      "targetReachable": true,
+      "totalXp": 67500000,
+      "totalBatches": 75000,
+      "vendorTotal": 15000000000,
+      "products": [
+        {
+          "key": "catalyst",
+          "name": "Mysterious Catalyst",
+          "skill": "Alchemy",
+          "batch": 10,
+          "xp": 900,
+          "vendor": 20000,
+          "npc": "Dalishain / Bofin (Olvia)",
+          "url": "https://bdocodex.com/us/item/9781/",
+          "rewards": [
+            [
+              "Clear Liquid Reagent",
+              200
+            ],
+            [
+              "Powder of Darkness",
+              200
+            ],
+            [
+              "Powder of Flame",
+              200
+            ],
+            [
+              "Powder of Rifts",
+              200
+            ],
+            [
+              "Powder of Earth",
+              200
+            ],
+            [
+              "Powder of Time",
+              200
+            ],
+            [
+              "Shining Powder",
+              5
+            ]
+          ],
+          "count": 750000,
+          "batches": 75000,
+          "leftover": 0,
+          "best": {
+            "item": "Market quote required",
+            "perBatch": 0,
+            "net": 0,
+            "known": false
+          },
+          "routes": [
+            {
+              "item": "Direct NPC sale",
+              "units": 10,
+              "unit": 20000,
+              "gross": 15000000000,
+              "net": 15000000000,
+              "perBatch": 200000,
+              "source": "NPC · no market tax",
+              "updated_at": "2026-11-02",
+              "known": true,
+              "npc": true
+            },
+            {
+              "item": "Clear Liquid Reagent",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Darkness",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Flame",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Rifts",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Earth",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Powder of Time",
+              "units": 200,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Shining Powder",
+              "units": 5,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            }
+          ]
+        },
+        {
+          "key": "witch",
+          "name": "Witch's Delicacy",
+          "skill": "Cooking",
+          "batch": 10,
+          "xp": 900,
+          "vendor": 20000,
+          "npc": "Liana / Nadia Rowen (Olvia)",
+          "url": "https://bdocodex.com/us/item/9780/",
+          "rewards": [
+            [
+              "Beer",
+              500
+            ],
+            [
+              "Milk",
+              120
+            ]
+          ],
+          "count": 0,
+          "batches": 0,
+          "leftover": 0,
+          "best": {
+            "item": "Market quote required",
+            "perBatch": 0,
+            "net": 0,
+            "known": false
+          },
+          "routes": [
+            {
+              "item": "Direct NPC sale",
+              "units": 10,
+              "unit": 20000,
+              "gross": 0,
+              "net": 0,
+              "perBatch": 200000,
+              "source": "NPC · no market tax",
+              "updated_at": "2026-11-02",
+              "known": true,
+              "npc": true
+            },
+            {
+              "item": "Beer",
+              "units": 500,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Milk",
+              "units": 120,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            }
+          ]
+        },
+        {
+          "key": "leaf",
+          "name": "Blush Leaf",
+          "skill": "Farming",
+          "batch": 20,
+          "xp": 900,
+          "vendor": 20000,
+          "npc": "Liana / Camellia Loggia",
+          "url": "https://bdocodex.com/us/item/9795/",
+          "rewards": [
+            [
+              "Special Pepper Seed",
+              4
+            ],
+            [
+              "Stonetail Fodder",
+              1
+            ]
+          ],
+          "count": 0,
+          "batches": 0,
+          "leftover": 0,
+          "best": {
+            "item": "Stonetail Fodder",
+            "units": 1,
+            "unit": 4000000,
+            "gross": 0,
+            "net": 0.0,
+            "perBatch": 3380000.0,
+            "known": true,
+            "npc": false,
+            "source": "Central Market (NA)",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "dailyVolume": null,
+            "marketVolumeDays": null
+          },
+          "routes": [
+            {
+              "item": "Direct NPC sale",
+              "units": 20,
+              "unit": 20000,
+              "gross": 0,
+              "net": 0,
+              "perBatch": 400000,
+              "source": "NPC · no market tax",
+              "updated_at": "2026-11-02",
+              "known": true,
+              "npc": true
+            },
+            {
+              "item": "Special Pepper Seed",
+              "units": 4,
+              "unit": null,
+              "gross": null,
+              "net": null,
+              "perBatch": null,
+              "known": false,
+              "npc": false,
+              "source": "Unpriced",
+              "updated_at": "",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            },
+            {
+              "item": "Stonetail Fodder",
+              "units": 1,
+              "unit": 4000000,
+              "gross": 0,
+              "net": 0.0,
+              "perBatch": 3380000.0,
+              "known": true,
+              "npc": false,
+              "source": "Central Market (NA)",
+              "updated_at": "2026-01-01T00:00:00+00:00",
+              "dailyVolume": null,
+              "marketVolumeDays": null
+            }
+          ]
+        }
+      ],
+      "exchangeRoutes": [
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Direct NPC sale",
+          "units": 10,
+          "unit": 20000,
+          "gross": 15000000000,
+          "net": 15000000000,
+          "perBatch": 200000,
+          "source": "NPC · no market tax",
+          "updated_at": "2026-11-02",
+          "known": true,
+          "npc": true
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Clear Liquid Reagent",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Darkness",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Flame",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Rifts",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Earth",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Powder of Time",
+          "units": 200,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        },
+        {
+          "product": "Mysterious Catalyst",
+          "batches": 75000,
+          "leftover": 0,
+          "item": "Shining Powder",
+          "units": 5,
+          "unit": null,
+          "gross": null,
+          "net": null,
+          "perBatch": null,
+          "known": false,
+          "npc": false,
+          "source": "Unpriced",
+          "updated_at": "",
+          "dailyVolume": null,
+          "marketVolumeDays": null
+        }
+      ],
+      "missing": [
+        "Clear Liquid Reagent",
+        "Powder of Darkness",
+        "Powder of Earth",
+        "Powder of Flame",
+        "Powder of Rifts",
+        "Powder of Time",
+        "Shining Powder"
+      ],
+      "cashTotal": null,
+      "_cashKnownTotal": 0.0,
+      "cashComplete": false,
+      "curveVersion": "2026-11-02",
+      "utilization": 50.0,
+      "ramp": 10.0,
+      "setup": 100000.0,
+      "reserve": 0.0,
+      "grindRate": 0.0,
+      "incomeMode": "per_cp",
+      "referenceDeployed": 77,
+      "routes": [
+        {
+          "key": "cash",
+          "cp": 490,
+          "percent": 19.260000000000254,
+          "gained": 0,
+          "unmodeledXp": 0,
+          "batches": 0,
+          "xp": 0,
+          "cash": null,
+          "foregone": null,
+          "setupCost": 0,
+          "investment": null,
+          "allocation": [
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batches": 0,
+              "items": 0,
+              "remaining": 750000,
+              "cashRoute": "Market quote required"
+            },
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Market quote required"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "daily": 0.0,
+          "fullDaily": 0.0,
+          "deployed": 0,
+          "future": null,
+          "earnings": 0.0,
+          "difference": null,
+          "breakEvenDays": null,
+          "requiredPerCpDay": null,
+          "recoveryPercent": null,
+          "roiPercent": null,
+          "costPerCp": null,
+          "costPerDeployedCp": null
+        },
+        {
+          "key": "cp",
+          "cp": 567,
+          "percent": 95.86314600076523,
+          "gained": 77,
+          "unmodeledXp": 0,
+          "batches": 75000,
+          "xp": 67500000,
+          "cash": null,
+          "foregone": null,
+          "setupCost": 100000.0,
+          "investment": null,
+          "allocation": [
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batches": 75000,
+              "items": 750000,
+              "remaining": 0,
+              "cashRoute": "Market quote required"
+            },
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Market quote required"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "daily": 0.0,
+          "fullDaily": 0.0,
+          "deployed": 77,
+          "future": null,
+          "earnings": 0.0,
+          "difference": null,
+          "breakEvenDays": null,
+          "requiredPerCpDay": null,
+          "recoveryPercent": null,
+          "roiPercent": null,
+          "costPerCp": null,
+          "costPerDeployedCp": null
+        },
+        {
+          "key": "target",
+          "cp": 492,
+          "percent": 0.007291322105091158,
+          "gained": 2,
+          "unmodeledXp": 0,
+          "batches": 833,
+          "xp": 749700,
+          "cash": null,
+          "foregone": null,
+          "setupCost": 100000.0,
+          "investment": null,
+          "allocation": [
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batches": 833,
+              "items": 8330,
+              "remaining": 741670,
+              "cashRoute": "Market quote required"
+            },
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Market quote required"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "daily": 0.0,
+          "fullDaily": 0.0,
+          "deployed": 2,
+          "future": null,
+          "earnings": 0.0,
+          "difference": null,
+          "breakEvenDays": null,
+          "requiredPerCpDay": null,
+          "recoveryPercent": null,
+          "roiPercent": null,
+          "costPerCp": null,
+          "costPerDeployedCp": null
+        },
+        {
+          "key": "split",
+          "cp": 541,
+          "percent": 83.04152236619073,
+          "gained": 51,
+          "unmodeledXp": 0,
+          "batches": 37500,
+          "xp": 33750000,
+          "cash": null,
+          "foregone": null,
+          "setupCost": 100000.0,
+          "investment": null,
+          "allocation": [
+            {
+              "key": "catalyst",
+              "name": "Mysterious Catalyst",
+              "batches": 37500,
+              "items": 375000,
+              "remaining": 375000,
+              "cashRoute": "Market quote required"
+            },
+            {
+              "key": "witch",
+              "name": "Witch's Delicacy",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Market quote required"
+            },
+            {
+              "key": "leaf",
+              "name": "Blush Leaf",
+              "batches": 0,
+              "items": 0,
+              "remaining": 0,
+              "cashRoute": "Stonetail Fodder"
+            }
+          ],
+          "daily": 0.0,
+          "fullDaily": 0.0,
+          "deployed": 51,
+          "future": null,
+          "earnings": 0.0,
+          "difference": null,
+          "breakEvenDays": null,
+          "requiredPerCpDay": null,
+          "recoveryPercent": null,
+          "roiPercent": null,
+          "costPerCp": null,
+          "costPerDeployedCp": null
+        }
+      ],
+      "winner": null
+    }
+  },
+  "workerman_ineligible": {
+    "job": {
+      "id": "131",
+      "name": "Farm · Potato",
+      "town": "Velia",
+      "connectionCp": 2,
+      "distance": 180,
+      "workload": 200,
+      "samples": 110,
+      "outputs": [
+        {
+          "id": "7003",
+          "name": "Potato",
+          "quantity": 16.5,
+          "giant": 27.2
+        }
+      ]
+    },
+    "cycleMinutes": 30.8,
+    "cyclesPerDay": 46.75324675324675,
+    "outputs": [
+      {
+        "id": "7003",
+        "name": "Potato",
+        "quantity": 16.5,
+        "giant": 27.2,
+        "perDay": 771.4285714285713,
+        "quote": {
+          "price": 2000,
+          "at": "2026-01-01T00:00:00+00:00",
+          "source": "Central Market (NA)"
+        },
+        "gross": 1542857.1428571427
+      }
+    ],
+    "grossPerDay": 1542857.1428571427,
+    "netPerDay": 1303714.2857142854,
+    "effectivePerDay": 651857.1428571427,
+    "requiredCp": 2,
+    "minimumTarget": 492,
+    "unassignedCp": 0,
+    "eligible": false,
+    "investment": 756544000.0,
+    "opportunityCost": 756444000.0,
+    "shortageItems": 0,
+    "ownedOnly": true,
+    "breakEvenDays": null,
+    "status": "Target does not unlock enough new CP for this whole job. No partial-job income credited.",
+    "timeline": [
+      {
+        "day": 0.0,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 3.75,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 7.5,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 11.25,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 15.0,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 18.75,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 22.5,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 26.25,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 30.0,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 33.75,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 37.5,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 41.25,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 45.0,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 48.75,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 52.5,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 56.25,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 60.0,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 63.75,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 67.5,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 71.25,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 75.0,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 78.75,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 82.5,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 86.25,
+        "earned": 0.0,
+        "difference": -756544000.0
+      },
+      {
+        "day": 90.0,
+        "earned": 0.0,
+        "difference": -756544000.0
+      }
+    ],
+    "differenceAtHorizon": null,
+    "operatingCost": 0.0,
+    "assumptions": {
+      "workSpeed": 150.0,
+      "moveSpeed": 7.5,
+      "productivity": 0.0,
+      "giant": false
+    }
+  },
+  "workerman_unpriced": {
+    "job": {
+      "id": "131",
+      "name": "Farm · Potato",
+      "town": "Velia",
+      "connectionCp": 2,
+      "distance": 180,
+      "workload": 200,
+      "samples": 110,
+      "outputs": [
+        {
+          "id": "7003",
+          "name": "Potato",
+          "quantity": 16.5,
+          "giant": 27.2
+        }
+      ]
+    },
+    "cycleMinutes": 30.8,
+    "cyclesPerDay": 46.75324675324675,
+    "outputs": [
+      {
+        "id": "7003",
+        "name": "Potato",
+        "quantity": 16.5,
+        "giant": 27.2,
+        "perDay": 771.4285714285713,
+        "quote": null,
+        "gross": null
+      }
+    ],
+    "grossPerDay": null,
+    "netPerDay": null,
+    "effectivePerDay": null,
+    "requiredCp": 2,
+    "minimumTarget": 492,
+    "unassignedCp": 0,
+    "eligible": true,
+    "investment": 1689424000.0,
+    "opportunityCost": 1689324000.0,
+    "shortageItems": 0,
+    "ownedOnly": true,
+    "breakEvenDays": null,
+    "status": "Unpriced output: refresh shared market prices; no zero-price fallback.",
+    "timeline": [
+      {
+        "day": 0.0,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 3.75,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 7.5,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 11.25,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 15.0,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 18.75,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 22.5,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 26.25,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 30.0,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 33.75,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 37.5,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 41.25,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 45.0,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 48.75,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 52.5,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 56.25,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 60.0,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 63.75,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 67.5,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 71.25,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 75.0,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 78.75,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 82.5,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 86.25,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      },
+      {
+        "day": 90.0,
+        "earned": 0.0,
+        "difference": -1689424000.0
+      }
+    ],
+    "differenceAtHorizon": null,
+    "operatingCost": 0.0,
+    "assumptions": {
+      "workSpeed": 150.0,
+      "moveSpeed": 7.5,
+      "productivity": 0.0,
+      "giant": false
+    }
+  },
+  "workerman": {
+    "job": {
+      "id": "131",
+      "name": "Farm · Potato",
+      "town": "Velia",
+      "connectionCp": 2,
+      "distance": 180,
+      "workload": 200,
+      "samples": 110,
+      "outputs": [
+        {
+          "id": "7003",
+          "name": "Potato",
+          "quantity": 16.5,
+          "giant": 27.2
+        }
+      ]
+    },
+    "assumptions": {
+      "operatingCost": 10000
+    },
+    "model": {
+      "job": {
+        "id": "131",
+        "name": "Farm · Potato",
+        "town": "Velia",
+        "connectionCp": 2,
+        "distance": 180,
+        "workload": 200,
+        "samples": 110,
+        "outputs": [
+          {
+            "id": "7003",
+            "name": "Potato",
+            "quantity": 16.5,
+            "giant": 27.2
+          }
+        ]
+      },
+      "cycleMinutes": 30.8,
+      "cyclesPerDay": 46.75324675324675,
+      "outputs": [
+        {
+          "id": "7003",
+          "name": "Potato",
+          "quantity": 16.5,
+          "giant": 27.2,
+          "perDay": 771.4285714285713,
+          "quote": {
+            "price": 2000,
+            "at": "2026-01-01T00:00:00+00:00",
+            "source": "Central Market (NA)"
+          },
+          "gross": 1542857.1428571427
+        }
+      ],
+      "grossPerDay": 1542857.1428571427,
+      "netPerDay": 1293714.2857142854,
+      "effectivePerDay": 646857.1428571427,
+      "requiredCp": 2,
+      "minimumTarget": 492,
+      "unassignedCp": 0,
+      "eligible": true,
+      "investment": 1689424000.0,
+      "opportunityCost": 1689324000.0,
+      "shortageItems": 0,
+      "ownedOnly": true,
+      "breakEvenDays": 2619.7420494699654,
+      "status": "Modeled extra income, not recorded loot or guaranteed sales.",
+      "timeline": [
+        {
+          "day": 0.0,
+          "earned": 0.0,
+          "difference": -1689424000.0
+        },
+        {
+          "day": 3.75,
+          "earned": 18192.85714285714,
+          "difference": -1689405807.142857
+        },
+        {
+          "day": 7.5,
+          "earned": 654942.8571428569,
+          "difference": -1688769057.142857
+        },
+        {
+          "day": 11.25,
+          "earned": 2201335.714285714,
+          "difference": -1687222664.2857144
+        },
+        {
+          "day": 15.0,
+          "earned": 4527999.999999999,
+          "difference": -1684896000.0
+        },
+        {
+          "day": 18.75,
+          "earned": 6953714.2857142845,
+          "difference": -1682470285.7142856
+        },
+        {
+          "day": 22.5,
+          "earned": 9379428.571428569,
+          "difference": -1680044571.4285715
+        },
+        {
+          "day": 26.25,
+          "earned": 11805142.857142854,
+          "difference": -1677618857.142857
+        },
+        {
+          "day": 30.0,
+          "earned": 14230857.14285714,
+          "difference": -1675193142.857143
+        },
+        {
+          "day": 33.75,
+          "earned": 16656571.428571425,
+          "difference": -1672767428.5714285
+        },
+        {
+          "day": 37.5,
+          "earned": 19082285.71428571,
+          "difference": -1670341714.2857144
+        },
+        {
+          "day": 41.25,
+          "earned": 21507999.999999996,
+          "difference": -1667916000.0
+        },
+        {
+          "day": 45.0,
+          "earned": 23933714.28571428,
+          "difference": -1665490285.7142856
+        },
+        {
+          "day": 48.75,
+          "earned": 26359428.571428567,
+          "difference": -1663064571.4285715
+        },
+        {
+          "day": 52.5,
+          "earned": 28785142.85714285,
+          "difference": -1660638857.142857
+        },
+        {
+          "day": 56.25,
+          "earned": 31210857.142857138,
+          "difference": -1658213142.857143
+        },
+        {
+          "day": 60.0,
+          "earned": 33636571.42857142,
+          "difference": -1655787428.5714285
+        },
+        {
+          "day": 63.75,
+          "earned": 36062285.71428571,
+          "difference": -1653361714.2857144
+        },
+        {
+          "day": 67.5,
+          "earned": 38487999.99999999,
+          "difference": -1650936000.0
+        },
+        {
+          "day": 71.25,
+          "earned": 40913714.285714276,
+          "difference": -1648510285.7142856
+        },
+        {
+          "day": 75.0,
+          "earned": 43339428.57142856,
+          "difference": -1646084571.4285715
+        },
+        {
+          "day": 78.75,
+          "earned": 45765142.85714285,
+          "difference": -1643658857.142857
+        },
+        {
+          "day": 82.5,
+          "earned": 48190857.142857134,
+          "difference": -1641233142.857143
+        },
+        {
+          "day": 86.25,
+          "earned": 50616571.42857142,
+          "difference": -1638807428.5714285
+        },
+        {
+          "day": 90.0,
+          "earned": 53042285.7142857,
+          "difference": -1636381714.2857144
+        }
+      ],
+      "differenceAtHorizon": -1636381714.2857144,
+      "operatingCost": 10000.0,
+      "assumptions": {
+        "workSpeed": 150.0,
+        "moveSpeed": 7.5,
+        "productivity": 0.0,
+        "giant": false
+      }
+    },
+    "raw": {
+      "nodes_links.json": {
+        "town": {
+          "is_base_town": true,
+          "link_list": [
+            "a"
+          ]
+        },
+        "a": {
+          "link_list": [
+            "zone"
+          ],
+          "need_exploration_point": 7
+        },
+        "zone": {}
+      },
+      "regioninfo.json": {
+        "r": {
+          "key": "t1",
+          "npcWorkerCharacterKey": 1,
+          "waypoint": "town"
+        }
+      },
+      "distances_tk2pzk.json": {
+        "t1": [
+          [
+            "zone",
+            123.5
+          ]
+        ]
+      },
+      "plantzone.json": {
+        "zone": {
+          "parent": 10
+        }
+      },
+      "manual/plantzone_drops.json": {
+        "zone": {
+          "unlucky": {
+            "7003": 16.5,
+            "7004": 0
+          },
+          "unlucky_gi": {
+            "7003": 27.2
+          },
+          "workload": 200,
+          "rolls": 12
+        }
+      },
+      "loc.json": {
+        "en": {
+          "node": {
+            "10": "Farm Node",
+            "town": "Velia"
+          },
+          "item": {
+            "7003": "Potato"
+          }
+        }
+      }
+    },
+    "normalized": {
+      "schema": 1,
+      "source": "https://github.com/shrddr/workermanjs",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "fetchedAt": 1700000000.0,
+      "jobs": [
+        {
+          "id": "zone",
+          "name": "Farm Node · Potato",
+          "town": "Velia",
+          "townKey": "t1",
+          "connectionCp": 7,
+          "path": [
+            "town",
+            "a",
+            "zone"
+          ],
+          "distance": 123.5,
+          "workload": 200,
+          "samples": 12,
+          "outputs": [
+            {
+              "id": "7003",
+              "name": "Potato",
+              "quantity": 16.5,
+              "giant": 27.2
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

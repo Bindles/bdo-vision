@@ -25,7 +25,17 @@ vision-evidence = { path = "../vision-evidence" }
 vision-frame = { path = "../vision-frame" }
 vision-ocr = { path = "../vision-ocr" }
 vision-pipeline = { path = "../vision-pipeline" }
+vision-planners = { path = "../vision-planners" }
 vision-store = { path = "../vision-store" }
+vision-ui = { path = "../vision-ui" }
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

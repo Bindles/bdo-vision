@@ -13,9 +13,11 @@ mod doctor;
 mod label;
 mod labels;
 mod live;
+mod planner;
 mod record;
 mod recording;
 mod replay;
+mod state_import;
 mod stats;
 
 use anyhow::{Context, Result, bail};
@@ -286,6 +288,35 @@ fn run() -> Result<()> {
             })?;
             Ok(())
         }
+        Some("import-state") => {
+            args.reject_unknown(&["--file", "--profile", "--dry-run", "--json", "--help", "-h"])?;
+            state_import::run(state_import::ImportArgs {
+                file: PathBuf::from(
+                    args.required("--file", "a browser planner-state export (JSON)")?,
+                ),
+                profile: profile(&args).root,
+                dry_run: args.has("--dry-run"),
+                json: args.has("--json"),
+            })?;
+            Ok(())
+        }
+        Some("planner") => {
+            args.reject_unknown(&["--profile", "--run-for-ms", "--help", "-h"])?;
+            planner::run(planner::PlannerArgs {
+                profile: profile(&args),
+                run_for: args
+                    .flag("--run-for-ms")
+                    .map(|raw| {
+                        raw.parse::<u64>()
+                            .ok()
+                            .filter(|value| (100..=86_400_000).contains(value))
+                            .map(Duration::from_millis)
+                            .ok_or_else(|| anyhow::anyhow!("--run-for-ms must be 100–86400000"))
+                    })
+                    .transpose()?,
+            })?;
+            Ok(())
+        }
         Some("backup") => {
             args.reject_unknown(&["--profile", "--help", "-h"])?;
             let profile = profile(&args);
@@ -440,6 +471,8 @@ fn usage() {
     println!("  replay     process recorded feed frames (no game needed)");
     println!("  bench      measure row, batch, frame and memory cost on real frames");
     println!("  bridge     serve the legacy planner and /durability on loopback");
+    println!("  planner    native planner host (Big Drops, CP Intelligence)");
+    println!("  import-state  validate a browser export and save planner-state.json");
     println!("  backup     verified SQLite copy of the profile ledger");
     println!("  export     write the ledger as a CSV");
     println!("  selftest   check the exactly-once evidence rules");
@@ -483,6 +516,15 @@ fn usage() {
     println!();
     println!("bridge options: [--planner FILE] [--profile DIR] [--current N] [--maximum N]");
     println!("  [--seconds N] [--port N (0 = ephemeral)] · Ctrl+C stops the bridge");
+    println!();
+    println!("planner options: [--profile DIR] [--run-for-ms N]");
+    println!("  --run-for-ms N      quit after N ms and print each active view (diagnostic test)");
+    println!("  Big Drops reads the profile read-only; a missing ledger is shown as unavailable.");
+    println!("  CP Intelligence reads planner-state.json; its target and count edits stay local.");
+    println!("  No market price is invented; a missing count or price stays unknown.");
+    println!();
+    println!("import-state options: --file FILE [--profile DIR] [--dry-run] [--json]");
+    println!("  Writes only <profile>/planner-state.json, never the ledger.");
     println!();
     println!("label options: --recording DIR [--list] [--frame N --events \"Item xN; ...\"]");
     println!("  [--frame N --empty] [--frame N --clear] [--json]");

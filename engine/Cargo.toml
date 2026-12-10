@@ -11,6 +11,8 @@ members = [
     "crates/vision-receipt",
     "crates/vision-store",
     "crates/vision-pipeline",
+    "crates/vision-planners",
+    "crates/vision-ui",
     "crates/vision-cli",
 ]
 exclude = ["spike"]

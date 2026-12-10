@@ -1,0 +1,2133 @@
+//! Win32 window for the shared native planner host.
+//!
+//! The window is a renderer over [`PlannerModel`]. It owns no profile handle:
+//! [`PlannerSource`] runs on one background loader thread, and the message loop
+//! only polls its result. All drawing is GDI on the UI thread, so the host has
+//! no OCR, capture or network work to block it.
+
+use crate::UiError;
+use crate::planner::{
+    CP_PRESETS, CpField, CpPage, FocusArea, PageState, PlannerLayout, PlannerModel, PlannerOptions,
+    PlannerPage, PlannerSection, PlannerSource, Rect, format_count, format_cp, format_observed,
+    format_recorded, format_silver,
+};
+use std::mem::size_of;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CLEARTYPE_QUALITY, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    DeleteObject, DrawTextW, EndPaint, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect,
+    FrameRect, GetMonitorInfoW, GetTextExtentPoint32W, HDC, HFONT, HGDIOBJ, HMONITOR,
+    InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+    PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
+    SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F5, VK_HOME, VK_LEFT, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+    GetClientRect, GetWindowLongPtrW, GetWindowRect, IDC_ARROW, KillTimer, LoadCursorW, MINMAXINFO,
+    MSG, MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+    PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT,
+    WM_SETFOCUS, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+};
+use windows::core::{PCWSTR, w};
+
+const CLASS_NAME: PCWSTR = w!("BdoVisionPlanner");
+const WINDOW_TITLE: PCWSTR = w!("BDO Vision Planner");
+const TIMER_ID: usize = 1;
+const MIN_WIDTH: f32 = 1024.0;
+const MIN_HEIGHT: f32 = 700.0;
+
+const COLOR_BG: COLORREF = COLORREF(0x0012_0b0d);
+const COLOR_PANEL: COLORREF = COLORREF(0x001f_1317);
+const COLOR_PANEL_ALT: COLORREF = COLORREF(0x0028_181d);
+const COLOR_LINE: COLORREF = COLORREF(0x003f_2830);
+const COLOR_TEXT: COLORREF = COLORREF(0x00f7_eaee);
+const COLOR_MUTED: COLORREF = COLORREF(0x00c7_a8b1);
+const COLOR_ACCENT: COLORREF = COLORREF(0x00ff_a7c9);
+const COLOR_SELECTED: COLORREF = COLORREF(0x003a_1f2a);
+const COLOR_FOCUS: COLORREF = COLORREF(0x008f_5b6f);
+const COLOR_TEAL: COLORREF = COLORREF(0x00b8_c86c);
+const COLOR_GOLD: COLORREF = COLORREF(0x0079_cfff);
+const COLOR_BLUE: COLORREF = COLORREF(0x00d0_9b7a);
+
+pub fn run(source: Arc<dyn PlannerSource>, options: PlannerOptions) -> Result<(), UiError> {
+    unsafe {
+        // Per-monitor awareness keeps the table and fonts physically sized on
+        // scaled displays. A failure is harmless on older Windows versions.
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let instance = unsafe {
+        let module = GetModuleHandleW(None)
+            .map_err(|error| UiError::Windows(format!("GetModuleHandleW: {error}")))?;
+        HINSTANCE(module.0)
+    };
+    let dpi = unsafe { GetDpiForSystem() };
+    let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+    unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: CLASS_NAME,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err(UiError::Windows("RegisterClassW failed".to_owned()));
+        }
+    }
+    let window = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS_NAME,
+            WINDOW_TITLE,
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            (1120.0 * scale) as i32,
+            (720.0 * scale) as i32,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|error| UiError::Windows(format!("create planner window: {error}")))?
+    };
+    fit_to_work_area(window);
+    let window_dpi = unsafe { GetDpiForWindow(window) };
+    let scale = if window_dpi == 0 {
+        scale
+    } else {
+        window_dpi as f32 / 96.0
+    };
+    let running = Arc::new(AtomicBool::new(true));
+    let mut app = PlannerApp {
+        source,
+        model: PlannerModel::default(),
+        window,
+        running: Arc::clone(&running),
+        started_at: Instant::now(),
+        run_for: options.run_for,
+        scale,
+        render_scale: scale,
+        fonts: None,
+        receiver: None,
+        has_focus: false,
+        wheel_remainder: 0,
+    };
+    unsafe {
+        SetWindowLongPtrW(window, GWLP_USERDATA, &mut app as *mut PlannerApp as isize);
+    }
+    if let Err(error) = app.start() {
+        app.release();
+        unsafe {
+            let _ = DestroyWindow(window);
+        }
+        return Err(error);
+    }
+    app.run_loop();
+    unsafe {
+        if !app.window.0.is_null() {
+            let _ = DestroyWindow(app.window);
+        }
+    }
+    Ok(())
+}
+
+struct PlannerApp {
+    source: Arc<dyn PlannerSource>,
+    model: PlannerModel,
+    window: HWND,
+    running: Arc<AtomicBool>,
+    started_at: Instant,
+    run_for: Option<Duration>,
+    scale: f32,
+    render_scale: f32,
+    fonts: Option<Fonts>,
+    receiver: Option<Receiver<(PlannerSection, Result<PlannerPage, String>)>>,
+    has_focus: bool,
+    wheel_remainder: i16,
+}
+
+impl PlannerApp {
+    fn start(&mut self) -> Result<(), UiError> {
+        self.refit(true)?;
+        self.start_refresh(false);
+        unsafe {
+            if SetTimer(Some(self.window), TIMER_ID, 120, None) == 0 {
+                return Err(UiError::Windows(
+                    "could not start the planner timer".to_owned(),
+                ));
+            }
+            let _ = ShowWindow(self.window, SW_SHOW);
+            let _ = SetForegroundWindow(self.window);
+            let _ = SetFocus(Some(self.window));
+        }
+        Ok(())
+    }
+
+    fn run_loop(&mut self) {
+        let mut message = MSG::default();
+        while self.running.load(Ordering::SeqCst) {
+            let mut saw_message = false;
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() } {
+                saw_message = true;
+                if message.message == WM_QUIT {
+                    self.running.store(false, Ordering::SeqCst);
+                    break;
+                }
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            if self
+                .run_for
+                .is_some_and(|limit| self.started_at.elapsed() >= limit)
+            {
+                self.running.store(false, Ordering::SeqCst);
+            }
+            if !saw_message {
+                let _ = unsafe {
+                    MsgWaitForMultipleObjectsEx(
+                        None,
+                        200,
+                        QS_ALLINPUT,
+                        MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS(0),
+                    )
+                };
+            }
+        }
+    }
+
+    /// Load the active view. `force` drops an in-flight read when the user
+    /// switches views; a plain F5 waits for the current read to finish.
+    fn start_refresh(&mut self, force: bool) {
+        if self.receiver.is_some() {
+            if !force {
+                return;
+            }
+            self.receiver = None;
+        }
+        let section = self.model.section;
+        let (sender, receiver) = mpsc::channel();
+        let source = Arc::clone(&self.source);
+        match thread::Builder::new()
+            .name("vision-planner-load".to_owned())
+            .spawn(move || {
+                let page = match section {
+                    PlannerSection::BigDrops => source
+                        .big_drops()
+                        .map(|page| PlannerPage::BigDrops(Box::new(page))),
+                    PlannerSection::Cp => source.cp().map(|page| PlannerPage::Cp(Box::new(page))),
+                };
+                let _ = sender.send((section, page));
+            }) {
+            Ok(_) => {
+                self.receiver = Some(receiver);
+                self.model.set_loading(section);
+            }
+            Err(error) => {
+                self.model.apply(
+                    section,
+                    Err(format!("Could not start the planner reader: {error}")),
+                );
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.window), None, false);
+        }
+    }
+
+    /// Run one CP input transition. The page owns its draft and bounds, so the
+    /// key handler only chooses the transition and repaints.
+    fn with_cp_page(&mut self, edit: impl FnOnce(&mut CpPage) -> bool) -> bool {
+        self.model.cp_page_mut().is_some_and(edit)
+    }
+
+    fn switch_section(&mut self, section: PlannerSection) {
+        if self.model.section == section {
+            return;
+        }
+        self.model.cancel_cp_edit();
+        self.model.select_section(section);
+        self.receiver = None;
+        self.start_refresh(true);
+    }
+
+    fn poll_refresh(&mut self) -> bool {
+        enum Poll {
+            Pending,
+            Lost,
+            Done(Box<(PlannerSection, Result<PlannerPage, String>)>),
+        }
+        let poll = match self.receiver.as_ref() {
+            None => return false,
+            Some(receiver) => match receiver.try_recv() {
+                Ok(result) => Poll::Done(Box::new(result)),
+                Err(TryRecvError::Empty) => Poll::Pending,
+                Err(TryRecvError::Disconnected) => Poll::Lost,
+            },
+        };
+        match poll {
+            Poll::Pending => false,
+            Poll::Lost => {
+                self.receiver = None;
+                let section = self.model.section;
+                self.model.apply(
+                    section,
+                    Err(
+                        "The planner reader stopped unexpectedly; the view is unavailable."
+                            .to_owned(),
+                    ),
+                );
+                self.trace_page(self.model.page());
+                true
+            }
+            Poll::Done(result) => {
+                self.receiver = None;
+                let (section, result) = *result;
+                self.model.apply(section, result);
+                if section == self.model.section {
+                    let visible = self.layout().visible_rows();
+                    self.model.ensure_visible(visible);
+                    self.trace_page(self.model.page());
+                }
+                true
+            }
+        }
+    }
+
+    /// The `--run-for-ms` diagnostic mode prints one compact summary after each
+    /// active-view load. A smoke test can then check the loaded values without
+    /// reading GDI pixels. A normal planner run stays quiet.
+    fn trace_page(&self, page: &PlannerPage) {
+        if self.run_for.is_some() {
+            println!("planner: page {}", page.diagnostic_summary());
+        }
+    }
+
+    fn release(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.window), TIMER_ID);
+        }
+        self.receiver = None;
+        if let Some(mut fonts) = self.fonts.take() {
+            fonts.delete();
+        }
+        self.window = HWND::default();
+    }
+
+    /// Keep the whole 1024 × 700 design visible inside the work area. The DPI
+    /// scale is the starting point; on a small or heavily scaled display the
+    /// design scales down instead of clipping the footer and detail rail.
+    fn effective_scale(&self) -> f32 {
+        let mut area = RECT::default();
+        if unsafe { GetClientRect(self.window, &mut area) }.is_err()
+            || area.right <= 0
+            || area.bottom <= 0
+        {
+            return self.scale;
+        }
+        let fit = (area.right as f32 / (MIN_WIDTH * self.scale))
+            .min(area.bottom as f32 / (MIN_HEIGHT * self.scale))
+            .min(1.0);
+        (self.scale * fit).max(0.75)
+    }
+
+    fn refit(&mut self, force: bool) -> Result<(), UiError> {
+        let next = self.effective_scale();
+        if !force && (next - self.render_scale).abs() < 0.01 {
+            return Ok(());
+        }
+        let Some(fonts) = Fonts::new(next) else {
+            if force {
+                return Err(UiError::Windows(
+                    "could not create planner fonts".to_owned(),
+                ));
+            }
+            return Ok(());
+        };
+        if let Some(mut old) = self.fonts.take() {
+            old.delete();
+        }
+        self.fonts = Some(fonts);
+        self.render_scale = next;
+        Ok(())
+    }
+
+    fn layout(&self) -> PlannerLayout {
+        let mut area = RECT::default();
+        let _ = unsafe { GetClientRect(self.window, &mut area) };
+        PlannerLayout::for_page(
+            area.right as f32,
+            area.bottom as f32,
+            self.render_scale,
+            self.model.section == PlannerSection::Cp,
+        )
+    }
+
+    fn paint(&self) {
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(self.window, &mut paint);
+            let Some(fonts) = self.fonts.as_ref() else {
+                let _ = EndPaint(self.window, &paint);
+                return;
+            };
+            let layout = self.layout();
+            let painter = Painter { dc, fonts };
+            let _ = SetBkMode(dc, TRANSPARENT);
+            let mut client = RECT::default();
+            let _ = GetClientRect(self.window, &mut client);
+            painter.fill(
+                Rect::new(0.0, 0.0, client.right as f32, client.bottom as f32),
+                COLOR_BG,
+            );
+            painter.fill(layout.nav, COLOR_PANEL);
+            painter.fill(layout.header, COLOR_BG);
+            painter.fill(layout.footer, COLOR_BG);
+            self.paint_nav(&painter, &layout);
+            self.paint_header(&painter, &layout);
+            self.paint_summary(&painter, &layout);
+            if matches!(self.model.page(), PlannerPage::Cp(_)) {
+                self.paint_cp_form(&painter, &layout);
+            }
+            self.paint_table(&painter, &layout);
+            self.paint_detail(&painter, &layout);
+            self.paint_footer(&painter, &layout);
+            let _ = EndPaint(self.window, &paint);
+        }
+    }
+
+    fn paint_nav(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        painter.text(
+            "BDO\nVISION",
+            Rect::new(
+                layout.nav.x + 20.0 * scale,
+                layout.nav.y + 24.0 * scale,
+                layout.nav.width - 40.0 * scale,
+                58.0 * scale,
+            ),
+            COLOR_TEXT,
+            painter.fonts.title,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+        );
+        painter.text(
+            "NATIVE PLANNER",
+            Rect::new(
+                layout.nav.x + 20.0 * scale,
+                layout.nav.y + 88.0 * scale,
+                layout.nav.width - 40.0 * scale,
+                18.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        for section in PlannerSection::ALL {
+            let item = layout.nav_item(section);
+            if self.model.section == section {
+                painter.fill(item, COLOR_SELECTED);
+                painter.fill(
+                    Rect::new(item.x, item.y, 3.0 * scale, item.height),
+                    COLOR_ACCENT,
+                );
+            }
+            painter.text(
+                section.label(),
+                Rect::new(
+                    item.x + 16.0 * scale,
+                    item.y,
+                    item.width - 24.0 * scale,
+                    item.height,
+                ),
+                COLOR_TEXT,
+                painter.fonts.body,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
+            if self.has_focus
+                && self.model.focus == FocusArea::Navigation
+                && self.model.section == section
+            {
+                painter.frame(item, COLOR_FOCUS);
+            }
+        }
+        let last_item = layout.nav_item(PlannerSection::Cp);
+        let hint_top = (layout.nav.bottom() - 112.0 * scale).max(last_item.bottom());
+        painter.text(
+            "LOCAL PREVIEW",
+            Rect::new(
+                layout.nav.x + 20.0 * scale,
+                hint_top,
+                layout.nav.width - 40.0 * scale,
+                16.0 * scale,
+            ),
+            COLOR_ACCENT,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.text(
+            "Big Drops reads the ledger.\nCP edits stay in this window.\nThe browser planner remains available.",
+            Rect::new(
+                layout.nav.x + 20.0 * scale,
+                hint_top + 22.0 * scale,
+                layout.nav.width - 40.0 * scale,
+                66.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+        );
+    }
+
+    fn paint_header(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        let (title, subtitle, badge, badge_color) = match self.model.page() {
+            PlannerPage::BigDrops(_) => (
+                "Big Drops",
+                "Accepted recorded loot from this local profile. No game capture.",
+                "READ-ONLY",
+                COLOR_ACCENT,
+            ),
+            PlannerPage::Cp(page) => {
+                let badge = if page.is_edited() {
+                    "EDITED · LOCAL"
+                } else {
+                    "READ-ONLY IMPORT"
+                };
+                let subtitle = if page.example {
+                    "Browser example — edit the target or counts below. Prices stay unknown."
+                } else if page.is_edited() {
+                    "Edited from the imported plan — not saved. Prices stay unknown."
+                } else {
+                    "Imported plan — edit the target or counts below. Prices stay unknown."
+                };
+                (
+                    "CP Intelligence",
+                    subtitle,
+                    badge,
+                    if page.is_edited() {
+                        COLOR_GOLD
+                    } else {
+                        COLOR_ACCENT
+                    },
+                )
+            }
+        };
+        painter.text(
+            title,
+            Rect::new(
+                layout.header.x,
+                layout.header.y,
+                layout.header.width - 150.0 * scale,
+                38.0 * scale,
+            ),
+            COLOR_TEXT,
+            painter.fonts.heading,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.text(
+            subtitle,
+            Rect::new(
+                layout.header.x,
+                layout.header.y + 42.0 * scale,
+                layout.header.width - 150.0 * scale,
+                22.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.body,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.text(
+            badge,
+            Rect::new(
+                layout.header.right() - 150.0 * scale,
+                layout.header.y + 4.0 * scale,
+                150.0 * scale,
+                20.0 * scale,
+            ),
+            badge_color,
+            painter.fonts.small,
+            DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+
+    fn paint_summary(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        let cards: [(&str, String); 3] = match self.model.page() {
+            PlannerPage::BigDrops(page) => {
+                let latest = page.latest().map(|row| row.item.as_str()).unwrap_or("—");
+                [
+                    ("LIFETIME EVENTS", format_count(page.lifetime_events)),
+                    ("LIFETIME UNITS", format_count(page.lifetime_units)),
+                    ("LATEST DROP", latest.to_owned()),
+                ]
+            }
+            PlannerPage::Cp(page) => {
+                let labels = if page.example {
+                    ["EXAMPLE CP", "EXAMPLE TARGET", "EXAMPLE TO TARGET"]
+                } else {
+                    ["CURRENT CP", "TARGET CP", "CP TO TARGET"]
+                };
+                [
+                    (labels[0], format_cp(page.cp, page.percent)),
+                    (labels[1], format_count(page.target)),
+                    (labels[2], format_count(page.remaining())),
+                ]
+            }
+        };
+        for (index, (label, value)) in cards.iter().enumerate() {
+            let card = layout.summary[index];
+            painter.fill(card, COLOR_PANEL);
+            painter.fill(
+                Rect::new(card.x, card.y, 3.0 * scale, card.height),
+                if index == 2 { COLOR_GOLD } else { COLOR_ACCENT },
+            );
+            painter.text(
+                label,
+                Rect::new(
+                    card.x + 16.0 * scale,
+                    card.y + 12.0 * scale,
+                    card.width - 28.0 * scale,
+                    16.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            painter.text(
+                value,
+                Rect::new(
+                    card.x + 16.0 * scale,
+                    card.y + 34.0 * scale,
+                    card.width - 28.0 * scale,
+                    34.0 * scale,
+                ),
+                COLOR_TEXT,
+                if index == 2 {
+                    painter.fonts.body
+                } else {
+                    painter.fonts.heading
+                },
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
+    /// The CP input strip. Every field is painted from the page model, so a
+    /// missing value is an empty/dash field and a draft is visible before it is
+    /// applied. No price is painted here.
+    fn paint_cp_form(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(form) = layout.cp_form.as_ref() else {
+            return;
+        };
+        let Some(page) = self.model.cp() else {
+            return;
+        };
+        let scale = self.render_scale;
+        painter.fill(form.area, COLOR_PANEL);
+        painter.fill(
+            Rect::new(form.area.x, form.area.y, form.area.width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        if !page.state.is_ready() {
+            let message = match page.state {
+                PageState::Loading => "Reading the imported CP plan…",
+                PageState::Unavailable(_) => "Load a CP plan to edit its target and counts.",
+                PageState::Ready => "",
+            };
+            painter.text(
+                message,
+                Rect::new(
+                    form.area.x + 14.0 * scale,
+                    form.area.y,
+                    (form.area.width - 28.0 * scale).max(0.0),
+                    form.area.height,
+                ),
+                COLOR_MUTED,
+                painter.fonts.body,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            return;
+        }
+        painter.text(
+            "TARGET CP",
+            Rect::new(
+                form.area.x + 14.0 * scale,
+                form.target_field.y,
+                92.0 * scale,
+                form.target_field.height,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        self.paint_cp_field(painter, page, CpField::Target, form.target_field);
+        for (index, preset) in form.presets.iter().enumerate() {
+            let target = CP_PRESETS[index];
+            let active = page.target == Some(target);
+            painter.fill(
+                *preset,
+                if active {
+                    COLOR_SELECTED
+                } else {
+                    COLOR_PANEL_ALT
+                },
+            );
+            painter.frame(*preset, if active { COLOR_ACCENT } else { COLOR_LINE });
+            painter.text(
+                &target.to_string(),
+                *preset,
+                if active { COLOR_ACCENT } else { COLOR_TEXT },
+                painter.fonts.small,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
+        }
+        for index in 0..form.count_fields.len() {
+            let Some(row) = page.counts.get(index) else {
+                continue;
+            };
+            painter.text(
+                &row.name,
+                form.count_labels[index],
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            self.paint_cp_field(
+                painter,
+                page,
+                CpField::Count(index),
+                form.count_fields[index],
+            );
+        }
+    }
+
+    fn paint_cp_field(&self, painter: &Painter<'_>, page: &CpPage, field: CpField, area: Rect) {
+        let scale = self.render_scale;
+        let focused = self.has_focus && self.model.focus == FocusArea::CpInput(field);
+        let edit = page.edit.as_ref().filter(|edit| edit.field == field);
+        let rejected = edit.is_some_and(|edit| edit.rejected);
+        painter.fill(area, COLOR_PANEL_ALT);
+        painter.frame(
+            area,
+            if rejected {
+                COLOR_GOLD
+            } else if focused {
+                COLOR_FOCUS
+            } else {
+                COLOR_LINE
+            },
+        );
+        let text = match edit {
+            Some(edit) => edit.text.clone(),
+            None => format_count(page.value(field)),
+        };
+        let color = if page.value(field).is_none() && edit.is_none() {
+            COLOR_MUTED
+        } else {
+            COLOR_TEXT
+        };
+        painter.text(
+            &text,
+            Rect::new(
+                area.x + 8.0 * scale,
+                area.y,
+                (area.width - 16.0 * scale).max(0.0),
+                area.height,
+            ),
+            color,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        if let Some(edit) = edit
+            && focused
+        {
+            let prefix = &edit.text[..edit.caret.min(edit.text.len())];
+            let width = painter.text_width(prefix, painter.fonts.small) as f32;
+            let caret_x = (area.x + 8.0 * scale + width).min(area.right() - 4.0 * scale);
+            painter.fill(
+                Rect::new(
+                    caret_x,
+                    area.y + 5.0 * scale,
+                    1.0 * scale,
+                    (area.height - 10.0 * scale).max(1.0),
+                ),
+                COLOR_TEXT,
+            );
+        }
+    }
+
+    fn paint_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        if matches!(self.model.page(), PlannerPage::Cp(_)) {
+            self.paint_cp_table(painter, layout);
+            return;
+        }
+        let Some(page) = self.model.big_drops() else {
+            return;
+        };
+        let scale = self.render_scale;
+        painter.fill(layout.table, COLOR_PANEL);
+        painter.fill(layout.table_header, COLOR_PANEL_ALT);
+        painter.fill(
+            Rect::new(
+                layout.table.x,
+                layout.table_header.bottom() - 1.0 * scale,
+                layout.table.width,
+                1.0 * scale,
+            ),
+            COLOR_LINE,
+        );
+        let columns = table_columns(layout.table.x, layout.table.width);
+        for (label, column, flags) in [
+            ("ITEM", columns[0], DT_LEFT),
+            ("CATEGORY", columns[1], DT_LEFT),
+            ("QTY", columns[2], DT_RIGHT),
+            ("VALUE", columns[3], DT_RIGHT),
+        ] {
+            painter.text(
+                label,
+                Rect::new(
+                    column.0 + 10.0 * scale,
+                    layout.table_header.y,
+                    (column.1 - 20.0 * scale).max(0.0),
+                    layout.table_header.height,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        let rows = &page.entries;
+        match &page.state {
+            PageState::Loading => {
+                painter.text(
+                    "Reading the local profile…",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y,
+                        (layout.table.width - 28.0 * scale).max(0.0),
+                        layout.table_rows.height,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                return;
+            }
+            PageState::Unavailable(message) => {
+                painter.text(
+                    "Journal unavailable",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 16.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        24.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    message,
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 44.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        (layout.table_rows.height - 56.0 * scale).max(0.0),
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready if rows.is_empty() => {
+                painter.text(
+                    "No qualifying accepted drops yet.",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 18.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    "Only accepted loot enters this journal; a missed read stays unknown.",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 46.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        44.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready => {}
+        }
+        let visible = layout.visible_rows();
+        let first = self.model.offset.min(rows.len());
+        let count = visible.min(rows.len().saturating_sub(first));
+        for slot in 0..count {
+            let index = first + slot;
+            let row = &rows[index];
+            let top = layout.table_rows.y + slot as f32 * layout.row_height;
+            let row_rect = Rect::new(
+                layout.table_rows.x,
+                top,
+                layout.table_rows.width,
+                layout.row_height,
+            );
+            if self.model.selected == Some(index) {
+                painter.fill(row_rect, COLOR_SELECTED);
+                painter.fill(
+                    Rect::new(row_rect.x, row_rect.y, 2.0 * scale, row_rect.height),
+                    COLOR_ACCENT,
+                );
+            }
+            painter.fill(
+                Rect::new(row_rect.x, row_rect.bottom() - 1.0, row_rect.width, 1.0),
+                COLOR_LINE,
+            );
+            let text_top = row_rect.y + (layout.row_height - 18.0 * scale) / 2.0;
+            let cells = [
+                (row.item.as_str(), columns[0], DT_LEFT, COLOR_TEXT),
+                (
+                    row.category.as_str(),
+                    columns[1],
+                    DT_LEFT,
+                    category_color(&row.category),
+                ),
+                (
+                    &format_count(Some(row.quantity)),
+                    columns[2],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+                (&format_silver(row.value), columns[3], DT_RIGHT, COLOR_TEXT),
+            ];
+            for (text, column, flags, color) in cells {
+                painter.text(
+                    text,
+                    Rect::new(
+                        column.0 + 10.0 * scale,
+                        text_top,
+                        (column.1 - 20.0 * scale).max(0.0),
+                        18.0 * scale,
+                    ),
+                    color,
+                    painter.fonts.small,
+                    flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        if self.has_focus && self.model.focus == FocusArea::Rows {
+            painter.frame(layout.table_rows, COLOR_FOCUS);
+        }
+        if rows.len() > visible {
+            let track = Rect::new(
+                layout.table.right() - 6.0 * scale,
+                layout.table_rows.y + 4.0 * scale,
+                3.0 * scale,
+                (layout.table_rows.height - 8.0 * scale).max(1.0),
+            );
+            painter.fill(track, COLOR_LINE);
+            let thumb_height = (track.height * visible as f32 / rows.len() as f32)
+                .max(24.0 * scale)
+                .min(track.height);
+            let max_offset = rows.len().saturating_sub(visible).max(1);
+            let thumb_y = track.y
+                + (track.height - thumb_height) * self.model.offset as f32 / max_offset as f32;
+            painter.fill(
+                Rect::new(track.x, thumb_y, track.width, thumb_height),
+                COLOR_ACCENT,
+            );
+        }
+    }
+
+    fn paint_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        if matches!(self.model.page(), PlannerPage::Cp(_)) {
+            self.paint_cp_detail(painter, layout);
+            return;
+        }
+        let scale = self.render_scale;
+        painter.fill(layout.detail, COLOR_PANEL);
+        painter.fill(
+            Rect::new(
+                layout.detail.x,
+                layout.detail.y,
+                3.0 * scale,
+                layout.detail.height,
+            ),
+            COLOR_LINE,
+        );
+        painter.text(
+            "SELECTED DROP",
+            Rect::new(
+                layout.detail.x + 16.0 * scale,
+                layout.detail.y + 14.0 * scale,
+                layout.detail.width - 32.0 * scale,
+                16.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let Some(page) = self.model.big_drops() else {
+            return;
+        };
+        let Some(row) = self
+            .model
+            .selected
+            .and_then(|index| page.entries.get(index))
+        else {
+            let hint = match page.state {
+                PageState::Loading => "Reading the local profile…",
+                PageState::Unavailable(_) => "No journal is available.",
+                PageState::Ready => "Select a row to see why it is here.",
+            };
+            painter.text(
+                hint,
+                Rect::new(
+                    layout.detail.x + 16.0 * scale,
+                    layout.detail.y + 42.0 * scale,
+                    layout.detail.width - 32.0 * scale,
+                    48.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.body,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+            return;
+        };
+        let x = layout.detail.x + 16.0 * scale;
+        let width = layout.detail.width - 32.0 * scale;
+        painter.text(
+            &row.item,
+            Rect::new(x, layout.detail.y + 36.0 * scale, width, 50.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.body,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+        );
+        painter.text(
+            &row.category,
+            Rect::new(x, layout.detail.y + 88.0 * scale, width, 18.0 * scale),
+            category_color(&row.category),
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.fill(
+            Rect::new(x, layout.detail.y + 112.0 * scale, width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        let mut y = layout.detail.y + 122.0 * scale;
+        let line = 20.0 * scale;
+        for (label, value) in [
+            ("Recorded", format_recorded(&row.at)),
+            ("Quantity", format_count(Some(row.quantity))),
+            ("Value", format_silver(row.value)),
+            ("Price basis", row.price_source.clone()),
+            ("Time to drop", format_observed(row.observed_seconds)),
+            (
+                "Session",
+                row.session_id
+                    .clone()
+                    .unwrap_or_else(|| "Not linked".to_owned()),
+            ),
+            (
+                "Lifetime",
+                row.lifetime_units
+                    .map(|units| format!("{} units", format_count(Some(units))))
+                    .unwrap_or_else(|| "Unknown".to_owned()),
+            ),
+        ] {
+            painter.text(
+                label,
+                Rect::new(x, y, 88.0 * scale, 18.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            painter.text(
+                &value,
+                Rect::new(
+                    x + 88.0 * scale,
+                    y,
+                    (width - 88.0 * scale).max(0.0),
+                    18.0 * scale,
+                ),
+                COLOR_TEXT,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            y += line;
+        }
+        y += 6.0 * scale;
+        let source_y = layout.detail.bottom() - 46.0 * scale;
+        let why_height = (source_y - 8.0 * scale - (y + 20.0 * scale)).max(0.0);
+        painter.text(
+            "WHY THIS IS BIG",
+            Rect::new(x, y, width, 16.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.text(
+            &row.detail,
+            Rect::new(x, y + 20.0 * scale, width, why_height),
+            COLOR_TEXT,
+            painter.fonts.small,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+        );
+        painter.text(
+            "SOURCE",
+            Rect::new(x, source_y, width, 14.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.text(
+            &row.source,
+            Rect::new(x, source_y + 16.0 * scale, width, 16.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+    }
+
+    fn paint_cp_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        painter.fill(layout.table, COLOR_PANEL);
+        painter.fill(layout.table_header, COLOR_PANEL_ALT);
+        painter.fill(
+            Rect::new(
+                layout.table.x,
+                layout.table_header.bottom() - 1.0 * scale,
+                layout.table.width,
+                1.0 * scale,
+            ),
+            COLOR_LINE,
+        );
+        let columns = cp_table_columns(layout.table.x, layout.table.width);
+        for (label, column, flags) in [
+            ("ITEM", columns[0], DT_LEFT),
+            ("QTY", columns[1], DT_RIGHT),
+            ("BATCHES", columns[2], DT_RIGHT),
+            ("VALUE", columns[3], DT_RIGHT),
+        ] {
+            painter.text(
+                label,
+                Rect::new(
+                    column.0 + 10.0 * scale,
+                    layout.table_header.y,
+                    (column.1 - 20.0 * scale).max(0.0),
+                    layout.table_header.height,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        let Some(page) = self.model.cp() else {
+            return;
+        };
+        match &page.state {
+            PageState::Loading => {
+                painter.text(
+                    "Reading the imported planner state…",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y,
+                        (layout.table.width - 28.0 * scale).max(0.0),
+                        layout.table_rows.height,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                return;
+            }
+            PageState::Unavailable(message) => {
+                painter.text(
+                    "CP plan unavailable",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 16.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        24.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    message,
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 44.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        (layout.table_rows.height - 56.0 * scale).max(0.0),
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready if page.counts.is_empty() => {
+                painter.text(
+                    "No byproduct rows are available.",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 18.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    "The CP catalog did not supply a product for the input form.",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 46.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        44.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready => {}
+        }
+        let rows = &page.counts;
+        let visible = layout.visible_rows();
+        let first = self.model.offset.min(rows.len());
+        let count = visible.min(rows.len().saturating_sub(first));
+        for slot in 0..count {
+            let index = first + slot;
+            let row = &rows[index];
+            let top = layout.table_rows.y + slot as f32 * layout.row_height;
+            let row_rect = Rect::new(
+                layout.table_rows.x,
+                top,
+                layout.table_rows.width,
+                layout.row_height,
+            );
+            if self.model.selected == Some(index) {
+                painter.fill(row_rect, COLOR_SELECTED);
+                painter.fill(
+                    Rect::new(row_rect.x, row_rect.y, 2.0 * scale, row_rect.height),
+                    COLOR_ACCENT,
+                );
+            }
+            painter.fill(
+                Rect::new(row_rect.x, row_rect.bottom() - 1.0, row_rect.width, 1.0),
+                COLOR_LINE,
+            );
+            let text_top = row_rect.y + (layout.row_height - 18.0 * scale) / 2.0;
+            let cells = [
+                (row.name.as_str(), columns[0], DT_LEFT, COLOR_TEXT),
+                (
+                    &format_count(row.quantity),
+                    columns[1],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+                (&format_count(row.batches), columns[2], DT_RIGHT, COLOR_TEXT),
+                (
+                    &format_silver(row.market_value),
+                    columns[3],
+                    DT_RIGHT,
+                    COLOR_MUTED,
+                ),
+            ];
+            for (text, column, flags, color) in cells {
+                painter.text(
+                    text,
+                    Rect::new(
+                        column.0 + 10.0 * scale,
+                        text_top,
+                        (column.1 - 20.0 * scale).max(0.0),
+                        18.0 * scale,
+                    ),
+                    color,
+                    painter.fonts.small,
+                    flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        if rows.len() > visible {
+            let track = Rect::new(
+                layout.table.right() - 6.0 * scale,
+                layout.table_rows.y + 4.0 * scale,
+                3.0 * scale,
+                (layout.table_rows.height - 8.0 * scale).max(1.0),
+            );
+            painter.fill(track, COLOR_LINE);
+            let thumb_height = (track.height * visible as f32 / rows.len() as f32)
+                .max(24.0 * scale)
+                .min(track.height);
+            let max_offset = rows.len().saturating_sub(visible).max(1);
+            let thumb_y = track.y
+                + (track.height - thumb_height) * self.model.offset as f32 / max_offset as f32;
+            painter.fill(
+                Rect::new(track.x, thumb_y, track.width, thumb_height),
+                COLOR_ACCENT,
+            );
+        }
+    }
+
+    fn paint_cp_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        painter.fill(layout.detail, COLOR_PANEL);
+        painter.fill(
+            Rect::new(
+                layout.detail.x,
+                layout.detail.y,
+                3.0 * scale,
+                layout.detail.height,
+            ),
+            COLOR_LINE,
+        );
+        painter.text(
+            "SELECTED COUNT",
+            Rect::new(
+                layout.detail.x + 16.0 * scale,
+                layout.detail.y + 14.0 * scale,
+                layout.detail.width - 32.0 * scale,
+                16.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let Some(page) = self.model.cp() else {
+            return;
+        };
+        let Some(row) = self.model.selected.and_then(|index| page.counts.get(index)) else {
+            let hint = match page.state {
+                PageState::Loading => "Reading the imported planner state…",
+                PageState::Unavailable(_) => "No CP plan is available.",
+                PageState::Ready => "Select a count, or use Tab to edit an input above.",
+            };
+            painter.text(
+                hint,
+                Rect::new(
+                    layout.detail.x + 16.0 * scale,
+                    layout.detail.y + 42.0 * scale,
+                    layout.detail.width - 32.0 * scale,
+                    48.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.body,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+            return;
+        };
+        let x = layout.detail.x + 16.0 * scale;
+        let width = layout.detail.width - 32.0 * scale;
+        painter.text(
+            &row.name,
+            Rect::new(x, layout.detail.y + 36.0 * scale, width, 50.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.body,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+        );
+        painter.text(
+            "BYPRODUCT COUNT",
+            Rect::new(x, layout.detail.y + 88.0 * scale, width, 18.0 * scale),
+            COLOR_TEAL,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.fill(
+            Rect::new(x, layout.detail.y + 112.0 * scale, width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        let mut y = layout.detail.y + 120.0 * scale;
+        let line = 17.0 * scale;
+        for (label, value) in [
+            ("Quantity now", format_count(row.quantity)),
+            ("From import", format_count(row.imported)),
+            ("Batch size", format_count(row.batch)),
+            ("Full batches", format_count(row.batches)),
+            ("Leftover", format_count(row.leftover)),
+            ("Market value", format_silver(row.market_value)),
+            ("Imported at", page.imported_at.clone()),
+        ] {
+            painter.text(
+                label,
+                Rect::new(x, y, 92.0 * scale, 18.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            painter.text(
+                &value,
+                Rect::new(
+                    x + 92.0 * scale,
+                    y,
+                    (width - 92.0 * scale).max(0.0),
+                    18.0 * scale,
+                ),
+                COLOR_TEXT,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            y += line;
+        }
+        let source_y = layout.detail.bottom() - 46.0 * scale;
+        painter.text(
+            "SOURCE",
+            Rect::new(x, source_y, width, 14.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.text(
+            "browser planner · Export native state",
+            Rect::new(x, source_y + 16.0 * scale, width, 16.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+    }
+
+    fn paint_footer(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        painter.fill(
+            Rect::new(
+                layout.footer.x,
+                layout.footer.y,
+                layout.footer.width,
+                1.0 * scale,
+            ),
+            COLOR_LINE,
+        );
+        let left = match self.model.page() {
+            PlannerPage::BigDrops(page) => match &page.state {
+                PageState::Loading => "Reading the local profile…".to_owned(),
+                PageState::Unavailable(_) => "Journal unavailable — F5 retries".to_owned(),
+                PageState::Ready => page.basis.clone(),
+            },
+            PlannerPage::Cp(page) => match &page.state {
+                PageState::Loading => "Reading the imported planner state…".to_owned(),
+                PageState::Unavailable(_) => "CP plan unavailable — F5 retries".to_owned(),
+                PageState::Ready if page.is_edited() => {
+                    "Edited here — not saved. Market prices stay unknown.".to_owned()
+                }
+                PageState::Ready => page.basis.clone(),
+            },
+        };
+        painter.text(
+            &left,
+            Rect::new(
+                layout.footer.x,
+                layout.footer.y + 6.0 * scale,
+                (layout.footer.width * 0.6).max(0.0),
+                18.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        let hint = match self.model.focus {
+            FocusArea::Navigation => "F5 refresh  ·  ↑↓ switch  ·  Tab focus  ·  Esc close",
+            FocusArea::CpInput(_) => "0–9 type  ·  ←→ caret  ·  Enter apply  ·  Esc cancel",
+            FocusArea::Rows => "F5 refresh  ·  ↑↓ select  ·  Tab focus  ·  Esc close",
+        };
+        painter.text(
+            hint,
+            Rect::new(
+                layout.footer.x + layout.footer.width * 0.6,
+                layout.footer.y + 6.0 * scale,
+                layout.footer.width * 0.4,
+                18.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+    }
+
+    fn handle(
+        &mut self,
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        if hwnd != self.window {
+            return None;
+        }
+        match message {
+            WM_PAINT => {
+                self.paint();
+                Some(LRESULT(0))
+            }
+            WM_ERASEBKGND => Some(LRESULT(1)),
+            WM_TIMER => {
+                if self.poll_refresh() {
+                    unsafe {
+                        let _ = InvalidateRect(Some(self.window), None, false);
+                    }
+                }
+                if self
+                    .run_for
+                    .is_some_and(|limit| self.started_at.elapsed() >= limit)
+                {
+                    self.running.store(false, Ordering::SeqCst);
+                }
+                Some(LRESULT(0))
+            }
+            WM_SIZE => {
+                let _ = self.refit(false);
+                unsafe {
+                    let _ = InvalidateRect(Some(self.window), None, false);
+                }
+                Some(LRESULT(0))
+            }
+            WM_SETFOCUS => {
+                self.has_focus = true;
+                unsafe {
+                    let _ = InvalidateRect(Some(self.window), None, false);
+                }
+                Some(LRESULT(0))
+            }
+            WM_KILLFOCUS => {
+                self.has_focus = false;
+                unsafe {
+                    let _ = InvalidateRect(Some(self.window), None, false);
+                }
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam.0 & 0xffff) as u16 as i16 as f32;
+                let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as f32;
+                let layout = self.layout();
+                // A click anywhere applies the draft first. An invalid draft is
+                // dropped, so a lost focus never leaves a hidden edit behind.
+                let committed = self.model.commit_cp_edit();
+                let mut trace = committed == Some(true);
+                let mut on_input = false;
+                if let Some(form) = layout.cp_form.as_ref() {
+                    if let Some(field) = form.field_at(x, y) {
+                        self.model.focus_cp_input(field);
+                        on_input = true;
+                    } else if let Some(target) = form.preset_at(x, y) {
+                        if self.model.select_cp_target(target) {
+                            trace = true;
+                        }
+                        on_input = true;
+                    }
+                }
+                let mut on_nav = false;
+                if !on_input {
+                    for section in PlannerSection::ALL {
+                        if layout.nav_item(section).contains(x, y) {
+                            self.switch_section(section);
+                            self.model.focus = FocusArea::Navigation;
+                            on_nav = true;
+                            break;
+                        }
+                    }
+                }
+                if !on_input && !on_nav {
+                    if let Some(index) =
+                        layout.row_at(x, y, self.model.offset, self.model.row_count())
+                    {
+                        self.model.select(index);
+                        self.model.focus = FocusArea::Rows;
+                        self.model.ensure_visible(layout.visible_rows());
+                    } else if layout.table.contains(x, y) {
+                        self.model.focus = FocusArea::Rows;
+                    }
+                }
+                if trace {
+                    self.trace_page(self.model.page());
+                }
+                unsafe {
+                    let _ = SetFocus(Some(self.window));
+                    let _ = InvalidateRect(Some(self.window), None, false);
+                }
+                Some(LRESULT(0))
+            }
+            WM_CHAR => {
+                // Digits are handled from WM_KEYDOWN so their virtual keys work
+                // for real typing and for the smoke test. Consume the character
+                // echo to avoid a default beep or a second insertion.
+                if matches!(self.model.focus, FocusArea::CpInput(_)) {
+                    Some(LRESULT(0))
+                } else {
+                    None
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16;
+                if delta != 0 {
+                    self.wheel_remainder = self.wheel_remainder.saturating_add(delta);
+                    let steps = self.wheel_remainder / 120;
+                    if steps != 0 {
+                        self.wheel_remainder -= steps * 120;
+                        let layout = self.layout();
+                        self.model
+                            .scroll_by(-(steps as isize) * 3, layout.visible_rows());
+                        unsafe {
+                            let _ = InvalidateRect(Some(self.window), None, false);
+                        }
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN => {
+                let key = wparam.0 as u16;
+                if let FocusArea::CpInput(field) = self.model.focus {
+                    let digit = digit_value(key);
+                    let mut trace = false;
+                    let changed = match key {
+                        _ if digit.is_some() => {
+                            if let Some(digit) = digit {
+                                self.with_cp_page(|page| page.type_digit(digit));
+                            }
+                            true
+                        }
+                        k if k == VK_BACK.0 => {
+                            self.with_cp_page(|page| page.backspace());
+                            true
+                        }
+                        k if k == VK_DELETE.0 => {
+                            self.with_cp_page(|page| page.delete());
+                            true
+                        }
+                        k if k == VK_LEFT.0 => {
+                            self.with_cp_page(|page| page.move_caret(-1));
+                            true
+                        }
+                        k if k == VK_RIGHT.0 => {
+                            self.with_cp_page(|page| page.move_caret(1));
+                            true
+                        }
+                        k if k == VK_HOME.0 => {
+                            self.with_cp_page(|page| page.caret_home());
+                            true
+                        }
+                        k if k == VK_END.0 => {
+                            self.with_cp_page(|page| page.caret_end());
+                            true
+                        }
+                        k if k == VK_RETURN.0 => {
+                            let committed = self.model.commit_cp_edit();
+                            if committed == Some(true) {
+                                trace = true;
+                            }
+                            // Keep the field active with a fresh draft so the
+                            // user can correct or replace the applied value.
+                            if let Some(page) = self.model.cp_page_mut() {
+                                page.begin_edit(field);
+                            }
+                            true
+                        }
+                        k if k == VK_TAB.0 => {
+                            let committed = self.model.commit_cp_edit();
+                            if committed == Some(true) {
+                                trace = true;
+                            }
+                            self.model.focus_next();
+                            true
+                        }
+                        k if k == VK_ESCAPE.0 => {
+                            self.model.cancel_cp_edit();
+                            self.model.focus = FocusArea::Rows;
+                            true
+                        }
+                        k if k == VK_F5.0 => {
+                            self.model.cancel_cp_edit();
+                            self.model.focus = FocusArea::Rows;
+                            self.start_refresh(false);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if trace {
+                        self.trace_page(self.model.page());
+                    }
+                    if changed {
+                        unsafe {
+                            let _ = InvalidateRect(Some(self.window), None, false);
+                        }
+                    }
+                    return Some(LRESULT(0));
+                }
+                let layout = self.layout();
+                let visible = layout.visible_rows();
+                let mut changed = true;
+                let navigation = self.model.focus == FocusArea::Navigation;
+                match key {
+                    k if k == VK_UP.0 && navigation => {
+                        self.switch_section(self.model.section.next(-1))
+                    }
+                    k if k == VK_DOWN.0 && navigation => {
+                        self.switch_section(self.model.section.next(1))
+                    }
+                    k if k == VK_UP.0 => self.model.move_selection(-1),
+                    k if k == VK_DOWN.0 => self.model.move_selection(1),
+                    k if k == VK_HOME.0 && navigation => {
+                        self.switch_section(PlannerSection::BigDrops)
+                    }
+                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Cp),
+                    k if k == VK_HOME.0 => self.model.select_first(),
+                    k if k == VK_END.0 => self.model.select_last(),
+                    k if k == VK_PRIOR.0 => self.model.move_selection(-(visible.max(1) as isize)),
+                    k if k == VK_NEXT.0 => self.model.move_selection(visible.max(1) as isize),
+                    k if k == VK_TAB.0 => self.model.focus_next(),
+                    k if k == VK_RETURN.0 => {
+                        if navigation {
+                            self.start_refresh(true);
+                        }
+                    }
+                    k if k == VK_F5.0 => self.start_refresh(false),
+                    k if k == VK_ESCAPE.0 => {
+                        self.running.store(false, Ordering::SeqCst);
+                        unsafe {
+                            let _ = DestroyWindow(self.window);
+                        }
+                        return Some(LRESULT(0));
+                    }
+                    _ => changed = false,
+                }
+                if changed {
+                    self.model.ensure_visible(visible);
+                    unsafe {
+                        let _ = InvalidateRect(Some(self.window), None, false);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_GETMINMAXINFO => {
+                let scale = self.scale;
+                let work = monitor_work_area(self.window);
+                let max_width = (work.right - work.left).max(320);
+                let max_height = (work.bottom - work.top).max(320);
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize = POINT {
+                    x: ((MIN_WIDTH * scale) as i32).clamp(320, max_width),
+                    y: ((MIN_HEIGHT * scale) as i32).clamp(320, max_height),
+                };
+                info.ptMaxTrackSize = POINT {
+                    x: max_width,
+                    y: max_height,
+                };
+                Some(LRESULT(0))
+            }
+            WM_DPICHANGED => {
+                if lparam.0 == 0 {
+                    return Some(LRESULT(0));
+                }
+                let suggested = unsafe { *(lparam.0 as *const RECT) };
+                let work = monitor_work_area_for_rect(&suggested);
+                let clamped = clamp_rect(suggested, work);
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.window,
+                        None,
+                        clamped.left,
+                        clamped.top,
+                        clamped.right - clamped.left,
+                        clamped.bottom - clamped.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                let dpi = unsafe { GetDpiForWindow(self.window) };
+                if dpi != 0 {
+                    self.scale = dpi as f32 / 96.0;
+                }
+                let _ = self.refit(true);
+                unsafe {
+                    let _ = InvalidateRect(Some(self.window), None, false);
+                }
+                Some(LRESULT(0))
+            }
+            WM_CLOSE => {
+                self.running.store(false, Ordering::SeqCst);
+                unsafe {
+                    let _ = DestroyWindow(self.window);
+                }
+                Some(LRESULT(0))
+            }
+            WM_DESTROY => {
+                self.release();
+                unsafe {
+                    PostQuitMessage(0);
+                }
+                Some(LRESULT(0))
+            }
+            _ => None,
+        }
+    }
+}
+
+struct Fonts {
+    title: HFONT,
+    heading: HFONT,
+    body: HFONT,
+    small: HFONT,
+}
+
+impl Fonts {
+    fn new(scale: f32) -> Option<Self> {
+        unsafe {
+            let title = CreateFontW(
+                -((24.0 * scale) as i32),
+                0,
+                0,
+                0,
+                700,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            );
+            let heading = CreateFontW(
+                -((20.0 * scale) as i32),
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            );
+            let body = CreateFontW(
+                -((14.0 * scale) as i32),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            );
+            let small = CreateFontW(
+                -((12.0 * scale) as i32),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            );
+            if [title, heading, body, small]
+                .iter()
+                .any(|font| font.0.is_null())
+            {
+                for font in [title, heading, body, small] {
+                    if !font.0.is_null() {
+                        let _ = DeleteObject(font.into());
+                    }
+                }
+                return None;
+            }
+            Some(Self {
+                title,
+                heading,
+                body,
+                small,
+            })
+        }
+    }
+
+    fn delete(&mut self) {
+        for font in [self.title, self.heading, self.body, self.small] {
+            if !font.0.is_null() {
+                let _ = unsafe { DeleteObject(font.into()) };
+            }
+        }
+        self.title = HFONT::default();
+        self.heading = HFONT::default();
+        self.body = HFONT::default();
+        self.small = HFONT::default();
+    }
+}
+
+struct Painter<'a> {
+    dc: HDC,
+    fonts: &'a Fonts,
+}
+
+impl Painter<'_> {
+    fn fill(&self, area: Rect, color: COLORREF) {
+        unsafe {
+            let brush = CreateSolidBrush(color);
+            let rect = to_rect(area);
+            FillRect(self.dc, &rect, brush);
+            let _ = DeleteObject(brush.into());
+        }
+    }
+
+    fn frame(&self, area: Rect, color: COLORREF) {
+        unsafe {
+            let brush = CreateSolidBrush(color);
+            let rect = to_rect(area);
+            FrameRect(self.dc, &rect, brush);
+            let _ = DeleteObject(brush.into());
+        }
+    }
+
+    fn text(
+        &self,
+        text: &str,
+        area: Rect,
+        color: COLORREF,
+        font: HFONT,
+        flags: windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT,
+    ) {
+        unsafe {
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            let mut rect = to_rect(area);
+            let previous = SelectObject(self.dc, HGDIOBJ(font.0));
+            let _ = SetTextColor(self.dc, color);
+            let _ = DrawTextW(self.dc, &mut wide, &mut rect, flags);
+            let _ = SelectObject(self.dc, previous);
+        }
+    }
+
+    /// Physical width of a text prefix, used to place the input caret.
+    fn text_width(&self, text: &str, font: HFONT) -> i32 {
+        unsafe {
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let mut size = SIZE::default();
+            let previous = SelectObject(self.dc, HGDIOBJ(font.0));
+            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut size);
+            let _ = SelectObject(self.dc, previous);
+            size.cx
+        }
+    }
+}
+
+fn to_rect(area: Rect) -> RECT {
+    RECT {
+        left: area.x.round() as i32,
+        top: area.y.round() as i32,
+        right: area.right().round() as i32,
+        bottom: area.bottom().round() as i32,
+    }
+}
+
+/// Map a main-row or numeric-keypad digit to its character. The smoke test
+/// posts the same virtual keys that a keyboard sends.
+fn digit_value(key: u16) -> Option<char> {
+    match key {
+        0x30..=0x39 => Some((b'0' + (key - 0x30) as u8) as char),
+        0x60..=0x69 => Some((b'0' + (key - 0x60) as u8) as char),
+        _ => None,
+    }
+}
+
+fn table_columns(origin_x: f32, width: f32) -> [(f32, f32); 4] {
+    columns_with(origin_x, width, [0.36, 0.23, 0.11, 0.30])
+}
+
+fn cp_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 4] {
+    columns_with(origin_x, width, [0.40, 0.18, 0.18, 0.24])
+}
+
+fn columns_with(origin_x: f32, width: f32, widths: [f32; 4]) -> [(f32, f32); 4] {
+    let mut columns = [(0.0, 0.0); 4];
+    let mut x = origin_x;
+    for (index, fraction) in widths.iter().enumerate() {
+        let column_width = width * fraction;
+        columns[index] = (x, column_width);
+        x += column_width;
+    }
+    columns
+}
+
+fn work_area(monitor: HMONITOR) -> RECT {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        info.rcWork
+    } else {
+        RECT {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        }
+    }
+}
+
+fn monitor_work_area(window: HWND) -> RECT {
+    unsafe { work_area(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)) }
+}
+
+fn monitor_work_area_for_rect(rect: &RECT) -> RECT {
+    unsafe { work_area(MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST)) }
+}
+
+fn clamp_rect(rect: RECT, work: RECT) -> RECT {
+    let max_width = (work.right - work.left).max(1);
+    let max_height = (work.bottom - work.top).max(1);
+    let width = (rect.right - rect.left).max(1).min(max_width);
+    let height = (rect.bottom - rect.top).max(1).min(max_height);
+    let x = rect
+        .left
+        .max(work.left)
+        .min((work.right - width).max(work.left));
+    let y = rect
+        .top
+        .max(work.top)
+        .min((work.bottom - height).max(work.top));
+    RECT {
+        left: x,
+        top: y,
+        right: x + width,
+        bottom: y + height,
+    }
+}
+
+fn fit_to_work_area(window: HWND) {
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(window, &mut rect) }.is_err() {
+        return;
+    }
+    let clamped = clamp_rect(rect, monitor_work_area(window));
+    unsafe {
+        let _ = SetWindowPos(
+            window,
+            None,
+            clamped.left,
+            clamped.top,
+            clamped.right - clamped.left,
+            clamped.bottom - clamped.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+fn category_color(category: &str) -> COLORREF {
+    match category {
+        "Huge Drop" => COLOR_GOLD,
+        "Treasure" => COLOR_TEAL,
+        "Spotlight" => COLOR_BLUE,
+        _ => COLOR_ACCENT,
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PlannerApp;
+        if !pointer.is_null() {
+            let app = &mut *pointer;
+            if let Some(result) = app.handle(hwnd, message, wparam, lparam) {
+                return result;
+            }
+        }
+        DefWindowProcW(hwnd, message, wparam, lparam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamp_rect, table_columns};
+    use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn table_columns_start_at_the_table_origin() {
+        let columns = table_columns(274.0, 500.0);
+        assert_eq!(columns[0].0, 274.0);
+        assert_eq!(columns[1].0, 274.0 + 500.0 * 0.36);
+        assert_eq!(columns[2].0, 274.0 + 500.0 * 0.59);
+        assert_eq!(columns[3].0, 274.0 + 500.0 * 0.70);
+        assert!((columns[3].0 + columns[3].1 - (274.0 + 500.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_window_is_clamped_to_the_work_area() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let too_large = RECT {
+            left: -100,
+            top: -100,
+            right: 2200,
+            bottom: 1600,
+        };
+        let clamped = clamp_rect(too_large, work);
+        assert_eq!(clamped.left, 0);
+        assert_eq!(clamped.top, 0);
+        assert_eq!(clamped.right, 1920);
+        assert_eq!(clamped.bottom, 1040);
+
+        let inside = RECT {
+            left: 100,
+            top: 100,
+            right: 900,
+            bottom: 700,
+        };
+        assert_eq!(clamp_rect(inside, work), inside);
+    }
+}

@@ -12,6 +12,48 @@
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
   recognizer caps each batch at three rows internally.
+- [x] P7 domain rules pass (9 Dec): Big Drops catalog/classify/heat/journal,
+  Fairy Codex exact matching and receipts, Imperial box comparison against a
+  compact Python-generated golden fixture (regenerate with
+  `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
+  import. Shell hotkeys are configurable with per-action fallback. Planner
+  crate and native host tests pass.
+- [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
+  navigation, table, detail rail, focus/DPI handling and a bounded loader
+  thread. Its first view is a read-only Big Drops journal from the shared
+  `vision_planners::profile` projection; a missing ledger or broken quote cache
+  is unavailable, not zero. A disposable-profile window smoke test passes; the
+  remaining planner views and the P6 cutover remain open.
+- [x] P7 browser-state handoff: CP Intelligence exports the six saved planner
+  keys as one `bdo-vision-planner-state/v1` file. `vision import-state` also
+  accepts a raw key map, a gear build backup and a crafting-plans export, then
+  writes a bounded, atomic `<profile>/planner-state.json`. It never opens the
+  ledger; malformed values stay absent and an empty import writes nothing. The
+  native CP view reads this file; the other native views remain open.
+- [x] P7 native CP consumer view: the **CP Intelligence** rail entry in
+  `vision planner` reads `<profile>/planner-state.json` on the loader thread. It
+  shows the imported CP, progress, target and byproduct counts. A missing count,
+  CP or target stays unknown, and the value column always says **Unpriced**
+  because the state file has no quote table. The browser's `example: true`
+  built-in plan is labelled EXAMPLE, not current CP. The CP read opens no
+  ledger, quote cache or network connection. An end-to-end import-to-page test
+  and pure view/source tests pass, and an automated window smoke test switches
+  to CP and checks the imported target, counts and Unpriced state while the
+  profile still holds no ledger. A disposable-profile window capture also
+  confirmed the CP page at 1120 × 720. Live BDO and other DPI sizes were not
+  reviewed.
+- [x] P7-1 native CP inputs: the **CP Intelligence** view edits the target
+  (numeric field plus 500/510/525/550/575/600 presets) and the three byproduct
+  counts on top of the imported plan. A missing imported count shows `—`; its
+  focused draft starts empty. An empty draft stays unknown, not zero. Market
+  values stay **Unpriced**. Edits change only the loaded page and are not saved.
+  A disposable-profile window smoke test starts from the browser example plan
+  with no leaf count, clicks the 510 preset, edits the target and all three
+  counts, checks that the example flag clears, compares the original imported
+  values with the effective values, presses F5 and checks the imported values
+  return, and confirms the profile still holds only `planner-state.json`. The
+  browser target section's batch and mixed-byproduct plans remain open. Visual
+  review of the new input strip at 1120 × 720 and other DPI sizes remains open.
 - [ ] P1's 300-drop labelled corpus and live BDO acceptance; no accuracy claim yet.
 - [x] Peak private memory is 113 MB with the shipped three-row batch (77 MB
   after one row, 43 MB after model load), inside the ≤120 MB target. Batch 4
@@ -30,8 +72,8 @@
   `/craft-market`, `/craft-model`, `/craft-panel-result`, `/gear/*`,
   `/workerman`, `/cp-read`, `/grind-command`, `/stream`) still answer 501.
   The missing live producer is the P5 tool-durability reader plus the app loop.
-- [ ] P3 domain routes, P4 shell and P7 planners are not ported; Python remains
-  production.
+- [ ] The P6 cutover, the remaining P7 views and live acceptance are open;
+  Python remains production.
 
 # rc.29 tonight test checklist — November 3, 2026
 

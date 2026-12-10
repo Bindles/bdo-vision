@@ -1,0 +1,329 @@
+//! Real-process smoke tests for the native planner host.
+//!
+//! Each window is shown briefly and then closes through `--run-for-ms`. Windows
+//! are found by the child process ID, so the tests can run together. The
+//! diagnostic mode also prints one compact `planner: page` line after each load;
+//! the CP test uses that line to check the active view without reading GDI
+//! pixels. Rendering and selection have separate pure tests.
+
+#[cfg(windows)]
+use windows::Win32::Foundation::{HWND, LPARAM};
+#[cfg(windows)]
+use windows::core::BOOL;
+
+/// Find the visible planner window that belongs to `pid`. The class and title
+/// are shared by every planner process, so the PID is the only safe filter when
+/// smoke tests run in parallel.
+#[cfg(windows)]
+fn planner_window_for(pid: u32) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    struct Search {
+        pid: u32,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn visit(window: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner as *mut u32)) };
+        if owner != search.pid || !unsafe { IsWindowVisible(window) }.as_bool() {
+            return true.into();
+        }
+        let mut class = [0u16; 64];
+        let length = unsafe { GetClassNameW(window, &mut class) };
+        if length > 0 && String::from_utf16_lossy(&class[..length as usize]) == "BdoVisionPlanner" {
+            search.found = Some(window);
+            return false.into();
+        }
+        true.into()
+    }
+
+    let mut search = Search { pid, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+#[cfg(windows)]
+fn wait_for_planner_window(pid: u32) -> HWND {
+    (0..100)
+        .find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            planner_window_for(pid)
+        })
+        .expect("the native planner window did not become visible")
+}
+
+/// Start one real planner host with the diagnostic limit. Both tests use the
+/// same pipes so a failure always includes the child's stdout and stderr.
+#[cfg(windows)]
+fn spawn_planner(profile: &std::path::Path, run_for_ms: u64) -> std::process::Child {
+    let run_for = run_for_ms.to_string();
+    std::process::Command::new(env!("CARGO_BIN_EXE_vision"))
+        .args([
+            "planner",
+            "--profile",
+            profile.to_str().expect("profile path is UTF-8"),
+            "--run-for-ms",
+            &run_for,
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run vision planner")
+}
+
+/// Post the same `WM_KEYDOWN` that a physical key sends. The child's message
+/// loop dispatches it through the real focus and input handlers.
+#[cfg(windows)]
+fn post_key(window: HWND, key: u16) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN};
+
+    unsafe {
+        PostMessageW(Some(window), WM_KEYDOWN, WPARAM(key as usize), LPARAM(0))
+            .expect("post a planner key");
+    }
+}
+
+/// Click the center of one CP target preset in the real window. The layout is
+/// the same physical-pixel layout the window uses, so the hit test is real.
+#[cfg(windows)]
+fn click_cp_preset(window: HWND, index: usize) {
+    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+
+    let mut area = RECT::default();
+    unsafe {
+        GetClientRect(window, &mut area).expect("read the planner client area");
+    }
+    let scale = unsafe { GetDpiForWindow(window) } as f32 / 96.0;
+    let layout = vision_ui::planner::PlannerLayout::for_page(
+        area.right as f32,
+        area.bottom as f32,
+        scale,
+        true,
+    );
+    let form = layout
+        .cp_form
+        .as_ref()
+        .expect("the CP form must be laid out");
+    let preset = form.presets[index];
+    let x = (preset.x + preset.width / 2.0) as isize;
+    let y = (preset.y + preset.height / 2.0) as isize;
+    let point = LPARAM((y << 16) | (x & 0xffff));
+    unsafe {
+        PostMessageW(Some(window), WM_LBUTTONDOWN, WPARAM(1), point)
+            .expect("post the preset mouse down");
+        PostMessageW(Some(window), WM_LBUTTONUP, WPARAM(0), point)
+            .expect("post the preset mouse up");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn planner_opens_a_big_drops_window_and_stops() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let history = profile.join("loot-history.sqlite3");
+    {
+        let mut store = vision_store::Store::open(&history).unwrap();
+        store
+            .add(
+                "Archaeologist's Map Piece",
+                1,
+                "OCR",
+                "s1",
+                "Drop",
+                Some("2026-12-09T10:00:00+00:00"),
+            )
+            .unwrap();
+    }
+    let child = spawn_planner(&profile, 3000);
+    let _window = wait_for_planner_window(child.id());
+    let output = child.wait_with_output().expect("wait for vision planner");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("planner: read-only Big Drops and CP views"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("planner: stopped"), "stdout: {stdout}");
+    let store = vision_store::Store::open_read_only(&history).unwrap();
+    assert_eq!(
+        store.count().unwrap(),
+        1,
+        "the planner must not add or remove a loot row"
+    );
+}
+
+/// Import a CP plan into a disposable profile, launch the real host, switch to
+/// CP Intelligence with the same keys a user presses, and edit the target and
+/// counts through the real input handlers. The imported leaf count is absent,
+/// so the unknown state is part of the test, and the import is marked as the
+/// browser example, so the first edit must clear that label. The diagnostic
+/// summary must show the imported values and the edited values separately,
+/// every market price must stay `Unpriced`, and the profile must still hold no
+/// ledger.
+#[cfg(windows)]
+#[test]
+fn planner_edits_the_imported_cp_plan_without_a_ledger() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_0, VK_2, VK_6, VK_9, VK_BACK, VK_END, VK_F5, VK_RETURN, VK_TAB,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let mut entries = serde_json::Map::new();
+    entries.insert(
+        vision_planners::browser_state::CP_PLAN_KEY.to_owned(),
+        serde_json::json!({
+            "cp": 490,
+            "percent": 19.26,
+            "target": 500,
+            "counts": {"catalyst": 750_000, "witch": 0},
+            "example": true
+        }),
+    );
+    vision_planners::native_state::save(
+        &profile,
+        &vision_planners::browser_state::import_storage(&entries),
+    )
+    .unwrap();
+    let history = profile.join("loot-history.sqlite3");
+    assert!(!history.exists(), "the fixture must not hold a ledger");
+
+    let child = spawn_planner(&profile, 10_000);
+    let window = wait_for_planner_window(child.id());
+    post_key(window, VK_TAB.0);
+    post_key(window, VK_END.0);
+    // The CP page reads planner-state.json on the loader thread. Let that load
+    // finish before the first Tab, so focus enters the CP inputs in order.
+    std::thread::sleep(std::time::Duration::from_millis(1_000));
+
+    // The real mouse path: preset 510 focuses the target and starts a draft.
+    // The first digit replaces that draft, then 600 becomes the new target.
+    click_cp_preset(window, 1);
+    for key in [VK_6, VK_0, VK_0] {
+        post_key(window, key.0);
+    }
+    post_key(window, VK_RETURN.0);
+
+    // Target -> catalyst -> witch -> leaf. Backspace on a fresh draft clears
+    // the witch count, so it stays unknown instead of becoming zero.
+    post_key(window, VK_TAB.0);
+    for key in [VK_9, VK_9] {
+        post_key(window, key.0);
+    }
+    post_key(window, VK_RETURN.0);
+    post_key(window, VK_TAB.0);
+    post_key(window, VK_BACK.0);
+    post_key(window, VK_RETURN.0);
+    post_key(window, VK_TAB.0);
+    for key in [VK_2, VK_0] {
+        post_key(window, key.0);
+    }
+    post_key(window, VK_RETURN.0);
+
+    // F5 reloads planner-state.json and discards every local edit.
+    post_key(window, VK_F5.0);
+
+    let output = child.wait_with_output().expect("wait for vision planner");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+
+    let prefix = "planner: page ";
+    let traces: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|line| line.starts_with(prefix) && line.contains("\"view\":\"cp\""))
+        .map(|line| {
+            serde_json::from_str(line.trim_start_matches(prefix))
+                .expect("parse the CP page summary")
+        })
+        .collect();
+    assert!(
+        traces.len() >= 4,
+        "the host must trace the loaded, preset, edited and reloaded CP pages\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let imported = &traces[0];
+    assert_eq!(imported["state"], "ready");
+    assert_eq!(imported["cp"], 490);
+    assert_eq!(imported["target"], 500);
+    assert_eq!(imported["remaining"], 10);
+    assert_eq!(imported["counts"]["catalyst"], 750_000);
+    assert_eq!(imported["counts"]["witch"], 0);
+    assert_eq!(imported["counts"]["leaf"], serde_json::Value::Null);
+    assert_eq!(imported["edited"], false);
+    assert_eq!(imported["example"], true);
+
+    let preset = traces
+        .iter()
+        .find(|trace| trace["target"] == 510)
+        .expect("the preset click page");
+    assert_eq!(preset["edited"], true);
+    assert_eq!(preset["example"], false);
+
+    let page = traces
+        .iter()
+        .rev()
+        .find(|trace| trace["counts"]["leaf"] == 20)
+        .expect("the final edited CP page");
+    assert_eq!(page["state"], "ready");
+    assert_eq!(page["cp"], 490);
+    assert_eq!(page["target"], 600);
+    assert_eq!(page["remaining"], 110);
+    assert_eq!(page["edited"], true);
+    assert_eq!(
+        page["example"], false,
+        "a local edit must clear the browser example label"
+    );
+    assert_eq!(page["counts"]["catalyst"], 99);
+    assert_eq!(page["counts"]["witch"], serde_json::Value::Null);
+    assert_eq!(page["counts"]["leaf"], 20);
+    assert_eq!(page["imported"]["target"], 500);
+    assert_eq!(page["imported"]["counts"]["catalyst"], 750_000);
+    assert_eq!(page["imported"]["counts"]["witch"], 0);
+    assert_eq!(page["imported"]["counts"]["leaf"], serde_json::Value::Null);
+    assert_eq!(page["values"]["catalyst"], "Unpriced");
+    assert_eq!(page["values"]["witch"], "Unpriced");
+    assert_eq!(page["values"]["leaf"], "Unpriced");
+    assert_eq!(
+        page["unpriced"], 3,
+        "every byproduct must stay unpriced after an edit"
+    );
+
+    let reloaded = traces.last().expect("the reloaded CP page");
+    assert_eq!(reloaded["target"], 500);
+    assert_eq!(reloaded["counts"]["catalyst"], 750_000);
+    assert_eq!(reloaded["counts"]["witch"], 0);
+    assert_eq!(reloaded["counts"]["leaf"], serde_json::Value::Null);
+    assert_eq!(reloaded["edited"], false);
+    assert_eq!(reloaded["example"], true);
+
+    assert!(!history.exists(), "the CP edits must not create a ledger");
+    let mut files: Vec<String> = std::fs::read_dir(&profile)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        vec!["planner-state.json".to_owned()],
+        "a CP edit must not write a ledger, quote cache or settings file"
+    );
+}

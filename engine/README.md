@@ -1,9 +1,10 @@
-# vision engine — P1/P2 preview (not yet the shipped app)
+# vision engine — P1/P2/P7 preview (not yet the shipped app)
 
 The Rust reader for BDO Vision. It opens the **existing profile in place** and
 writes the same `loot` schema as the Python app. The Python app remains the
 production reader until the P1 acceptance gate passes; this binary is the
-engine and its tools, not yet the tray/HUD shell or the native planners.
+engine and its tools, and it includes a native planner preview, not the
+production planner.
 
 ## Status
 
@@ -18,10 +19,10 @@ engine and its tools, not yet the tray/HUD shell or the native planners.
 | `vision-pipeline` | Feed frame → OCR → receipts → exactly-once events; dirty rows batched (max three per call); chat, item-log or rare-log |
 | `vision-store` | Shipped `loot` schema, profile lock, verified SQLite backups, CSV export |
 | `vision-capture` | Windows.Graphics.Capture on a verified HWND, saved UI layout, ink bands, black-frame rejection |
-| `vision-cli` | `doctor`, `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `backup`, `export`, `selftest` |
+| `vision-cli` | `doctor`, `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `planner`, `import-state`, `backup`, `export`, `selftest` |
 | `vision-bridge` | P2 preview: portable routes, `/durability` + `/health`, CSP and the shipped security tests; Python-only domain routes answer 501 |
-| `vision-ui` | Not started (P4; egui shell, tray, HUD) |
-| `vision-planners` | Not started (P7) |
+| `vision-ui` | P7 native planner host: Win32 window, Big Drops and CP Intelligence views. The P4 tray/HUD/settings code is present but not wired to the CLI in this preview. |
+| `vision-planners` | P7 rules: Big Drops/Fairy/Imperial/gear/craft/CP, browser-state import and bounded native state. |
 
 ## Commands
 
@@ -33,6 +34,28 @@ cargo build --release -p vision-cli
 ./target/release/vision.exe doctor
 ./target/release/vision.exe doctor --json --check   # exit 1 when not ready
 ```
+
+Open the native planner preview. Its first view is a read-only Big Drops
+journal; the CP Intelligence view reads the imported planner state and has
+in-memory target and byproduct inputs:
+
+```bash
+# Use a disposable or existing profile; the planner never writes it.
+./target/release/vision.exe planner --profile build/my-dev-profile
+
+# Window smoke with a bounded lifetime:
+./target/release/vision.exe planner --run-for-ms 1000
+```
+
+`vision planner` uses one loader thread for profile reads. Big Drops reads
+`loot-history.sqlite3`; CP Intelligence reads `planner-state.json`. A missing
+ledger or import is **unavailable**, not zero. CP edits change only the loaded
+page: the target accepts 0–600, the counts accept up to 1,000,000,000, and F5
+reloads the file. No market price is invented; every value stays **Unpriced**.
+
+`vision import-state` validates a browser `bdo-vision-planner-state.json` export
+and writes a bounded, atomic `<profile>/planner-state.json`. It never opens or
+creates the ledger. See [the native planner handbook](../docs/handbook/37-native-planner.md).
 
 Read the live feed into the real profile:
 
@@ -234,7 +257,8 @@ On this machine, 6–7 Dec 2026:
   gitignored: `cargo test -p vision-cli --test model_batch -- --ignored`. `cargo clippy
   --workspace --all-targets`: no warnings. `python dev.py doctor` passes; the
   Python regression suite is a separate gate and is not claimed by this engine
-  commit.
+  commit. That run predates the planner crate; the planner tests in this list
+  are later and separate.
 - WGC on a painted test window matched the painted pixels exactly; copying a
   240×160 frame took **0.90 ms**. Five consecutive `live-ocr-probe` runs read a
   four-row baseline and a one-row scroll as **exactly one event**.
@@ -282,6 +306,14 @@ On this machine, 6–7 Dec 2026:
   planner: `/planner` returned it with the security headers, `/health` and
   `/durability` had the legacy shape, and foreign-origin, rebinding and
   `python_dependency` requests returned 403/403/501.
+- The native planner window tests run against a disposable profile:
+  `cargo test -p vision-ui` (44 tests) and the two `vision-cli` planner window
+  tests pass. The CP input test starts from the browser example plan with no
+  leaf count, clicks the 510 preset, edits target 600, catalyst 99, clears
+  witch and sets leaf 20, then presses F5 and checks the imported values
+  return. It checks the imported and effective values, the cleared example
+  flag, `edited: true`, `unpriced: 3`, and that the profile still holds only
+  `planner-state.json`. The input strip itself was not visually reviewed.
 
 ## What is not verified
 
@@ -298,8 +330,12 @@ On this machine, 6–7 Dec 2026:
   the initial values until `publish_reading` is called by an app process. The
   Python-only routes listed above have no Rust implementation; they deliberately
   answer 501 rather than inventing prices, gear imports or grind data. The
-  native shell (P4) and native planners (P7) are not ported, and Python remains
-  production.
+  native shell (P4) is not wired, and the native planner is a preview: Big Drops
+  and CP Intelligence exist, while the remaining planner views and the P6
+  cutover are open. Python remains production.
+- **The CP input strip was not visually reviewed.** A window-only capture of the
+  strip failed; the page model and key path are tested, but the pixels at
+  1120 × 720 and other DPI sizes are not. The Python planner remains production.
 - Windows OCR escalation (tier 2) is still not wired into the pipeline. A row
   that the catalog cannot identify is counted as an abstention, never guessed;
   the tier-2 hold types exist but no second reader feeds them yet.
