@@ -7,9 +7,9 @@
 
 use crate::UiError;
 use crate::planner::{
-    CP_PRESETS, CpField, CpPage, FocusArea, PageState, PlannerLayout, PlannerModel, PlannerOptions,
-    PlannerPage, PlannerSection, PlannerSource, Rect, format_count, format_cp, format_observed,
-    format_recorded, format_silver,
+    CP_PRESETS, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, PageState, PlannerLayout,
+    PlannerModel, PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count,
+    format_cp, format_observed, format_recorded, format_silver,
 };
 use std::mem::size_of;
 use std::sync::Arc;
@@ -24,9 +24,10 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DT_CENTER,
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
     DeleteObject, DrawTextW, EndPaint, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect,
-    FrameRect, GetMonitorInfoW, GetTextExtentPoint32W, HDC, HFONT, HGDIOBJ, HMONITOR,
-    InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
-    PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    FrameRect, GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, HDC, HFONT, HGDIOBJ,
+    HMONITOR, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    MonitorFromWindow, NULL_PEN, PAINTSTRUCT, Polygon, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -720,6 +721,67 @@ impl PlannerApp {
                 form.count_fields[index],
             );
         }
+        self.paint_cp_progress(painter, page, form);
+    }
+
+    /// The target line under the CP inputs. It shows the exact CP position and
+    /// the remaining whole-bundle cost. A missing CP, percent, target or curve
+    /// leaves the affected half unknown; the bar is drawn only for known CP
+    /// progress.
+    fn paint_cp_progress(&self, painter: &Painter<'_>, page: &CpPage, form: &CpFormLayout) {
+        let text = form.progress_text;
+        let left_width = text.width * 0.58;
+        let right_width = (text.width - left_width).max(0.0);
+        let left = match (page.cp, page.percent, page.target) {
+            (Some(cp), Some(percent), Some(target)) => {
+                let current = cp as f64 + percent / 100.0;
+                format!(
+                    "{} PROGRESS · {current:.2} / {target} CP · {} left",
+                    if page.example { "EXAMPLE" } else { "TARGET" },
+                    format_count(page.remaining())
+                )
+            }
+            _ => "TARGET PROGRESS · —".to_owned(),
+        };
+        let plan = page.required_xp().zip(page.required_batches());
+        let right = match plan {
+            Some((xp, bundles)) => format!(
+                "{xp:.2} EXP · {} whole bundles",
+                format_count(Some(bundles))
+            ),
+            None => "Plan unavailable".to_owned(),
+        };
+        painter.text(
+            &left,
+            Rect::new(text.x, text.y, left_width, text.height),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.text(
+            &right,
+            Rect::new(text.x + left_width, text.y, right_width, text.height),
+            if plan.is_some() {
+                COLOR_TEXT
+            } else {
+                COLOR_MUTED
+            },
+            painter.fonts.small,
+            DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.fill(form.progress, COLOR_LINE);
+        if let Some(fraction) = page.target_progress() {
+            let width = (form.progress.width * fraction as f32).max(0.0);
+            painter.fill(
+                Rect::new(
+                    form.progress.x,
+                    form.progress.y,
+                    width.min(form.progress.width),
+                    form.progress.height,
+                ),
+                COLOR_ACCENT,
+            );
+        }
     }
 
     fn paint_cp_field(&self, painter: &Painter<'_>, page: &CpPage, field: CpField, area: Rect) {
@@ -1122,6 +1184,7 @@ impl PlannerApp {
 
     fn paint_cp_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
         let scale = self.render_scale;
+        let pad = 6.0 * scale;
         painter.fill(layout.table, COLOR_PANEL);
         painter.fill(layout.table_header, COLOR_PANEL_ALT);
         painter.fill(
@@ -1136,16 +1199,18 @@ impl PlannerApp {
         let columns = cp_table_columns(layout.table.x, layout.table.width);
         for (label, column, flags) in [
             ("ITEM", columns[0], DT_LEFT),
-            ("QTY", columns[1], DT_RIGHT),
-            ("BATCHES", columns[2], DT_RIGHT),
-            ("VALUE", columns[3], DT_RIGHT),
+            ("OWNED", columns[1], DT_RIGHT),
+            ("NEED", columns[2], DT_RIGHT),
+            ("BUNDLES", columns[3], DT_RIGHT),
+            ("SHORT / LEFT", columns[4], DT_RIGHT),
+            ("VALUE", columns[5], DT_RIGHT),
         ] {
             painter.text(
                 label,
                 Rect::new(
-                    column.0 + 10.0 * scale,
+                    column.0 + pad,
                     layout.table_header.y,
-                    (column.1 - 20.0 * scale).max(0.0),
+                    (column.1 - 2.0 * pad).max(0.0),
                     layout.table_header.height,
                 ),
                 COLOR_MUTED,
@@ -1254,29 +1319,58 @@ impl PlannerApp {
                 COLOR_LINE,
             );
             let text_top = row_rect.y + (layout.row_height - 18.0 * scale) / 2.0;
+            let owned = format_count(row.quantity);
+            let required = page.required_items(row);
+            let need = required
+                .map(|value| format_count(Some(value)))
+                .unwrap_or_else(|| "—".to_owned());
+            let bundles = required
+                .map(|_| format_count(page.required_batches()))
+                .unwrap_or_else(|| "—".to_owned());
+            let (short_left, short_color) = match (page.shortage(row), page.leftover(row)) {
+                (Some(short), _) if short > 0 => {
+                    (format!("-{}", format_count(Some(short))), COLOR_GOLD)
+                }
+                (_, Some(left)) if left > 0 => {
+                    (format!("+{}", format_count(Some(left))), COLOR_TEAL)
+                }
+                (Some(_), Some(_)) => ("0".to_owned(), COLOR_TEXT),
+                _ => ("—".to_owned(), COLOR_MUTED),
+            };
+            let value = format_silver(row.market_value);
             let cells = [
                 (row.name.as_str(), columns[0], DT_LEFT, COLOR_TEXT),
+                (owned.as_str(), columns[1], DT_RIGHT, COLOR_TEXT),
                 (
-                    &format_count(row.quantity),
-                    columns[1],
+                    need.as_str(),
+                    columns[2],
                     DT_RIGHT,
-                    COLOR_TEXT,
+                    if required.is_some() {
+                        COLOR_TEXT
+                    } else {
+                        COLOR_MUTED
+                    },
                 ),
-                (&format_count(row.batches), columns[2], DT_RIGHT, COLOR_TEXT),
                 (
-                    &format_silver(row.market_value),
+                    bundles.as_str(),
                     columns[3],
                     DT_RIGHT,
-                    COLOR_MUTED,
+                    if required.is_some() {
+                        COLOR_TEXT
+                    } else {
+                        COLOR_MUTED
+                    },
                 ),
+                (short_left.as_str(), columns[4], DT_RIGHT, short_color),
+                (value.as_str(), columns[5], DT_RIGHT, COLOR_MUTED),
             ];
             for (text, column, flags, color) in cells {
                 painter.text(
                     text,
                     Rect::new(
-                        column.0 + 10.0 * scale,
+                        column.0 + pad,
                         text_top,
-                        (column.1 - 20.0 * scale).max(0.0),
+                        (column.1 - 2.0 * pad).max(0.0),
                         18.0 * scale,
                     ),
                     color,
@@ -1333,7 +1427,11 @@ impl PlannerApp {
         let Some(page) = self.model.cp() else {
             return;
         };
-        let Some(row) = self.model.selected.and_then(|index| page.counts.get(index)) else {
+        let Some((index, row)) = self
+            .model
+            .selected
+            .and_then(|index| page.counts.get(index).map(|row| (index, row)))
+        else {
             let hint = match page.state {
                 PageState::Loading => "Reading the imported planner state…",
                 PageState::Unavailable(_) => "No CP plan is available.",
@@ -1370,52 +1468,149 @@ impl PlannerApp {
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         painter.fill(
-            Rect::new(x, layout.detail.y + 112.0 * scale, width, 1.0 * scale),
+            Rect::new(x, layout.detail.y + 106.0 * scale, width, 1.0 * scale),
             COLOR_LINE,
         );
-        let mut y = layout.detail.y + 120.0 * scale;
-        let line = 17.0 * scale;
-        for (label, value) in [
-            ("Quantity now", format_count(row.quantity)),
+        let detail_layout = CpDetailLayout::for_rect(layout.detail, scale);
+        let grid_top = detail_layout.grid.y;
+        let column_width = detail_layout.column_width;
+        let label_width = detail_layout.label_width;
+        let fields = [
+            ("Quantity", format_count(row.quantity)),
+            ("Batch", format_count(row.batch)),
+            ("Owned", format_count(row.batches)),
+            ("Remainder", format_count(row.leftover)),
             ("From import", format_count(row.imported)),
-            ("Batch size", format_count(row.batch)),
-            ("Full batches", format_count(row.batches)),
-            ("Leftover", format_count(row.leftover)),
-            ("Market value", format_silver(row.market_value)),
-            ("Imported at", page.imported_at.clone()),
-        ] {
+            ("Market", format_silver(row.market_value)),
+        ];
+        for (index, (label, value)) in fields.into_iter().enumerate() {
+            let field_x = x + (index % 2) as f32 * column_width;
+            let field_y = grid_top + (index / 2) as f32 * 17.0 * scale;
             painter.text(
                 label,
-                Rect::new(x, y, 92.0 * scale, 18.0 * scale),
+                Rect::new(field_x, field_y, label_width, 16.0 * scale),
                 COLOR_MUTED,
                 painter.fonts.small,
-                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
             painter.text(
                 &value,
                 Rect::new(
-                    x + 92.0 * scale,
-                    y,
-                    (width - 92.0 * scale).max(0.0),
-                    18.0 * scale,
+                    field_x + label_width,
+                    field_y,
+                    (column_width - label_width).max(0.0),
+                    16.0 * scale,
                 ),
                 COLOR_TEXT,
                 painter.fonts.small,
                 DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
-            y += line;
         }
-        let source_y = layout.detail.bottom() - 46.0 * scale;
+        let stock_y = detail_layout.pie.y - 14.0 * scale;
+        painter.text(
+            "STOCK COVER",
+            Rect::new(x, stock_y, width, 14.0 * scale),
+            COLOR_TEAL,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        match page.stock_cover(row) {
+            Some(cover) => {
+                let pie = detail_layout.pie;
+                painter.circle(pie, COLOR_LINE);
+                let total = cover.used + cover.shortage + cover.spare;
+                if total == 0 {
+                    painter.circle(pie, COLOR_TEAL);
+                } else {
+                    let mut angle = -90.0;
+                    for (value, color) in [
+                        (cover.used, COLOR_TEAL),
+                        (cover.shortage, COLOR_GOLD),
+                        (cover.spare, COLOR_MUTED),
+                    ] {
+                        if value > 0 {
+                            let sweep = value as f32 / total as f32 * 360.0;
+                            painter.wedge(pie, angle, angle + sweep, color);
+                            angle += sweep;
+                        }
+                    }
+                }
+                let hole = detail_layout.hole;
+                painter.circle(hole, COLOR_PANEL);
+                painter.text(
+                    &format!("{}%", cover.percent),
+                    hole,
+                    COLOR_TEXT,
+                    painter.fonts.small,
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                );
+                let legend_x = detail_layout.legend.x;
+                let legend_width = detail_layout.legend.width;
+                for (index, (label, value, color)) in [
+                    ("USED", cover.used, COLOR_TEAL),
+                    ("SHORT", cover.shortage, COLOR_GOLD),
+                    ("SPARE", cover.spare, COLOR_MUTED),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let legend_y = stock_y + (16.0 + index as f32 * 14.0) * scale;
+                    painter.fill(
+                        Rect::new(legend_x, legend_y + 4.0 * scale, 7.0 * scale, 7.0 * scale),
+                        color,
+                    );
+                    painter.text(
+                        label,
+                        Rect::new(
+                            legend_x + 12.0 * scale,
+                            legend_y,
+                            48.0 * scale,
+                            14.0 * scale,
+                        ),
+                        COLOR_MUTED,
+                        painter.fonts.small,
+                        DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                    );
+                    painter.text(
+                        &format_count(Some(value)),
+                        Rect::new(
+                            legend_x + 60.0 * scale,
+                            legend_y,
+                            (legend_width - 60.0 * scale).max(0.0),
+                            14.0 * scale,
+                        ),
+                        COLOR_TEXT,
+                        painter.fonts.small,
+                        DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                    );
+                }
+            }
+            None => {
+                painter.text(
+                    page.stock_cover_hint(row, index),
+                    Rect::new(x, detail_layout.pie.y, width, 34.0 * scale),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+            }
+        }
+        let source = detail_layout.source;
         painter.text(
             "SOURCE",
-            Rect::new(x, source_y, width, 14.0 * scale),
+            Rect::new(source.x, source.y, source.width, 12.0 * scale),
             COLOR_MUTED,
             painter.fonts.small,
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         painter.text(
-            "browser planner · Export native state",
-            Rect::new(x, source_y + 16.0 * scale, width, 16.0 * scale),
+            &format!("imported {} · browser planner", page.imported_at),
+            Rect::new(
+                source.x,
+                source.y + 12.0 * scale,
+                source.width,
+                12.0 * scale,
+            ),
             COLOR_MUTED,
             painter.fonts.small,
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
@@ -1926,6 +2121,39 @@ impl Painter<'_> {
         }
     }
 
+    /// Fill one circular wedge with no outline. A polygon fan avoids GDI arc
+    /// direction rules and keeps the pie identical at every DPI.
+    fn wedge(&self, area: Rect, start: f32, end: f32, color: COLORREF) {
+        if end <= start || area.width <= 0.0 || area.height <= 0.0 {
+            return;
+        }
+        unsafe {
+            let brush = CreateSolidBrush(color);
+            let old_brush = SelectObject(self.dc, brush.into());
+            let old_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
+            let rect = to_rect(area);
+            let center = POINT {
+                x: (rect.left + rect.right) / 2,
+                y: (rect.top + rect.bottom) / 2,
+            };
+            let steps = (((end - start) / 4.0).ceil() as usize).clamp(2, 90);
+            let mut points = Vec::with_capacity(steps + 2);
+            points.push(center);
+            for step in 0..=steps {
+                let angle = start + (end - start) * step as f32 / steps as f32;
+                points.push(arc_point(rect, angle));
+            }
+            let _ = Polygon(self.dc, &points);
+            SelectObject(self.dc, old_pen);
+            SelectObject(self.dc, old_brush);
+            let _ = DeleteObject(brush.into());
+        }
+    }
+
+    fn circle(&self, area: Rect, color: COLORREF) {
+        self.wedge(area, 0.0, 360.0, color);
+    }
+
     fn text(
         &self,
         text: &str,
@@ -1966,6 +2194,20 @@ fn to_rect(area: Rect) -> RECT {
     }
 }
 
+/// One point on the ellipse inside `rect`. Zero degrees is the right edge and
+/// positive angles move clockwise on the screen's y-down axis.
+fn arc_point(rect: RECT, degrees: f32) -> POINT {
+    let radians = degrees.to_radians();
+    let center_x = (rect.left + rect.right) as f32 / 2.0;
+    let center_y = (rect.top + rect.bottom) as f32 / 2.0;
+    let radius_x = (rect.right - rect.left) as f32 / 2.0;
+    let radius_y = (rect.bottom - rect.top) as f32 / 2.0;
+    POINT {
+        x: (center_x + radius_x * radians.cos()) as i32,
+        y: (center_y + radius_y * radians.sin()) as i32,
+    }
+}
+
 /// Map a main-row or numeric-keypad digit to its character. The smoke test
 /// posts the same virtual keys that a keyboard sends.
 fn digit_value(key: u16) -> Option<char> {
@@ -1980,12 +2222,12 @@ fn table_columns(origin_x: f32, width: f32) -> [(f32, f32); 4] {
     columns_with(origin_x, width, [0.36, 0.23, 0.11, 0.30])
 }
 
-fn cp_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 4] {
-    columns_with(origin_x, width, [0.40, 0.18, 0.18, 0.24])
+fn cp_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 6] {
+    columns_with(origin_x, width, [0.27, 0.11, 0.11, 0.14, 0.23, 0.14])
 }
 
-fn columns_with(origin_x: f32, width: f32, widths: [f32; 4]) -> [(f32, f32); 4] {
-    let mut columns = [(0.0, 0.0); 4];
+fn columns_with<const N: usize>(origin_x: f32, width: f32, widths: [f32; N]) -> [(f32, f32); N] {
+    let mut columns = [(0.0, 0.0); N];
     let mut x = origin_x;
     for (index, fraction) in widths.iter().enumerate() {
         let column_width = width * fraction;

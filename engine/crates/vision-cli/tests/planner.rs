@@ -270,6 +270,31 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
     assert_eq!(imported["counts"]["leaf"], serde_json::Value::Null);
     assert_eq!(imported["edited"], false);
     assert_eq!(imported["example"], true);
+    assert_eq!(imported["plan_supported"], true);
+    assert!(imported["required_batches"].as_i64().unwrap() > 0);
+    assert!(imported["required_xp"].as_f64().unwrap() > 0.0);
+    assert!((imported["target_progress"].as_f64().unwrap() - 490.1926 / 500.0).abs() < 1e-9);
+    let catalyst_required = imported["stock_cover"]["catalyst"]["required"]
+        .as_i64()
+        .unwrap();
+    assert!(catalyst_required > 0);
+    assert_eq!(
+        imported["stock_cover"]["catalyst"]["used"],
+        catalyst_required
+    );
+    assert_eq!(imported["stock_cover"]["catalyst"]["shortage"], 0);
+    assert_eq!(imported["stock_cover"]["catalyst"]["percent"], 100);
+    assert_eq!(
+        imported["stock_cover"]["catalyst"]["spare"],
+        750_000 - catalyst_required
+    );
+    let witch_required = imported["stock_cover"]["witch"]["required"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(imported["stock_cover"]["witch"]["used"], 0);
+    assert_eq!(imported["stock_cover"]["witch"]["shortage"], witch_required);
+    assert_eq!(imported["stock_cover"]["witch"]["percent"], 0);
+    assert_eq!(imported["stock_cover"]["leaf"], serde_json::Value::Null);
 
     let preset = traces
         .iter()
@@ -295,6 +320,40 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
     assert_eq!(page["counts"]["catalyst"], 99);
     assert_eq!(page["counts"]["witch"], serde_json::Value::Null);
     assert_eq!(page["counts"]["leaf"], 20);
+    let need = vision_planners::cp::to_target(490, 19.26, 600);
+    let expected = ((need - 1e-7).max(0.0) / 900.0).ceil() as i64;
+    assert_eq!(page["plan_supported"], true);
+    assert_eq!(page["required_batches"], expected);
+    assert!((page["required_xp"].as_f64().unwrap() - need).abs() < 1e-6);
+    let catalyst_required = expected * 10;
+    let catalyst_used = 99.min(catalyst_required);
+    assert_eq!(
+        page["stock_cover"]["catalyst"]["required"],
+        catalyst_required
+    );
+    assert_eq!(page["stock_cover"]["catalyst"]["used"], catalyst_used);
+    assert_eq!(page["stock_cover"]["catalyst"]["spare"], 99 - catalyst_used);
+    assert_eq!(
+        page["stock_cover"]["catalyst"]["shortage"],
+        catalyst_required - catalyst_used
+    );
+    assert_eq!(
+        page["stock_cover"]["catalyst"]["percent"],
+        catalyst_used * 100 / catalyst_required
+    );
+    assert_eq!(page["stock_cover"]["witch"], serde_json::Value::Null);
+    let leaf_required = expected * 20;
+    let leaf_used = 20.min(leaf_required);
+    assert_eq!(page["stock_cover"]["leaf"]["required"], leaf_required);
+    assert_eq!(page["stock_cover"]["leaf"]["used"], leaf_used);
+    assert_eq!(
+        page["stock_cover"]["leaf"]["shortage"],
+        leaf_required - leaf_used
+    );
+    assert_eq!(
+        page["stock_cover"]["leaf"]["percent"],
+        leaf_used * 100 / leaf_required
+    );
     assert_eq!(page["imported"]["target"], 500);
     assert_eq!(page["imported"]["counts"]["catalyst"], 750_000);
     assert_eq!(page["imported"]["counts"]["witch"], 0);
@@ -314,6 +373,7 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
     assert_eq!(reloaded["counts"]["leaf"], serde_json::Value::Null);
     assert_eq!(reloaded["edited"], false);
     assert_eq!(reloaded["example"], true);
+    assert_eq!(reloaded["plan_supported"], true);
 
     assert!(!history.exists(), "the CP edits must not create a ledger");
     let mut files: Vec<String> = std::fs::read_dir(&profile)

@@ -254,6 +254,9 @@ pub struct CpCount {
     pub batches: Option<i64>,
     pub leftover: Option<i64>,
     pub market_value: Option<i64>,
+    /// Exchange EXP for one batch. The target plan uses whole 900-XP bundles;
+    /// an unknown product keeps this absent and its plan cells unknown.
+    pub xp: Option<i64>,
 }
 
 impl CpCount {
@@ -267,6 +270,7 @@ impl CpCount {
             batches: None,
             leftover: None,
             market_value: None,
+            xp: Some(product.xp),
         };
         row.set_quantity(quantity);
         row
@@ -282,6 +286,7 @@ impl CpCount {
             batches: None,
             leftover: None,
             market_value: None,
+            xp: None,
         }
     }
 
@@ -303,6 +308,22 @@ pub struct CpProduct {
     pub key: String,
     pub name: String,
     pub batch: Option<i64>,
+    /// Exchange EXP for one batch. The domain catalog uses 900.
+    pub xp: i64,
+}
+
+/// Stock cover for one product's single-product target route. `used` is the
+/// owned stock the route would spend, `shortage` is still missing and `spare`
+/// stays for cash or another route. `percent` is the whole-number share of the
+/// required items that the owned count covers (100 when nothing is required).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpStockCover {
+    pub required: i64,
+    pub owned: i64,
+    pub used: i64,
+    pub shortage: i64,
+    pub spare: i64,
+    pub percent: i64,
 }
 
 /// The CP page built from the imported `vision-cp-plan-v1` value, plus local
@@ -324,6 +345,9 @@ pub struct CpPage {
     /// How many leading `counts` rows have a catalog product and an input field.
     pub input_count: usize,
     pub edit: Option<CpEdit>,
+    /// Exchange EXP needed per CP, indexed by CP. Empty when the source did not
+    /// supply an exact curve; the required-quantity cells then stay unknown.
+    pub curve: Vec<i64>,
     pub imported_at: String,
     pub basis: String,
 }
@@ -346,6 +370,7 @@ impl CpPage {
             counts: Vec::new(),
             input_count: 0,
             edit: None,
+            curve: Vec::new(),
             imported_at: String::new(),
             basis: String::new(),
         }
@@ -362,6 +387,7 @@ impl CpPage {
             counts: Vec::new(),
             input_count: 0,
             edit: None,
+            curve: Vec::new(),
             imported_at: String::new(),
             basis: String::new(),
         }
@@ -373,6 +399,12 @@ impl CpPage {
     /// row and an input, so a missing count stays visibly unknown instead of
     /// disappearing from the editor.
     pub fn from_state(state: &Value, products: &[CpProduct]) -> Self {
+        Self::from_state_with_curve(state, products, &[])
+    }
+
+    /// Build a page with the exact exchange curve. Without a curve the page is
+    /// still readable, but every required-quantity cell stays unknown.
+    pub fn from_state_with_curve(state: &Value, products: &[CpProduct], curve: &[i64]) -> Self {
         let Some(object) = state.as_object() else {
             return Self::unavailable("The planner state is not an object.");
         };
@@ -391,7 +423,7 @@ impl CpPage {
         let Some(plan) = value.as_object() else {
             return Self::unavailable("The imported CP plan is not an object.");
         };
-        match Self::from_plan(plan, imported_at, products) {
+        match Self::from_plan(plan, imported_at, products, curve) {
             Ok(page) => page,
             Err(error) => Self::unavailable(error),
         }
@@ -401,6 +433,7 @@ impl CpPage {
         plan: &Map<String, Value>,
         imported_at: String,
         products: &[CpProduct],
+        curve: &[i64],
     ) -> Result<Self, String> {
         let values = plan
             .get("counts")
@@ -441,6 +474,7 @@ impl CpPage {
             counts,
             input_count: products.len().min(CP_COUNT_INPUTS),
             edit: None,
+            curve: curve.to_vec(),
             imported_at,
             basis: if example {
                 "Imported CP example; counts and target only. Market prices stay unknown."
@@ -457,6 +491,139 @@ impl CpPage {
         match (self.cp, self.target) {
             (Some(cp), Some(target)) => Some((target - cp).max(0)),
             _ => None,
+        }
+    }
+
+    /// True when the page has an exact curve and every catalog product uses the
+    /// 900-XP exchange bundle. Unknown imported keys do not veto the plan.
+    fn plan_supported(&self) -> bool {
+        !self.curve.is_empty()
+            && self.curve.iter().all(|xp| *xp > 0)
+            && self
+                .counts
+                .iter()
+                .filter_map(|row| row.xp)
+                .all(|xp| xp == CP_BATCH_XP as i64)
+    }
+
+    /// Prefix sums of exchange EXP, so a target and a fractional current CP can
+    /// be compared without inventing a value. The result has one extra entry.
+    fn xp_starts(&self) -> Option<Vec<f64>> {
+        let mut starts = Vec::with_capacity(self.curve.len() + 1);
+        starts.push(0.0);
+        for xp in &self.curve {
+            starts.push(starts.last()? + *xp as f64);
+        }
+        Some(starts)
+    }
+
+    /// Exchange EXP from the current CP to the target, after the progress made
+    /// inside the current CP level. Missing inputs or a missing curve stay
+    /// unknown; a reached target is zero.
+    pub fn required_xp(&self) -> Option<f64> {
+        if !self.plan_supported() {
+            return None;
+        }
+        let cp = self.cp?;
+        let percent = self.percent?;
+        let target = self.target?;
+        if target <= cp {
+            return Some(0.0);
+        }
+        let target = usize::try_from(target).ok()?;
+        let cp = usize::try_from(cp).ok()?;
+        if target > self.curve.len() || cp >= self.curve.len() {
+            return None;
+        }
+        let starts = self.xp_starts()?;
+        let need = starts[target] - starts[cp] - self.curve[cp] as f64 * percent / 100.0;
+        Some(need.max(0.0))
+    }
+
+    /// Whole 900-XP bundles needed for the target. Rounded up, because the
+    /// exchange only takes whole bundles.
+    pub fn required_batches(&self) -> Option<i64> {
+        let need = self.required_xp()?;
+        Some(((need - 1e-7).max(0.0) / CP_BATCH_XP).ceil() as i64)
+    }
+
+    /// Items of one product for the single-product target route. Missing batch
+    /// size, a non-900-XP product or an unavailable plan stays unknown.
+    pub fn required_items(&self, row: &CpCount) -> Option<i64> {
+        if row.xp != Some(CP_BATCH_XP as i64) {
+            return None;
+        }
+        self.required_batches()?.checked_mul(row.batch?)
+    }
+
+    /// Progress from 0 CP to the target, including the fraction of the current
+    /// CP level. Missing CP, progress or target stays unknown; a reached or
+    /// passed target is 1.0.
+    pub fn target_progress(&self) -> Option<f64> {
+        let cp = self.cp?;
+        let percent = self.percent?;
+        let target = self.target?;
+        if target <= cp {
+            return Some(1.0);
+        }
+        let current = cp as f64 + percent / 100.0;
+        Some((current / target as f64).clamp(0.0, 1.0))
+    }
+
+    /// Split one product's stock into used, short and spare parts for the pie.
+    /// The percentage rounds down, so a short stock never shows 100 %. A
+    /// missing count, curve or batch stays unknown.
+    pub fn stock_cover(&self, row: &CpCount) -> Option<CpStockCover> {
+        let required = self.required_items(row)?;
+        let owned = row.quantity?;
+        let used = owned.min(required);
+        let shortage = required.saturating_sub(owned).max(0);
+        let spare = owned.saturating_sub(required).max(0);
+        let percent = if required == 0 {
+            100
+        } else {
+            used.saturating_mul(100) / required
+        };
+        Some(CpStockCover {
+            required,
+            owned,
+            used,
+            shortage,
+            spare,
+            percent,
+        })
+    }
+
+    /// Whole items still missing after the owned count. A missing owned count
+    /// stays unknown, never a full shortage.
+    pub fn shortage(&self, row: &CpCount) -> Option<i64> {
+        Some(self.stock_cover(row)?.shortage)
+    }
+
+    /// Owned items beyond the single-product target route. A missing owned
+    /// count stays unknown, never zero.
+    pub fn leftover(&self, row: &CpCount) -> Option<i64> {
+        Some(self.stock_cover(row)?.spare)
+    }
+
+    /// Why the selected row has no stock-cover pie. The order matters: a
+    /// read-only imported key has no input even when its count is known, and a
+    /// missing plan is not fixed by typing a count.
+    pub fn stock_cover_hint(&self, row: &CpCount, index: usize) -> &'static str {
+        if index >= self.input_count {
+            "This imported key is read-only; no count input exists."
+        } else if row.xp != Some(CP_BATCH_XP as i64) {
+            "This product has no 900-XP bundle plan."
+        } else if self.curve.is_empty() {
+            "The exact CP curve is unavailable."
+        } else if self.required_xp().is_none() {
+            "Set CP, percent and target to see stock cover."
+        } else if row.batch.is_none() {
+            "This product has no batch size."
+        } else if row.quantity.is_none() {
+            "Enter this count to see stock cover."
+        } else {
+            "Stock cover is unavailable."
         }
     }
 
@@ -777,13 +944,39 @@ impl PlannerPage {
                     .iter()
                     .map(|row| (row.key.as_str(), format_silver(row.market_value)))
                     .collect();
+                let stock_cover: BTreeMap<&str, Value> = page
+                    .counts
+                    .iter()
+                    .map(|row| {
+                        let cover = page.stock_cover(row);
+                        (
+                            row.key.as_str(),
+                            match cover {
+                                Some(cover) => json!({
+                                    "required": cover.required,
+                                    "owned": cover.owned,
+                                    "used": cover.used,
+                                    "shortage": cover.shortage,
+                                    "spare": cover.spare,
+                                    "percent": cover.percent,
+                                }),
+                                None => Value::Null,
+                            },
+                        )
+                    })
+                    .collect();
                 json!({
                     "view": "cp",
                     "state": state,
                     "cp": page.cp,
                     "target": page.target,
                     "remaining": page.remaining(),
+                    "required_xp": page.required_xp(),
+                    "required_batches": page.required_batches(),
+                    "plan_supported": page.plan_supported(),
+                    "target_progress": page.target_progress(),
                     "counts": counts,
+                    "stock_cover": stock_cover,
                     "values": values,
                     "unpriced": page
                         .counts
@@ -1152,8 +1345,12 @@ pub const CP_PRESETS: [i64; 6] = [500, 510, 525, 550, 575, 600];
 /// product keeps a read-only table row until the form gains a field for it.
 pub const CP_COUNT_INPUTS: usize = 3;
 
-/// The height of the CP input strip above the table.
-pub const CP_FORM_HEIGHT: f32 = 100.0;
+/// Exchange EXP for one whole byproduct bundle. The CP domain uses 900.
+const CP_BATCH_XP: f64 = 900.0;
+
+/// The height of the CP input strip above the table, including the target
+/// progress line and bar.
+pub const CP_FORM_HEIGHT: f32 = 120.0;
 
 /// Rectangles for the CP target and byproduct inputs. The form is drawn only
 /// for the CP view; Big Drops keeps the full table height.
@@ -1164,6 +1361,10 @@ pub struct CpFormLayout {
     pub presets: [Rect; 6],
     pub count_fields: [Rect; CP_COUNT_INPUTS],
     pub count_labels: [Rect; CP_COUNT_INPUTS],
+    /// Text line under the count fields: current/target CP, remaining and EXP.
+    pub progress_text: Rect,
+    /// The thin bar under `progress_text`.
+    pub progress: Rect,
 }
 
 impl CpFormLayout {
@@ -1182,6 +1383,48 @@ impl CpFormLayout {
             .iter()
             .position(|preset| preset.contains(x, y))
             .map(|index| CP_PRESETS[index])
+    }
+}
+
+/// Fixed offsets inside the CP detail rail. Keeping the pie and source rects
+/// here makes their fit testable without reading pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CpDetailLayout {
+    pub grid: Rect,
+    pub column_width: f32,
+    pub label_width: f32,
+    pub pie: Rect,
+    pub hole: Rect,
+    pub legend: Rect,
+    pub source: Rect,
+}
+
+impl CpDetailLayout {
+    pub fn for_rect(area: Rect, scale: f32) -> Self {
+        let scale = scale.clamp(0.75, 4.0);
+        let x = area.x + 16.0 * scale;
+        let width = (area.width - 32.0 * scale).max(0.0);
+        let pie = Rect::new(x, area.y + 184.0 * scale, 56.0 * scale, 56.0 * scale);
+        let source = Rect::new(x, area.bottom() - 26.0 * scale, width, 26.0 * scale);
+        Self {
+            grid: Rect::new(x, area.y + 112.0 * scale, width, 51.0 * scale),
+            column_width: width / 2.0,
+            label_width: 68.0 * scale,
+            pie,
+            hole: Rect::new(
+                pie.x + 13.0 * scale,
+                pie.y + 13.0 * scale,
+                30.0 * scale,
+                30.0 * scale,
+            ),
+            legend: Rect::new(
+                pie.right() + 8.0 * scale,
+                pie.y,
+                (width - 64.0 * scale).max(0.0),
+                56.0 * scale,
+            ),
+            source,
+        }
     }
 }
 
@@ -1334,12 +1577,26 @@ impl PlannerLayout {
                     field_height,
                 );
             }
+            let progress_text = Rect::new(
+                area.x + form_pad,
+                area.y + 86.0 * scale,
+                (area.width - 2.0 * form_pad).max(0.0),
+                14.0 * scale,
+            );
+            let progress = Rect::new(
+                area.x + form_pad,
+                area.y + 104.0 * scale,
+                (area.width - 2.0 * form_pad).max(0.0),
+                6.0 * scale,
+            );
             CpFormLayout {
                 area,
                 target_field,
                 presets,
                 count_fields,
                 count_labels,
+                progress_text,
+                progress,
             }
         });
         Self {
@@ -1566,16 +1823,19 @@ mod tests {
                 key: "catalyst".to_owned(),
                 name: "Mysterious Catalyst".to_owned(),
                 batch: Some(10),
+                xp: 900,
             },
             CpProduct {
                 key: "witch".to_owned(),
                 name: "Witch's Delicacy".to_owned(),
                 batch: Some(10),
+                xp: 900,
             },
             CpProduct {
                 key: "leaf".to_owned(),
                 name: "Blush Leaf".to_owned(),
                 batch: Some(20),
+                xp: 900,
             },
         ]
     }
@@ -1592,6 +1852,10 @@ mod tests {
                 "counts": {"catalyst": 750_000, "witch": 0}
             }
         })
+    }
+
+    fn cp_curve() -> Vec<i64> {
+        vec![100; 600]
     }
 
     #[test]
@@ -1627,6 +1891,164 @@ mod tests {
     }
 
     #[test]
+    fn the_cp_target_plan_uses_whole_bundles_and_keeps_missing_counts_unknown() {
+        let page = CpPage::from_state_with_curve(&cp_state(), &cp_products(), &cp_curve());
+        assert_eq!(page.required_batches(), Some(2));
+        assert!((page.required_xp().unwrap() - 980.74).abs() < 1e-6);
+        let catalyst = &page.counts[0];
+        assert_eq!(page.required_items(catalyst), Some(20));
+        assert_eq!(page.shortage(catalyst), Some(0));
+        assert_eq!(page.leftover(catalyst), Some(749_980));
+        let witch = &page.counts[1];
+        assert_eq!(page.required_items(witch), Some(20));
+        assert_eq!(page.shortage(witch), Some(20));
+        assert_eq!(page.leftover(witch), Some(0));
+        let leaf = &page.counts[2];
+        assert_eq!(page.required_items(leaf), Some(40));
+        assert_eq!(page.shortage(leaf), None);
+        assert_eq!(page.leftover(leaf), None);
+    }
+
+    #[test]
+    fn the_cp_target_plan_updates_after_a_target_edit() {
+        let mut page = CpPage::from_state_with_curve(&cp_state(), &cp_products(), &cp_curve());
+        assert!(page.select_target(600));
+        assert_eq!(page.required_batches(), Some(13));
+        assert!((page.required_xp().unwrap() - 10_980.74).abs() < 1e-6);
+        assert_eq!(page.required_items(&page.counts[2]), Some(260));
+    }
+
+    #[test]
+    fn without_a_curve_the_cp_target_plan_stays_unknown() {
+        let page = CpPage::from_state(&cp_state(), &cp_products());
+        assert_eq!(page.required_xp(), None);
+        assert_eq!(page.required_batches(), None);
+        assert_eq!(page.required_items(&page.counts[0]), None);
+        assert_eq!(page.shortage(&page.counts[0]), None);
+        assert_eq!(page.leftover(&page.counts[0]), None);
+    }
+
+    #[test]
+    fn the_cp_target_progress_and_stock_cover_use_exact_counts() {
+        let page = CpPage::from_state_with_curve(&cp_state(), &cp_products(), &cp_curve());
+        let progress = page.target_progress().unwrap();
+        assert!((progress - 490.1926 / 500.0).abs() < 1e-9);
+        assert_eq!(
+            page.stock_cover(&page.counts[0]),
+            Some(CpStockCover {
+                required: 20,
+                owned: 750_000,
+                used: 20,
+                shortage: 0,
+                spare: 749_980,
+                percent: 100,
+            })
+        );
+        assert_eq!(
+            page.stock_cover(&page.counts[1]),
+            Some(CpStockCover {
+                required: 20,
+                owned: 0,
+                used: 0,
+                shortage: 20,
+                spare: 0,
+                percent: 0,
+            })
+        );
+        assert_eq!(page.stock_cover(&page.counts[2]), None);
+        assert!(
+            CpPage::from_state(&cp_state(), &cp_products())
+                .target_progress()
+                .is_some(),
+            "CP progress does not need the exchange curve"
+        );
+    }
+
+    #[test]
+    fn a_short_stock_never_rounds_to_one_hundred_percent() {
+        let mut state = cp_state();
+        state["cp_plan"]["target"] = json!(600);
+        state["cp_plan"]["counts"] = json!({
+            "catalyst": 129,
+            "witch": 0,
+            "leaf": 259
+        });
+        let page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        let leaf = &page.counts[2];
+        assert_eq!(
+            page.stock_cover(leaf),
+            Some(CpStockCover {
+                required: 260,
+                owned: 259,
+                used: 259,
+                shortage: 1,
+                spare: 0,
+                percent: 99,
+            })
+        );
+    }
+
+    #[test]
+    fn the_stock_cover_hint_names_the_actual_unknown() {
+        let page = CpPage::from_state_with_curve(&cp_state(), &cp_products(), &cp_curve());
+        assert!(
+            page.stock_cover_hint(&page.counts[2], 2)
+                .contains("Enter this count")
+        );
+        let mut state = cp_state();
+        state["cp_plan"]["counts"] = json!({"catalyst": 1, "mystery": 7});
+        let page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        assert_eq!(page.counts.len(), 4);
+        assert!(
+            page.stock_cover_hint(&page.counts[3], 3)
+                .contains("read-only")
+        );
+        let page = CpPage::from_state(&cp_state(), &cp_products());
+        assert!(page.stock_cover_hint(&page.counts[2], 2).contains("curve"));
+        let mut state = cp_state();
+        state["cp_plan"].as_object_mut().unwrap().remove("target");
+        let page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        assert!(page.stock_cover_hint(&page.counts[2], 2).contains("Set CP"));
+        let mut products = cp_products();
+        products[0].xp = 899;
+        let page = CpPage::from_state_with_curve(&cp_state(), &products, &cp_curve());
+        assert!(page.stock_cover_hint(&page.counts[0], 0).contains("900-XP"));
+    }
+
+    #[test]
+    fn target_progress_stays_unknown_without_cp_or_percent() {
+        let mut state = cp_state();
+        state["cp_plan"].as_object_mut().unwrap().remove("percent");
+        let page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        assert_eq!(page.target_progress(), None);
+        let mut state = cp_state();
+        state["cp_plan"].as_object_mut().unwrap().remove("cp");
+        let page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        assert_eq!(page.target_progress(), None);
+        let mut state = cp_state();
+        state["cp_plan"].as_object_mut().unwrap().remove("target");
+        let page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        assert_eq!(page.target_progress(), None);
+    }
+
+    #[test]
+    fn a_reached_target_has_zero_bundles_and_no_false_shortage() {
+        let mut state = cp_state();
+        state["cp_plan"]["target"] = json!(490);
+        let page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        assert_eq!(page.required_batches(), Some(0));
+        assert_eq!(page.required_items(&page.counts[1]), Some(0));
+        assert_eq!(page.shortage(&page.counts[1]), Some(0));
+        assert_eq!(page.leftover(&page.counts[1]), Some(0));
+        assert_eq!(page.shortage(&page.counts[2]), None);
+        let catalyst = page.stock_cover(&page.counts[0]).unwrap();
+        assert_eq!(catalyst.required, 0);
+        assert_eq!(catalyst.shortage, 0);
+        assert_eq!(catalyst.spare, 750_000);
+        assert_eq!(catalyst.percent, 100);
+    }
+
+    #[test]
     fn the_diagnostic_summary_reports_cp_values_and_unknown_prices() {
         let page = PlannerPage::Cp(Box::new(CpPage::from_state(&cp_state(), &cp_products())));
         let summary = page.diagnostic_summary();
@@ -1635,6 +2057,11 @@ mod tests {
         assert_eq!(summary["cp"], 490);
         assert_eq!(summary["target"], 500);
         assert_eq!(summary["remaining"], 10);
+        assert_eq!(summary["required_xp"], Value::Null);
+        assert_eq!(summary["required_batches"], Value::Null);
+        assert_eq!(summary["plan_supported"], false);
+        assert!(summary["target_progress"].is_f64());
+        assert_eq!(summary["stock_cover"]["catalyst"], Value::Null);
         assert_eq!(summary["counts"]["catalyst"], 750_000);
         assert_eq!(summary["counts"]["leaf"], Value::Null);
         assert_eq!(summary["values"]["catalyst"], "Unpriced");
@@ -1810,6 +2237,7 @@ mod tests {
             key: "fourth".to_owned(),
             name: "Fourth byproduct".to_owned(),
             batch: Some(10),
+            xp: 900,
         });
         let state = json!({
             "schema": 1,
@@ -1988,7 +2416,23 @@ mod tests {
             form.preset_at(form.presets[3].x + 1.0, form.presets[3].y + 1.0),
             Some(CP_PRESETS[3])
         );
-        assert_eq!(layout.visible_rows(), 8);
+        assert!(form.count_fields[0].bottom() < form.progress_text.y);
+        assert!(form.progress_text.bottom() <= form.progress.y);
+        assert!(form.progress.bottom() <= form.area.bottom());
+        assert_eq!(layout.visible_rows(), 7);
+    }
+
+    #[test]
+    fn cp_detail_pie_fits_at_the_minimum_window() {
+        for (width, height) in [(1024.0, 700.0), (1120.0, 720.0), (1920.0, 1080.0)] {
+            let layout = PlannerLayout::for_page(width, height, 1.0, true);
+            let detail = CpDetailLayout::for_rect(layout.detail, 1.0);
+            assert!(detail.pie.right() <= layout.detail.right());
+            assert!(detail.grid.bottom() <= detail.pie.y);
+            assert!(detail.pie.bottom() < detail.source.y);
+            assert!(detail.source.bottom() <= layout.detail.bottom());
+            assert!(detail.legend.right() <= layout.detail.right());
+        }
         assert!(
             PlannerLayout::for_page(1120.0, 720.0, 1.0, false)
                 .cp_form

@@ -52,8 +52,31 @@
   counts, checks that the example flag clears, compares the original imported
   values with the effective values, presses F5 and checks the imported values
   return, and confirms the profile still holds only `planner-state.json`. The
-  browser target section's batch and mixed-byproduct plans remain open. Visual
-  review of the new input strip at 1120 × 720 and other DPI sizes remains open.
+  browser's mixed-byproduct allocation and market-valued route remain open.
+  Visual review of the new input strip at 1120 × 720 and other DPI sizes remains
+  open.
+- [x] P7-1 required-quantity table: the CP table now shows OWNED, NEED, BUNDLES,
+  SHORT / LEFT and Unpriced VALUE for each product. NEED and BUNDLES come from
+  the single-product target route with whole 900-XP bundles; SHORT / LEFT
+  compares the owned count with the required items. A missing curve, target,
+  batch or count, or a non-900-XP product, shows `—`, never zero. Target and
+  count edits update the plan live. Pure tests cover the exact remainder, whole
+  bundles, missing counts and curve, and a reached target; the
+  disposable-profile window test checks the edited page's required bundles and
+  EXP against the CP domain. The mixed-byproduct allocation and market-valued
+  route remain open; the six-column table is not visually reviewed.
+- [x] P7-1 target progress and stock cover: the CP form now has a CP progress
+  line and thin bar with the exact current/target CP, CP left, required EXP and
+  whole bundles. The selected byproduct detail has a stock-cover pie built from
+  that row's single-product route: used, short and spare items, with the
+  covered share in the centre, rounded down so 100 % never hides a shortage. A
+  missing CP, percent, count or plan shows a cause-specific hint or `—`, never a
+  zero slice: read-only imported key, missing curve, missing plan or missing
+  count. Pure tests cover the progress fraction, the partial stock split and
+  each hint; the disposable-profile window test checks the imported and edited
+  progress and stock-cover values against the CP domain.
+  The form, progress bar and pie are not visually reviewed; layout is covered
+  by geometry tests only.
 - [ ] P1's 300-drop labelled corpus and live BDO acceptance; no accuracy claim yet.
 - [x] Peak private memory is 113 MB with the shipped three-row batch (77 MB
   after one row, 43 MB after model load), inside the ≤120 MB target. Batch 4

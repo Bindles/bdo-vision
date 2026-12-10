@@ -36,7 +36,7 @@ impl PlannerSource for ProfilePlanner {
         let state = vision_planners::native_state::load(&self.root)
             .map_err(|error| format!("planner state: {error}"))?;
         Ok(match state {
-            Some(state) => CpPage::from_state(&state, &cp_products()),
+            Some(state) => CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve()),
             None => CpPage::unavailable(
                 "No imported planner state. Export native state from CP Intelligence, then run vision import-state.",
             ),
@@ -56,9 +56,19 @@ fn cp_products() -> Vec<CpProduct> {
                 key: product["key"].as_str()?.to_owned(),
                 name: product["name"].as_str()?.to_owned(),
                 batch: product["batch"].as_i64().filter(|batch| *batch > 0),
+                xp: product["xp"].as_i64().filter(|xp| *xp > 0).unwrap_or(0),
             })
         })
         .collect()
+}
+
+/// The exact exchange curve from the same bundled asset. A missing point keeps
+/// the curve empty, so required quantities stay unknown instead of guessed.
+fn cp_curve() -> Vec<i64> {
+    (0..vision_planners::cp::max_cp())
+        .map(vision_planners::cp::xp_per_cp)
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 pub fn run(args: PlannerArgs) -> Result<()> {
@@ -164,6 +174,9 @@ mod tests {
         assert_eq!(page.counts[0].market_value, None);
         assert_eq!(page.counts[2].name, "Blush Leaf");
         assert_eq!(page.counts[2].quantity, None);
+        assert!(page.required_batches().is_some());
+        assert!(page.required_xp().is_some());
+        assert!(page.required_items(&page.counts[0]).is_some());
         assert!(!page.is_edited());
         assert!(!history.exists(), "a CP read must not create the ledger");
     }
@@ -208,6 +221,8 @@ mod tests {
         assert_eq!(page.counts.len(), 3);
         assert_eq!(page.counts[0].name, "Mysterious Catalyst");
         assert_eq!(page.counts[2].name, "Blush Leaf");
+        assert!(page.required_batches().is_some());
+        assert!(page.required_items(&page.counts[2]).is_some());
         assert!(
             page.counts.iter().all(|row| row.market_value.is_none()),
             "no market price may be invented"
