@@ -78,9 +78,43 @@ pub struct BigDropRow {
     pub lifetime_units: Option<i64>,
 }
 
+/// One retrospective heat rating. `score` is 0–100 and describes recorded
+/// outcomes only; `on_fire` never claims that future drop odds changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BigDropHeat {
+    pub title: String,
+    pub score: i64,
+    pub ratio: Option<f64>,
+    pub basis: String,
+    pub note: String,
+    pub message: String,
+    pub on_fire: bool,
+}
+
+/// The prior same-spot sample behind a heat rating. All three values stay
+/// measured; zero runs is an empty sample, not a global rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BigDropBaseline {
+    pub runs: i64,
+    pub seconds: f64,
+    pub hits: i64,
+}
+
+/// One personal-rarity row. A personal pace is present only after the Python
+/// sample gates: at least 3 eligible runs, 2 observed hours and 3 events. Only
+/// the fields the shelf shows are parsed; the snapshot may carry more context.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BigDropComparison {
+    pub item: String,
+    pub lifetime_units: i64,
+    pub personal_hours_per_event: Option<f64>,
+    pub sample_events: i64,
+}
+
 /// The read-only Big Drops page. `entries` stays in the journal's order, which
 /// is newest first. `latest` comes from the same journal contract, so the
-/// summary does not depend on that order.
+/// summary does not depend on that order. Heat and comparisons are absent on a
+/// journal-only fixture and required by [`BigDropsPage::from_snapshot`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct BigDropsPage {
     pub state: PageState,
@@ -89,6 +123,13 @@ pub struct BigDropsPage {
     pub lifetime_events: Option<i64>,
     pub lifetime_units: Option<i64>,
     pub basis: String,
+    pub heat: Option<BigDropHeat>,
+    pub baseline: Option<BigDropBaseline>,
+    pub comparisons: Vec<BigDropComparison>,
+    pub session_id: Option<String>,
+    pub observed_seconds: Option<f64>,
+    pub current_events: Option<i64>,
+    pub current_units: Option<i64>,
 }
 
 impl Default for BigDropsPage {
@@ -106,6 +147,13 @@ impl BigDropsPage {
             lifetime_events: None,
             lifetime_units: None,
             basis: String::new(),
+            heat: None,
+            baseline: None,
+            comparisons: Vec::new(),
+            session_id: None,
+            observed_seconds: None,
+            current_events: None,
+            current_units: None,
         }
     }
 
@@ -117,6 +165,13 @@ impl BigDropsPage {
             lifetime_events: None,
             lifetime_units: None,
             basis: String::new(),
+            heat: None,
+            baseline: None,
+            comparisons: Vec::new(),
+            session_id: None,
+            observed_seconds: None,
+            current_events: None,
+            current_units: None,
         }
     }
 
@@ -155,12 +210,140 @@ impl BigDropsPage {
             lifetime_events: Some(lifetime_events),
             lifetime_units: Some(lifetime_units),
             basis,
+            heat: None,
+            baseline: None,
+            comparisons: Vec::new(),
+            session_id: None,
+            observed_seconds: None,
+            current_events: None,
+            current_units: None,
         })
+    }
+
+    /// Parse the full read-only snapshot. The journal contract is unchanged;
+    /// heat, baseline and comparisons are required here, so a partial response
+    /// says unavailable instead of drawing a default `SPARK` as measured data.
+    pub fn from_snapshot(value: &Value) -> Result<Self, String> {
+        let mut page = Self::from_journal(value)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "the snapshot is not an object".to_owned())?;
+        page.heat = Some(BigDropHeat::from_json(
+            object
+                .get("heat")
+                .ok_or_else(|| "heat is missing".to_owned())?,
+        )?);
+        page.baseline = Some(BigDropBaseline::from_json(
+            object
+                .get("baseline")
+                .ok_or_else(|| "baseline is missing".to_owned())?,
+        )?);
+        let comparisons = object
+            .get("comparisons")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "comparisons are missing".to_owned())?;
+        page.comparisons = comparisons
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                BigDropComparison::from_json(row)
+                    .map_err(|error| format!("comparison {index}: {error}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        page.session_id = optional_text(object, "session_id");
+        page.observed_seconds = optional_measure(object, "observed_seconds");
+        page.current_events = optional_count(object, "current_events");
+        page.current_units = optional_count(object, "current_units");
+        Ok(page)
     }
 
     pub fn latest(&self) -> Option<&BigDropRow> {
         self.latest.as_ref()
     }
+
+    /// Owned trophies first, then observed catalog samples. No row without a
+    /// measured personal sample can look like a global rarity rank.
+    pub fn rarity_rows(&self, limit: usize) -> Vec<&BigDropComparison> {
+        let mut rows: Vec<&BigDropComparison> = self
+            .comparisons
+            .iter()
+            .filter(|row| row.lifetime_units > 0 || row.personal_hours_per_event.is_some())
+            .collect();
+        rows.sort_by_key(|row| row.lifetime_units == 0);
+        rows.truncate(limit);
+        rows
+    }
+}
+
+impl BigDropHeat {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "heat is not an object".to_owned())?;
+        let score = required_i64(object, "score")?;
+        if !(0..=100).contains(&score) {
+            return Err("heat score is outside 0–100".to_owned());
+        }
+        Ok(Self {
+            title: required_text(object, "title")?,
+            score,
+            ratio: optional_measure(object, "ratio"),
+            basis: required_text(object, "basis")?,
+            note: required_text(object, "note")?,
+            message: required_text(object, "message")?,
+            on_fire: object
+                .get("on_fire")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "on_fire is missing".to_owned())?,
+        })
+    }
+}
+
+impl BigDropBaseline {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "baseline is not an object".to_owned())?;
+        Ok(Self {
+            runs: required_i64(object, "runs")?,
+            seconds: required_measure(object, "seconds")?,
+            hits: required_i64(object, "hits")?,
+        })
+    }
+}
+
+impl BigDropComparison {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "the comparison is not an object".to_owned())?;
+        Ok(Self {
+            item: required_text(object, "item")?,
+            lifetime_units: required_i64(object, "lifetime_units")?,
+            personal_hours_per_event: optional_measure(object, "personal_hours_per_event"),
+            sample_events: required_i64(object, "sample_events")?,
+        })
+    }
+}
+
+/// A non-negative finite measurement. Zero is a real measurement for elapsed
+/// seconds; an absent or invalid value stays `None`.
+fn optional_measure(object: &Map<String, Value>, field: &str) -> Option<f64> {
+    object
+        .get(field)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+fn required_measure(object: &Map<String, Value>, field: &str) -> Result<f64, String> {
+    optional_measure(object, field).ok_or_else(|| format!("{field} is missing"))
+}
+
+fn optional_count(object: &Map<String, Value>, field: &str) -> Option<i64> {
+    object
+        .get(field)
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 0)
 }
 
 impl BigDropRow {
@@ -1671,6 +1854,14 @@ pub fn format_cp(cp: Option<i64>, percent: Option<f64>) -> String {
     }
 }
 
+/// A compact heat note for the narrow summary card. A measured ratio replaces
+/// the longer sentence; without one, the full basis note stays explicit.
+pub fn format_heat_note(heat: &BigDropHeat) -> String {
+    heat.ratio
+        .map(|ratio| format!("{ratio:.1}× your recorded pace"))
+        .unwrap_or_else(|| heat.note.clone())
+}
+
 /// Observed time is shown only when Big Drops captured it.
 pub fn format_observed(seconds: Option<f64>) -> String {
     match seconds {
@@ -1775,6 +1966,128 @@ mod tests {
             format_recorded("2026-12-09T10:03:00.250Z"),
             "2026-12-09 10:03:00Z"
         );
+    }
+
+    fn snapshot() -> Value {
+        let mut value = journal();
+        value["heat"] = json!({
+            "title": "INFERNO",
+            "score": 100,
+            "ratio": 12.0,
+            "basis": "Your history · 3 completed runs · 6 big-drop events",
+            "note": "12.0× your recorded big-drop pace at this spot.",
+            "on_fire": true,
+            "message": "You're on fire. Strike while the iron is hot!",
+            "footnote": "A celebration of recorded luck. Your next-drop chance is unchanged."
+        });
+        value["baseline"] = json!({"runs": 3, "seconds": 10800.0, "hits": 6});
+        value["session_id"] = json!("run-1");
+        value["observed_seconds"] = json!(600.0);
+        value["current_events"] = json!(2);
+        value["current_units"] = json!(2);
+        value["comparisons"] = json!([
+            {
+                "item": "Kabua's Artifact",
+                "category": "Jackpot",
+                "detail": "Full artifact.",
+                "source": "https://example.test/kabua",
+                "global_odds": null,
+                "lifetime_units": 1,
+                "events": 1,
+                "first_at": "2026-12-09T10:03:00+00:00",
+                "personal_hours_per_event": 1.0,
+                "sample_runs": 3,
+                "sample_hours": 3.0,
+                "sample_events": 3,
+                "comparison": "Global odds not established here; no numerical rarity ranking is claimed."
+            },
+            {
+                "item": "Archaeologist's Map Piece",
+                "category": "Treasure",
+                "detail": "A component for the Archaeologist's Map.",
+                "source": "https://example.test/treasure",
+                "global_odds": null,
+                "lifetime_units": 0,
+                "events": 0,
+                "first_at": null,
+                "personal_hours_per_event": null,
+                "sample_runs": 3,
+                "sample_hours": 3.0,
+                "sample_events": 0,
+                "comparison": "Global odds not established here; no numerical rarity ranking is claimed."
+            }
+        ]);
+        value
+    }
+
+    #[test]
+    fn a_snapshot_maps_heat_baseline_and_personal_rarity() {
+        let page = BigDropsPage::from_snapshot(&snapshot()).unwrap();
+        assert!(page.state.is_ready());
+        let heat = page.heat.as_ref().unwrap();
+        assert_eq!(heat.title, "INFERNO");
+        assert_eq!(heat.score, 100);
+        assert_eq!(heat.ratio, Some(12.0));
+        assert!(heat.on_fire);
+        assert_eq!(format_heat_note(heat), "12.0× your recorded pace");
+        assert_eq!(
+            page.baseline,
+            Some(BigDropBaseline {
+                runs: 3,
+                seconds: 10_800.0,
+                hits: 6
+            })
+        );
+        assert_eq!(page.session_id.as_deref(), Some("run-1"));
+        assert_eq!(page.observed_seconds, Some(600.0));
+        assert_eq!(page.current_events, Some(2));
+        assert_eq!(page.current_units, Some(2));
+        assert_eq!(page.comparisons.len(), 2);
+        assert_eq!(page.comparisons[0].personal_hours_per_event, Some(1.0));
+        let rarity = page.rarity_rows(3);
+        assert_eq!(rarity.len(), 1, "only an owned row leads the shelf");
+        assert_eq!(rarity[0].item, "Kabua's Artifact");
+    }
+
+    #[test]
+    fn rarity_rows_keep_owned_trophies_before_measured_samples() {
+        let mut value = snapshot();
+        let comparisons = value["comparisons"].as_array_mut().unwrap();
+        let mut owned = comparisons[0].clone();
+        owned["item"] = json!("Owned Trophy");
+        owned["lifetime_units"] = json!(2);
+        owned["personal_hours_per_event"] = Value::Null;
+        owned["sample_events"] = json!(0);
+        comparisons.push(owned);
+        let mut measured = comparisons[1].clone();
+        measured["item"] = json!("Measured Sample");
+        measured["personal_hours_per_event"] = json!(2.0);
+        measured["sample_runs"] = json!(3);
+        measured["sample_events"] = json!(3);
+        comparisons.push(measured);
+
+        let page = BigDropsPage::from_snapshot(&value).unwrap();
+        let rows = page.rarity_rows(2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].item, "Kabua's Artifact");
+        assert_eq!(rows[1].item, "Owned Trophy");
+        assert_eq!(page.rarity_rows(10).len(), 3);
+    }
+
+    #[test]
+    fn a_partial_snapshot_is_unavailable_not_a_fake_spark() {
+        let mut value = snapshot();
+        value.as_object_mut().unwrap().remove("heat");
+        assert!(BigDropsPage::from_snapshot(&value).is_err());
+        let mut value = snapshot();
+        value["heat"]["score"] = json!(101);
+        assert!(BigDropsPage::from_snapshot(&value).is_err());
+        let mut value = snapshot();
+        value.as_object_mut().unwrap().remove("baseline");
+        assert!(BigDropsPage::from_snapshot(&value).is_err());
+        let mut value = snapshot();
+        value["comparisons"][0]["sample_events"] = Value::Null;
+        assert!(BigDropsPage::from_snapshot(&value).is_err());
     }
 
     #[test]
