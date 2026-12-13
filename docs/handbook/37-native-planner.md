@@ -252,7 +252,8 @@ network request. It reads only `market_items`, `market_quotes` and
 `market_quote_details`. The row set is their union: an item with a cached
 identity and no quote stays visible with **UNKNOWN** price and **UNKNOWN**
 stock. A price and a stock value are independent; a quote without stock does not
-become zero. NPC vendor quotes are not Central Market rows and do not appear.
+become zero. NPC vendor quotes are not Central Market prices; a catalog row
+with only a vendor value stays visible as **UNKNOWN**.
 
 The NA and EU chips pin the displayed region. The page reads the saved
 `market_context` region first, so a profile saved as EU opens EU. Browsing the
@@ -268,22 +269,26 @@ labelled as cache actions, not as a live market update.
 
 `fixtures/market-view-golden.json` comes from
 `engine/tools/market_view_golden.py`. It seeds a synthetic NA/EU cache and
-records `PriceBook.all()`, the shared Python quote-cache view. The parity test
-replays that seed through `PriceBook::market_rows` and compares the row union,
-IDs, prices, stock, cached daily volume, source, timestamp, basis and the
-priced/unknown counts. It also pins these boundaries: a catalog item without a
-quote stays **UNKNOWN**, a quote without a catalog ID stays visible with an
-absent ID, an NPC vendor value is not a Central Market price, and a detail
-stored under another ID does not decorate a row. The browser's market workbench
-searches live provider data, so it is not a cached row view and this check does
-not compare its search results.
+records `PriceBook.all()` and runs the shipped browser
+`craftMarketBaseQuotes` parser on matching synthetic provider rows. The parity
+test replays that seed through `PriceBook::market_rows` and compares the row
+union, IDs, prices, stock, cached daily volume, source, timestamp, basis and the
+priced/unknown counts. It checks that the browser parser agrees on name, ID,
+price and stock, and that browser-only live fields (trades, last sale, price
+range) do not appear in a row. It also pins these boundaries: a catalog item
+without a quote stays **UNKNOWN**, a quote without a catalog ID stays visible
+with an absent ID, an NPC vendor value is not a Central Market price, and a
+detail stored under another ID does not decorate a row. The browser's live
+listing adds trades and price change; the native row has no such fields, so
+this is a cached-row check, not a live-listing check.
 
 **Decision:** live provider refresh is out of scope for the native Market view.
 The native planner reads the shared SQLite cache and adds no second network
-client, refresh policy or quote writer. The browser's explicit market refresh
-remains the only live path until the cutover. **RELOAD CACHE** and R stay cache
-actions. If the native app later owns the cache writer, a refresh can be ported
-together with its timeout, error and freshness surface; that is not P7-7 work.
+client, refresh policy or quote writer. The Python planner and the browser keep
+their live provider paths; the native view adds none. **RELOAD CACHE** and R stay
+cache actions. If the native app later owns the cache writer, a refresh can be
+ported together with its timeout, error and freshness surface; that is not P7-7
+work.
 
 The table shows the item, unit price, stock, cached daily volume and updated
 time. The selected-item rail shows its exact item ID when one exists, category,
