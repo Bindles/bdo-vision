@@ -1275,11 +1275,23 @@ pub struct CpEdit {
     pub rejected: bool,
 }
 
+/// One cached market cash route for a product. `per_batch` is the net silver
+/// from one whole byproduct exchange after the model's sale retention. A
+/// missing or invalid quote leaves this `None`, so every dependent value stays
+/// unknown instead of becoming zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpQuote {
+    pub per_batch: f64,
+    pub cash_route: String,
+    pub source: String,
+    pub region: String,
+}
+
 /// One byproduct count. `quantity` is the effective value, absent when the
 /// import has no usable number and the user has not entered one. `imported`
 /// keeps the value from `planner-state.json` so the view can show both and say
-/// when an edit is not saved. `market_value` stays `None`: the state file has
-/// no quote table, so the view shows `Unpriced` rather than invent a price.
+/// when an edit is not saved. `market_value` is the cash from that row's known
+/// complete batches at its cached quote; unknown stock or price stays `None`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CpCount {
     pub key: String,
@@ -1289,7 +1301,10 @@ pub struct CpCount {
     pub batch: Option<i64>,
     pub batches: Option<i64>,
     pub leftover: Option<i64>,
-    pub market_value: Option<i64>,
+    pub market_value: Option<f64>,
+    /// The selected cached cash route. It is absent when the cache has no
+    /// usable quote for this product.
+    pub quote: Option<CpQuote>,
     /// Exchange EXP for one batch. The target plan uses whole 900-XP bundles;
     /// an unknown product keeps this absent and its plan cells unknown.
     pub xp: Option<i64>,
@@ -1306,6 +1321,7 @@ impl CpCount {
             batches: None,
             leftover: None,
             market_value: None,
+            quote: None,
             xp: Some(product.xp),
         };
         row.set_quantity(quantity);
@@ -1322,6 +1338,7 @@ impl CpCount {
             batches: None,
             leftover: None,
             market_value: None,
+            quote: None,
             xp: None,
         }
     }
@@ -1334,6 +1351,13 @@ impl CpCount {
         };
         self.batches = split.0;
         self.leftover = split.1;
+        self.market_value = match (self.quote.as_ref(), self.batches) {
+            (Some(quote), Some(batches)) => {
+                let value = batches as f64 * quote.per_batch;
+                (value.is_finite() && value >= 0.0).then_some(value)
+            }
+            _ => None,
+        };
     }
 }
 
@@ -1346,6 +1370,57 @@ pub struct CpProduct {
     pub batch: Option<i64>,
     /// Exchange EXP for one batch. The domain catalog uses 900.
     pub xp: i64,
+}
+
+/// One product's single-product target route. Every field counts whole
+/// exchange bundles; the route does not claim that the owned stock covers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpRoute {
+    pub batches: i64,
+    pub items: i64,
+    pub exchange_xp: i64,
+}
+
+/// The cash and payback view for the target mix. A priced plan can show its
+/// opportunity cost; without an income plan break-even stays unknown. `None`
+/// is never zero, and a zero-cost plan is known rather than unpriced.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CpPayback {
+    pub cash_value: Option<f64>,
+    pub break_even_days: Option<f64>,
+}
+
+/// One product's share of the mixed target plan. Every count is a whole
+/// exchange batch. `cash_value` covers only this allocation, not all owned
+/// stock, and stays absent when the allocated batch has no quote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpAllocationRow {
+    pub key: String,
+    pub name: String,
+    pub batches: i64,
+    pub items: i64,
+    pub cash_value: Option<f64>,
+}
+
+/// The owned mixed plan for the current target. Batches are always whole. When
+/// every owned batch has a quote, products are spent from the lowest cash value
+/// per 900 EXP first. Unknown stock or price removes that economic-order claim,
+/// and a plan cost is withheld rather than counting an unpriced batch at zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpMixedPlan {
+    pub rows: Vec<CpAllocationRow>,
+    pub batches: i64,
+    pub items: i64,
+    pub exchange_xp: i64,
+    pub required_batches: i64,
+    /// Exact only when every catalog count is known. Unknown stock stays
+    /// absent, never a fabricated shortage.
+    pub short_batches: Option<i64>,
+    pub cash_value: Option<f64>,
+    /// True only when every product with owned batches has a usable quote.
+    pub economic_order: bool,
+    /// True when every catalog count has a usable number.
+    pub counts_complete: bool,
 }
 
 /// Stock cover for one product's single-product target route. `used` is the
@@ -1362,9 +1437,9 @@ pub struct CpStockCover {
     pub percent: i64,
 }
 
-/// The CP page built from the imported `vision-cp-plan-v1` value, plus local
-/// target and byproduct inputs. Edits stay in this page; no profile write or
-/// market quote is involved.
+/// The CP page built from the imported `vision-cp-plan-v1` value, cached cash
+/// routes supplied by the host, plus local target and byproduct inputs. Edits
+/// stay in this page; no profile write or quote lookup happens here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CpPage {
     pub state: PageState,
@@ -1386,6 +1461,12 @@ pub struct CpPage {
     pub curve: Vec<i64>,
     pub imported_at: String,
     pub basis: String,
+    /// The active region of the cached quotes that priced this page, when at
+    /// least one usable quote exists.
+    pub quote_region: Option<String>,
+    /// A read error from the local quote cache. The CP plan stays readable and
+    /// every price stays unknown; this is not a zero-price state.
+    pub quote_error: Option<String>,
 }
 
 impl Default for CpPage {
@@ -1409,6 +1490,8 @@ impl CpPage {
             curve: Vec::new(),
             imported_at: String::new(),
             basis: String::new(),
+            quote_region: None,
+            quote_error: None,
         }
     }
 
@@ -1426,14 +1509,16 @@ impl CpPage {
             curve: Vec::new(),
             imported_at: String::new(),
             basis: String::new(),
+            quote_region: None,
+            quote_error: None,
         }
     }
 
     /// Read the full `planner-state.json` object. A missing CP plan is an
     /// unavailable page, not an empty ready page. Only counts and target are
-    /// imported; no price is assumed for a count. Every catalog product gets a
-    /// row and an input, so a missing count stays visibly unknown instead of
-    /// disappearing from the editor.
+    /// imported; no price is assumed for a count. The host may attach cached
+    /// quotes afterwards. Every catalog product gets a row and an input, so a
+    /// missing count stays visibly unknown instead of disappearing.
     pub fn from_state(state: &Value, products: &[CpProduct]) -> Self {
         Self::from_state_with_curve(state, products, &[])
     }
@@ -1513,12 +1598,53 @@ impl CpPage {
             curve: curve.to_vec(),
             imported_at,
             basis: if example {
-                "Imported CP example; counts and target only. Market prices stay unknown."
+                "Imported CP example; counts and target only."
             } else {
-                "Imported CP plan: CP, target and byproduct counts. Market prices stay unknown."
+                "Imported CP plan: CP, target and byproduct counts."
             }
             .to_owned(),
+            quote_region: None,
+            quote_error: None,
         })
+    }
+
+    /// Attach cached cash routes supplied by the host. The UI never reads the
+    /// quote cache itself. A missing key leaves that product unpriced; a bad
+    /// quote is rejected by the host and never reaches this point.
+    pub fn apply_quotes(&mut self, quotes: BTreeMap<String, CpQuote>) {
+        self.quote_error = None;
+        self.quote_region = quotes
+            .values()
+            .map(|quote| quote.region.trim())
+            .find(|region| !region.is_empty())
+            .map(str::to_owned);
+        for row in &mut self.counts {
+            row.quote = quotes.get(&row.key).cloned();
+            row.set_quantity(row.quantity);
+        }
+    }
+
+    /// Keep the CP plan visible when the quote cache cannot be read. No partial
+    /// or unpriced value is presented as a complete cash total.
+    pub fn set_quote_error(&mut self, message: impl Into<String>) {
+        self.quote_error = Some(message.into());
+        self.quote_region = None;
+        for row in &mut self.counts {
+            row.quote = None;
+            row.set_quantity(row.quantity);
+        }
+    }
+
+    /// One line for the header. It names the cached region or the reason prices
+    /// are unknown; it never presents an unpriced row as zero.
+    pub fn quote_note(&self) -> String {
+        if self.quote_error.is_some() {
+            "Price cache unreadable; value and cash stay unknown.".to_owned()
+        } else if let Some(region) = &self.quote_region {
+            format!("Cached {region} market quotes · 84.5% sale retention.")
+        } else {
+            "No cached market quotes; value and cash stay unknown.".to_owned()
+        }
     }
 
     /// CP still needed for the current target. A missing CP or target stays
@@ -1583,13 +1709,195 @@ impl CpPage {
         Some(((need - 1e-7).max(0.0) / CP_BATCH_XP).ceil() as i64)
     }
 
-    /// Items of one product for the single-product target route. Missing batch
-    /// size, a non-900-XP product or an unavailable plan stays unknown.
-    pub fn required_items(&self, row: &CpCount) -> Option<i64> {
+    /// Whole bundles, items and exchange EXP for one product's single-product
+    /// route. Missing batch size, a non-900-XP product or an unavailable plan
+    /// stays unknown.
+    pub fn route(&self, row: &CpCount) -> Option<CpRoute> {
         if row.xp != Some(CP_BATCH_XP as i64) {
             return None;
         }
-        self.required_batches()?.checked_mul(row.batch?)
+        let batches = self.required_batches()?;
+        let items = batches.checked_mul(row.batch?)?;
+        let exchange_xp = batches.checked_mul(CP_BATCH_XP as i64)?;
+        Some(CpRoute {
+            batches,
+            items,
+            exchange_xp,
+        })
+    }
+
+    /// Items of one product for the single-product target route. Missing batch
+    /// size, a non-900-XP product or an unavailable plan stays unknown.
+    pub fn required_items(&self, row: &CpCount) -> Option<i64> {
+        Some(self.route(row)?.items)
+    }
+
+    /// The owned mixed plan for the target. Products with a known cached cash
+    /// route are spent cheapest first; without complete prices the catalog
+    /// order is used and no lowest-cost claim is made. Unknown counts spend
+    /// nothing but make the plan incomplete, so its full cost and shortage stay
+    /// unknown. A reached target is a known zero-batch plan.
+    pub fn mixed_plan(&self) -> Option<CpMixedPlan> {
+        if !self.plan_supported()
+            || self
+                .counts
+                .iter()
+                .filter(|row| row.xp.is_some())
+                .any(|row| row.batch.is_none())
+        {
+            return None;
+        }
+        let required_batches = self.required_batches()?;
+        let mut indexes: Vec<usize> = self
+            .counts
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.batch.is_some() && row.xp == Some(CP_BATCH_XP as i64))
+            .map(|(index, _)| index)
+            .collect();
+        if indexes.is_empty() {
+            return None;
+        }
+        let counts_complete = indexes
+            .iter()
+            .all(|index| self.counts[*index].quantity.is_some());
+        let economic_order = counts_complete
+            && indexes
+                .iter()
+                .filter(|index| self.counts[**index].batches.unwrap_or(0) > 0)
+                .all(|index| self.counts[*index].quote.is_some());
+        if economic_order {
+            indexes.sort_by(|left, right| {
+                let left = &self.counts[*left];
+                let right = &self.counts[*right];
+                let left_price = left
+                    .quote
+                    .as_ref()
+                    .map(|quote| quote.per_batch)
+                    .unwrap_or(0.0);
+                let right_price = right
+                    .quote
+                    .as_ref()
+                    .map(|quote| quote.per_batch)
+                    .unwrap_or(0.0);
+                left_price
+                    .total_cmp(&right_price)
+                    .then_with(|| left.key.cmp(&right.key))
+            });
+        }
+        let mut remaining = required_batches;
+        let mut rows = Vec::with_capacity(indexes.len());
+        for index in indexes {
+            let row = &self.counts[index];
+            let available = row.batches.unwrap_or(0).max(0);
+            let batches = remaining.min(available);
+            remaining -= batches;
+            let items = batches.saturating_mul(row.batch.unwrap_or(0));
+            let cash_value = if batches == 0 {
+                Some(0.0)
+            } else {
+                row.quote
+                    .as_ref()
+                    .map(|quote| batches as f64 * quote.per_batch)
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+            };
+            rows.push(CpAllocationRow {
+                key: row.key.clone(),
+                name: row.name.clone(),
+                batches,
+                items,
+                cash_value,
+            });
+        }
+        let batches: i64 = rows.iter().map(|row| row.batches).sum();
+        let items: i64 = rows.iter().map(|row| row.items).sum();
+        let cash_value = if required_batches == 0 {
+            Some(0.0)
+        } else if !counts_complete {
+            None
+        } else {
+            let mut total = 0.0;
+            let mut complete = true;
+            for row in &rows {
+                if row.batches == 0 {
+                    continue;
+                }
+                match row.cash_value {
+                    Some(value) => total += value,
+                    None => complete = false,
+                }
+            }
+            complete.then_some(total)
+        };
+        Some(CpMixedPlan {
+            rows,
+            batches,
+            items,
+            exchange_xp: batches.saturating_mul(CP_BATCH_XP as i64),
+            required_batches,
+            short_batches: counts_complete
+                .then_some(required_batches.saturating_sub(batches).max(0)),
+            cash_value,
+            economic_order,
+            counts_complete,
+        })
+    }
+
+    /// Why the mixed plan is unavailable. It names the first missing input, so a
+    /// count edit is not blamed for an absent curve or target.
+    pub fn mixed_hint(&self) -> &'static str {
+        if self.curve.is_empty() {
+            "The exact CP curve is unavailable."
+        } else if self.required_xp().is_none() {
+            "Set CP, percent and target to see the mixed plan."
+        } else if self
+            .counts
+            .iter()
+            .filter(|row| row.xp.is_some())
+            .any(|row| row.batch.is_none())
+        {
+            "A catalog product has no batch size."
+        } else if !self
+            .counts
+            .iter()
+            .any(|row| row.batch.is_some() && row.xp == Some(CP_BATCH_XP as i64))
+        {
+            "No catalog byproduct has a 900-XP exchange plan."
+        } else if !self.plan_supported() {
+            "A product has no 900-XP bundle plan."
+        } else {
+            "Mixed plan is unavailable."
+        }
+    }
+
+    /// Cash and payback for the target mix. The cash value is the modeled
+    /// opportunity cost of the allocated whole batches, not the value of all
+    /// owned stock. Without an income plan a positive cost has no break-even;
+    /// a zero-cost plan needs no recovery.
+    pub fn payback(&self) -> Option<CpPayback> {
+        let plan = self.mixed_plan()?;
+        Some(CpPayback {
+            cash_value: plan.cash_value,
+            break_even_days: (plan.cash_value == Some(0.0)).then_some(0.0),
+        })
+    }
+
+    /// Why the selected row has no route panel. Route quantities need a target
+    /// plan and a whole 900-XP batch, but do not need the owned count.
+    pub fn route_hint(&self, row: &CpCount, index: usize) -> &'static str {
+        if index >= self.input_count {
+            "This imported key has no catalog route."
+        } else if row.xp != Some(CP_BATCH_XP as i64) {
+            "This product has no 900-XP bundle plan."
+        } else if self.curve.is_empty() {
+            "The exact CP curve is unavailable."
+        } else if self.required_xp().is_none() {
+            "Set CP, percent and target to see the route."
+        } else if row.batch.is_none() {
+            "This product has no batch size."
+        } else {
+            "Route is unavailable."
+        }
     }
 
     /// Progress from 0 CP to the target, including the fraction of the current
@@ -2056,7 +2364,7 @@ impl PlannerPage {
                 let values: BTreeMap<&str, String> = page
                     .counts
                     .iter()
-                    .map(|row| (row.key.as_str(), format_silver(row.market_value)))
+                    .map(|row| (row.key.as_str(), format_money(row.market_value)))
                     .collect();
                 let stock_cover: BTreeMap<&str, Value> = page
                     .counts
@@ -2079,6 +2387,54 @@ impl PlannerPage {
                         )
                     })
                     .collect();
+                let routes: BTreeMap<&str, Value> = page
+                    .counts
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.key.as_str(),
+                            match page.route(row) {
+                                Some(route) => json!({
+                                    "batches": route.batches,
+                                    "items": route.items,
+                                    "exchange_xp": route.exchange_xp,
+                                }),
+                                None => Value::Null,
+                            },
+                        )
+                    })
+                    .collect();
+                let mixed = page.mixed_plan().map(|plan| {
+                    let rows: Vec<Value> = plan
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            json!({
+                                "key": row.key,
+                                "batches": row.batches,
+                                "items": row.items,
+                                "cash_value": row.cash_value,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "batches": plan.batches,
+                        "items": plan.items,
+                        "exchange_xp": plan.exchange_xp,
+                        "required_batches": plan.required_batches,
+                        "short_batches": plan.short_batches,
+                        "cash_value": plan.cash_value,
+                        "economic_order": plan.economic_order,
+                        "counts_complete": plan.counts_complete,
+                        "rows": rows,
+                    })
+                });
+                let payback = page.payback().map(|payback| {
+                    json!({
+                        "cash_value": payback.cash_value,
+                        "break_even_days": payback.break_even_days,
+                    })
+                });
                 json!({
                     "view": "cp",
                     "state": state,
@@ -2091,7 +2447,15 @@ impl PlannerPage {
                     "target_progress": page.target_progress(),
                     "counts": counts,
                     "stock_cover": stock_cover,
+                    "routes": routes,
+                    "mixed": mixed,
+                    "payback": payback,
                     "values": values,
+                    "quote": {
+                        "region": page.quote_region,
+                        "error": page.quote_error,
+                        "priced": page.counts.iter().filter(|row| row.quote.is_some()).count(),
+                    },
                     "unpriced": page
                         .counts
                         .iter()
@@ -2656,17 +3020,19 @@ impl CpFormLayout {
     }
 }
 
-/// Fixed offsets inside the CP detail rail. Keeping the pie and source rects
-/// here makes their fit testable without reading pixels.
+/// Fixed offsets inside the CP detail rail. The three panel rectangles keep the
+/// route, stock and payback content testable without reading pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CpDetailLayout {
-    pub grid: Rect,
-    pub column_width: f32,
-    pub label_width: f32,
+    pub name: Rect,
+    pub meta: Rect,
+    pub route: Rect,
+    pub stock: Rect,
+    pub payback: Rect,
+    pub plan: Rect,
     pub pie: Rect,
     pub hole: Rect,
     pub legend: Rect,
-    pub source: Rect,
 }
 
 impl CpDetailLayout {
@@ -2674,26 +3040,36 @@ impl CpDetailLayout {
         let scale = scale.clamp(0.75, 4.0);
         let x = area.x + 16.0 * scale;
         let width = (area.width - 32.0 * scale).max(0.0);
-        let pie = Rect::new(x, area.y + 184.0 * scale, 56.0 * scale, 56.0 * scale);
-        let source = Rect::new(x, area.bottom() - 26.0 * scale, width, 26.0 * scale);
+        let route = Rect::new(x, area.y + 74.0 * scale, width, 42.0 * scale);
+        let stock = Rect::new(x, route.bottom() + 5.0 * scale, width, 54.0 * scale);
+        let payback = Rect::new(x, stock.bottom() + 5.0 * scale, width, 42.0 * scale);
+        let plan = Rect::new(x, payback.bottom() + 5.0 * scale, width, 34.0 * scale);
+        let pie = Rect::new(
+            stock.x + 8.0 * scale,
+            stock.y + 16.0 * scale,
+            34.0 * scale,
+            34.0 * scale,
+        );
         Self {
-            grid: Rect::new(x, area.y + 112.0 * scale, width, 51.0 * scale),
-            column_width: width / 2.0,
-            label_width: 68.0 * scale,
+            name: Rect::new(x, area.y + 36.0 * scale, width, 18.0 * scale),
+            meta: Rect::new(x, area.y + 56.0 * scale, width, 13.0 * scale),
+            route,
+            stock,
+            payback,
+            plan,
             pie,
             hole: Rect::new(
-                pie.x + 13.0 * scale,
-                pie.y + 13.0 * scale,
-                30.0 * scale,
-                30.0 * scale,
+                pie.x + 9.0 * scale,
+                pie.y + 9.0 * scale,
+                16.0 * scale,
+                16.0 * scale,
             ),
             legend: Rect::new(
                 pie.right() + 8.0 * scale,
-                pie.y,
-                (width - 64.0 * scale).max(0.0),
-                56.0 * scale,
+                stock.y + 17.0 * scale,
+                (width - 58.0 * scale).max(0.0),
+                34.0 * scale,
             ),
-            source,
         }
     }
 }
@@ -2991,8 +3367,18 @@ pub fn format_count(value: Option<i64>) -> String {
     value.map(grouped).unwrap_or_else(|| "—".to_owned())
 }
 
-/// Current CP with its progress. A missing CP stays a dash; a missing percent
-/// does not invent 0 %.
+/// The two text lines in the ROUTE panel. The second line is whole-bundle EXP,
+/// not the exact fractional EXP in the progress line.
+pub fn format_route(route: CpRoute) -> (String, String) {
+    (
+        format!(
+            "{} whole bundles · {} items",
+            format_count(Some(route.batches)),
+            format_count(Some(route.items))
+        ),
+        format!("{} exchange EXP", format_count(Some(route.exchange_xp))),
+    )
+}
 
 /// Compact cash from a cached quote or allocation. It uses the same B/M scale
 /// as the browser planner; an absent or invalid value stays `Unpriced`.
@@ -3020,6 +3406,100 @@ pub fn format_profit(value: Option<f64>) -> String {
     }
 }
 
+/// The two text lines in the PAYBACK panel. Missing price or income stays
+/// explicit; a zero-cost plan says so instead of claiming a recovery time.
+pub fn format_payback(payback: Option<CpPayback>) -> (String, String) {
+    match payback {
+        Some(payback) => (
+            format_money(payback.cash_value),
+            payback
+                .break_even_days
+                .map(|days| format!("{days:.1} days"))
+                .unwrap_or_else(|| {
+                    if payback.cash_value == Some(0.0) {
+                        "No investment".to_owned()
+                    } else if payback.cash_value.is_some() {
+                        "Needs income plan".to_owned()
+                    } else {
+                        "Needs quote + income".to_owned()
+                    }
+                }),
+        ),
+        None => ("—".to_owned(), "Route needed".to_owned()),
+    }
+}
+
+/// The two lines in the MIXED PLAN panel. The first line holds whole-bundle
+/// progress and cash. The second lists every spent product in the chosen order.
+/// Unknown stock and price stay explicit; a short plan is never shown as full.
+pub fn format_mixed_plan(plan: Option<&CpMixedPlan>) -> (String, String) {
+    let Some(plan) = plan else {
+        return ("—".to_owned(), "Mixed plan unavailable".to_owned());
+    };
+    if plan.required_batches == 0 {
+        return (
+            "Target reached · 0 bundles".to_owned(),
+            "No exchange needed".to_owned(),
+        );
+    }
+    let batch_text = if plan.counts_complete {
+        format!(
+            "{} / {} bundles",
+            format_count(Some(plan.batches)),
+            format_count(Some(plan.required_batches))
+        )
+    } else {
+        format!(
+            "known {} / {} bundles",
+            format_count(Some(plan.batches)),
+            format_count(Some(plan.required_batches))
+        )
+    };
+    let line = format!(
+        "{} · {} items · {}",
+        batch_text,
+        format_count(Some(plan.items)),
+        format_money(plan.cash_value)
+    );
+    let spent: Vec<String> = plan
+        .rows
+        .iter()
+        .filter(|row| row.batches > 0)
+        .map(|row| {
+            format!(
+                "{} {}",
+                short_product(&row.key),
+                format_count(Some(row.batches))
+            )
+        })
+        .collect();
+    let allocation = if spent.is_empty() {
+        "no whole bundles".to_owned()
+    } else {
+        spent.join(" + ")
+    };
+    let order = if !plan.counts_complete {
+        "unknown stock"
+    } else if plan.economic_order {
+        "lowest cash"
+    } else {
+        "catalog order"
+    };
+    (line, format!("{allocation} · {order}"))
+}
+
+/// A compact product label for the narrow plan line. The table keeps the full
+/// catalog name; the plan line uses the stable short key.
+fn short_product(key: &str) -> String {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => "—".to_owned(),
+    }
+}
+
+/// Current CP with its progress. A missing CP stays a dash; a missing percent
+/// does not invent 0 %.
 pub fn format_cp(cp: Option<i64>, percent: Option<f64>) -> String {
     match cp {
         None => "—".to_owned(),
@@ -3368,7 +3848,7 @@ mod tests {
         assert_eq!(page.counts[0].batches, Some(75_000));
         assert_eq!(page.counts[0].leftover, Some(0));
         assert_eq!(page.counts[0].market_value, None);
-        assert_eq!(format_silver(page.counts[0].market_value), "Unpriced");
+        assert_eq!(format_money(page.counts[0].market_value), "Unpriced");
         assert_eq!(page.counts[1].quantity, Some(0));
         assert_eq!(page.counts[1].batches, Some(0));
         assert_eq!(page.counts[2].key, "leaf");
@@ -3478,6 +3958,252 @@ mod tests {
     }
 
     #[test]
+    fn the_cp_route_and_payback_keep_cash_unknown() {
+        let page = CpPage::from_state_with_curve(&cp_state(), &cp_products(), &cp_curve());
+        assert_eq!(
+            page.route(&page.counts[0]),
+            Some(CpRoute {
+                batches: 2,
+                items: 20,
+                exchange_xp: 1_800,
+            })
+        );
+        assert_eq!(
+            page.route(&page.counts[2]),
+            Some(CpRoute {
+                batches: 2,
+                items: 40,
+                exchange_xp: 1_800,
+            })
+        );
+        let payback = page.payback().unwrap();
+        assert_eq!(payback.cash_value, None);
+        assert_eq!(payback.break_even_days, None);
+        assert_eq!(
+            format_route(CpRoute {
+                batches: 2,
+                items: 20,
+                exchange_xp: 1_800,
+            }),
+            (
+                "2 whole bundles · 20 items".to_owned(),
+                "1,800 exchange EXP".to_owned()
+            )
+        );
+        assert_eq!(
+            format_payback(Some(payback)),
+            ("Unpriced".to_owned(), "Needs quote + income".to_owned())
+        );
+        assert_eq!(
+            format_payback(None),
+            ("—".to_owned(), "Route needed".to_owned())
+        );
+        assert_eq!(
+            format_payback(Some(CpPayback {
+                cash_value: Some(123.0),
+                break_even_days: Some(4.25),
+            })),
+            ("123".to_owned(), "4.2 days".to_owned())
+        );
+        assert_eq!(
+            format_payback(Some(CpPayback {
+                cash_value: Some(123.0),
+                break_even_days: None,
+            })),
+            ("123".to_owned(), "Needs income plan".to_owned())
+        );
+        assert_eq!(format_money(Some(8_450_000.0)), "8.45M".to_owned());
+        assert_eq!(format_money(Some(1_234_567_890.0)), "1.23B".to_owned());
+
+        let no_curve = CpPage::from_state(&cp_state(), &cp_products());
+        assert_eq!(no_curve.route(&no_curve.counts[0]), None);
+        assert_eq!(no_curve.payback(), None);
+        assert!(
+            no_curve
+                .route_hint(&no_curve.counts[0], 0)
+                .contains("curve")
+        );
+    }
+
+    fn cp_quotes() -> BTreeMap<String, CpQuote> {
+        [
+            ("catalyst", 300.0, "Powder of Darkness"),
+            ("witch", 100.0, "Beer"),
+            ("leaf", 200.0, "Special Pepper Seed"),
+        ]
+        .into_iter()
+        .map(|(key, per_batch, cash_route)| {
+            (
+                key.to_owned(),
+                CpQuote {
+                    per_batch,
+                    cash_route: cash_route.to_owned(),
+                    source: "Central Market (NA)".to_owned(),
+                    region: "NA".to_owned(),
+                },
+            )
+        })
+        .collect()
+    }
+
+    fn priced_state() -> Value {
+        json!({
+            "schema": 1,
+            "imported_at": "2026-12-09T12:00:00Z",
+            "accepted": ["vision-cp-plan-v1"],
+            "cp_plan": {
+                "cp": 490,
+                "percent": 19.26,
+                "target": 600,
+                "counts": {"catalyst": 60, "witch": 30, "leaf": 80}
+            }
+        })
+    }
+
+    #[test]
+    fn the_mixed_plan_spends_whole_batches_in_lowest_cash_order() {
+        let mut page = CpPage::from_state_with_curve(&priced_state(), &cp_products(), &cp_curve());
+        page.apply_quotes(cp_quotes());
+        assert_eq!(page.quote_region.as_deref(), Some("NA"));
+        assert!(page.quote_error.is_none());
+        assert!(page.quote_note().contains("84.5%"));
+        assert_eq!(page.counts[0].market_value, Some(1_800.0));
+        assert_eq!(page.counts[1].market_value, Some(300.0));
+        assert_eq!(page.counts[2].market_value, Some(800.0));
+
+        let plan = page.mixed_plan().unwrap();
+        assert_eq!(plan.required_batches, 13);
+        assert_eq!(plan.batches, 13);
+        assert_eq!(plan.items, 170);
+        assert_eq!(plan.exchange_xp, 11_700);
+        assert_eq!(plan.short_batches, Some(0));
+        assert_eq!(plan.cash_value, Some(2_900.0));
+        assert!(plan.economic_order);
+        assert!(plan.counts_complete);
+        let batches: BTreeMap<&str, i64> = plan
+            .rows
+            .iter()
+            .map(|row| (row.key.as_str(), row.batches))
+            .collect();
+        assert_eq!(batches["catalyst"], 6);
+        assert_eq!(batches["witch"], 3);
+        assert_eq!(batches["leaf"], 4);
+        assert_eq!(
+            format_mixed_plan(Some(&plan)),
+            (
+                "13 / 13 bundles · 170 items · 2,900".to_owned(),
+                "Witch 3 + Leaf 4 + Catalyst 6 · lowest cash".to_owned()
+            )
+        );
+        assert_eq!(
+            page.payback(),
+            Some(CpPayback {
+                cash_value: Some(2_900.0),
+                break_even_days: None,
+            })
+        );
+        assert_eq!(
+            format_payback(page.payback()),
+            ("2,900".to_owned(), "Needs income plan".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_unpriced_batch_withholds_cash_and_the_economic_order_claim() {
+        let mut page = CpPage::from_state_with_curve(&priced_state(), &cp_products(), &cp_curve());
+        let mut quotes = cp_quotes();
+        quotes.remove("leaf");
+        page.apply_quotes(quotes);
+        let plan = page.mixed_plan().unwrap();
+        assert!(!plan.economic_order);
+        assert_eq!(plan.cash_value, None);
+        assert_eq!(plan.batches, 13);
+        assert_eq!(page.counts[2].market_value, None);
+        assert_eq!(format_money(page.counts[2].market_value), "Unpriced");
+        assert_eq!(
+            format_mixed_plan(Some(&plan)).1,
+            "Catalyst 6 + Witch 3 + Leaf 4 · catalog order"
+        );
+        assert_eq!(
+            format_payback(page.payback()),
+            ("Unpriced".to_owned(), "Needs quote + income".to_owned())
+        );
+    }
+
+    #[test]
+    fn unknown_stock_does_not_become_zero_or_a_false_shortage() {
+        let mut state = priced_state();
+        state["cp_plan"]["counts"]
+            .as_object_mut()
+            .unwrap()
+            .remove("leaf");
+        let mut page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        page.apply_quotes(cp_quotes());
+        let plan = page.mixed_plan().unwrap();
+        assert!(!plan.counts_complete);
+        assert!(!plan.economic_order);
+        assert_eq!(plan.short_batches, None);
+        assert_eq!(plan.cash_value, None);
+        assert_eq!(plan.batches, 9);
+        assert_eq!(plan.items, 90);
+        assert_eq!(
+            format_mixed_plan(Some(&plan)),
+            (
+                "known 9 / 13 bundles · 90 items · Unpriced".to_owned(),
+                "Catalyst 6 + Witch 3 · unknown stock".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_reached_target_has_a_known_zero_cost_plan() {
+        let mut state = priced_state();
+        state["cp_plan"]["target"] = json!(490);
+        let mut page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        page.apply_quotes(cp_quotes());
+        let plan = page.mixed_plan().unwrap();
+        assert_eq!(plan.batches, 0);
+        assert_eq!(plan.items, 0);
+        assert_eq!(plan.cash_value, Some(0.0));
+        assert_eq!(
+            format_mixed_plan(Some(&plan)),
+            (
+                "Target reached · 0 bundles".to_owned(),
+                "No exchange needed".to_owned()
+            )
+        );
+        assert_eq!(
+            page.payback(),
+            Some(CpPayback {
+                cash_value: Some(0.0),
+                break_even_days: Some(0.0),
+            })
+        );
+        assert_eq!(
+            format_payback(page.payback()),
+            ("0".to_owned(), "0.0 days".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_bad_quote_cache_keeps_the_cp_plan_and_prices_unknown() {
+        let mut page = CpPage::from_state_with_curve(&priced_state(), &cp_products(), &cp_curve());
+        page.apply_quotes(cp_quotes());
+        page.set_quote_error("quote cache: malformed row");
+        assert_eq!(page.quote_region, None);
+        assert!(page.quote_note().contains("unreadable"));
+        assert!(page.counts.iter().all(|row| row.quote.is_none()));
+        assert!(page.counts.iter().all(|row| row.market_value.is_none()));
+        let plan = page.mixed_plan().unwrap();
+        assert_eq!(plan.cash_value, None);
+        assert!(!plan.economic_order);
+        assert_eq!(
+            format_payback(page.payback()),
+            ("Unpriced".to_owned(), "Needs quote + income".to_owned())
+        );
+    }
+
+    #[test]
     fn the_stock_cover_hint_names_the_actual_unknown() {
         let page = CpPage::from_state_with_curve(&cp_state(), &cp_products(), &cp_curve());
         assert!(
@@ -3560,6 +4286,21 @@ mod tests {
         assert_eq!(summary["edited"], false);
         assert_eq!(summary["imported"]["target"], 500);
         assert_eq!(summary["imported"]["counts"]["leaf"], Value::Null);
+        let planned = PlannerPage::Cp(Box::new(CpPage::from_state_with_curve(
+            &cp_state(),
+            &cp_products(),
+            &cp_curve(),
+        )));
+        let summary = planned.diagnostic_summary();
+        assert_eq!(summary["routes"]["catalyst"]["batches"], 2);
+        assert_eq!(summary["routes"]["catalyst"]["items"], 20);
+        assert_eq!(summary["routes"]["catalyst"]["exchange_xp"], 1_800);
+        assert_eq!(summary["routes"]["leaf"]["items"], 40);
+        assert_eq!(summary["payback"]["catalyst"]["cash_value"], Value::Null);
+        assert_eq!(
+            summary["payback"]["catalyst"]["break_even_days"],
+            Value::Null
+        );
         let unavailable = PlannerPage::Cp(Box::new(CpPage::unavailable("no import")));
         assert_eq!(unavailable.diagnostic_summary()["state"], "unavailable");
     }
@@ -3668,7 +4409,7 @@ mod tests {
         assert_eq!(page.counts[2].leftover, Some(0));
         assert_eq!(page.counts[2].market_value, None);
         assert_eq!(page.counts[2].imported, None);
-        assert_eq!(format_silver(page.counts[2].market_value), "Unpriced");
+        assert_eq!(format_money(page.counts[2].market_value), "Unpriced");
 
         // A fresh draft replaces the prefilled value; Backspace clears it.
         assert!(page.begin_edit(CpField::Count(1)));
@@ -3912,15 +4653,20 @@ mod tests {
     }
 
     #[test]
-    fn cp_detail_pie_fits_at_the_minimum_window() {
+    fn cp_detail_panels_fit_at_the_minimum_window() {
         for (width, height) in [(1024.0, 700.0), (1120.0, 720.0), (1920.0, 1080.0)] {
             let layout = PlannerLayout::for_page(width, height, 1.0, true);
             let detail = CpDetailLayout::for_rect(layout.detail, 1.0);
-            assert!(detail.pie.right() <= layout.detail.right());
-            assert!(detail.grid.bottom() <= detail.pie.y);
-            assert!(detail.pie.bottom() < detail.source.y);
-            assert!(detail.source.bottom() <= layout.detail.bottom());
+            assert!(detail.name.bottom() <= detail.meta.y);
+            assert!(detail.meta.bottom() < detail.route.y);
+            assert!(detail.route.bottom() < detail.stock.y);
+            assert!(detail.stock.bottom() < detail.payback.y);
+            assert!(detail.payback.bottom() < detail.plan.y);
+            assert!(detail.pie.right() <= detail.stock.right());
+            assert!(detail.pie.bottom() <= detail.stock.bottom());
             assert!(detail.legend.right() <= layout.detail.right());
+            assert!(detail.legend.bottom() <= detail.stock.bottom());
+            assert!(detail.plan.bottom() <= layout.detail.bottom());
         }
         assert!(
             PlannerLayout::for_page(1120.0, 720.0, 1.0, false)

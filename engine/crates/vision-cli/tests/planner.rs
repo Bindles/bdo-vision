@@ -257,7 +257,7 @@ fn planner_opens_a_big_drops_window_and_stops() {
 #[test]
 fn planner_edits_the_imported_cp_plan_without_a_ledger() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        VK_0, VK_2, VK_6, VK_9, VK_BACK, VK_END, VK_F5, VK_RETURN, VK_TAB,
+        VK_0, VK_2, VK_6, VK_9, VK_BACK, VK_DOWN, VK_F5, VK_RETURN, VK_TAB,
     };
 
     let temp = tempfile::tempdir().unwrap();
@@ -284,7 +284,7 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
     let child = spawn_planner(&profile, 10_000);
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
-    post_key(window, VK_END.0);
+    post_key(window, VK_DOWN.0);
     // The CP page reads planner-state.json on the loader thread. Let that load
     // finish before the first Tab, so focus enters the CP inputs in order.
     std::thread::sleep(std::time::Duration::from_millis(1_000));
@@ -351,6 +351,28 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
     assert!(imported["required_batches"].as_i64().unwrap() > 0);
     assert!(imported["required_xp"].as_f64().unwrap() > 0.0);
     assert!((imported["target_progress"].as_f64().unwrap() - 490.1926 / 500.0).abs() < 1e-9);
+    let imported_batches = imported["required_batches"].as_i64().unwrap();
+    assert_eq!(imported["routes"]["catalyst"]["batches"], imported_batches);
+    assert_eq!(
+        imported["routes"]["catalyst"]["items"],
+        imported_batches * 10
+    );
+    assert_eq!(
+        imported["routes"]["catalyst"]["exchange_xp"],
+        imported_batches * 900
+    );
+    assert_eq!(imported["routes"]["leaf"]["items"], imported_batches * 20);
+    assert!(imported["payback"]["cash_value"].is_null());
+    assert!(imported["payback"]["break_even_days"].is_null());
+    assert_eq!(imported["mixed"]["batches"], imported_batches);
+    assert_eq!(imported["mixed"]["short_batches"], serde_json::Value::Null);
+    assert_eq!(imported["mixed"]["counts_complete"], false);
+    assert_eq!(imported["mixed"]["economic_order"], false);
+    assert_eq!(imported["mixed"]["rows"][0]["key"], "catalyst");
+    assert_eq!(imported["mixed"]["rows"][0]["batches"], imported_batches);
+    assert_eq!(imported["mixed"]["rows"][1]["batches"], 0);
+    assert_eq!(imported["quote"]["region"], serde_json::Value::Null);
+    assert_eq!(imported["quote"]["priced"], 0);
     let catalyst_required = imported["stock_cover"]["catalyst"]["required"]
         .as_i64()
         .unwrap();
@@ -402,6 +424,21 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
     assert_eq!(page["plan_supported"], true);
     assert_eq!(page["required_batches"], expected);
     assert!((page["required_xp"].as_f64().unwrap() - need).abs() < 1e-6);
+    assert_eq!(page["routes"]["catalyst"]["batches"], expected);
+    assert_eq!(page["routes"]["catalyst"]["items"], expected * 10);
+    assert_eq!(page["routes"]["catalyst"]["exchange_xp"], expected * 900);
+    assert_eq!(page["routes"]["leaf"]["items"], expected * 20);
+    assert_eq!(page["routes"]["witch"]["items"], expected * 10);
+    assert_eq!(page["payback"]["cash_value"], serde_json::Value::Null);
+    assert_eq!(page["payback"]["break_even_days"], serde_json::Value::Null);
+    assert_eq!(page["mixed"]["batches"], 10);
+    assert_eq!(page["mixed"]["items"], 110);
+    assert_eq!(page["mixed"]["rows"][0]["batches"], 9);
+    assert_eq!(page["mixed"]["rows"][1]["batches"], 0);
+    assert_eq!(page["mixed"]["rows"][2]["batches"], 1);
+    assert_eq!(page["mixed"]["counts_complete"], false);
+    assert_eq!(page["mixed"]["short_batches"], serde_json::Value::Null);
+    assert_eq!(page["mixed"]["cash_value"], serde_json::Value::Null);
     let catalyst_required = expected * 10;
     let catalyst_used = 99.min(catalyst_required);
     assert_eq!(
@@ -463,6 +500,116 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
         vec!["planner-state.json".to_owned()],
         "a CP edit must not write a ledger, quote cache or settings file"
     );
+}
+
+/// The native mixed plan uses the same whole-batch allocation and priced
+/// opportunity cost as the CP domain. This is native parity; browser parity for
+/// mixed plans remains a separate task.
+#[test]
+fn sampled_cp_mixed_plans_match_the_domain_target_plan() {
+    use std::collections::BTreeMap;
+    use vision_ui::planner::{CpPage, CpProduct, CpQuote};
+
+    let products = vec![
+        CpProduct {
+            key: "catalyst".to_owned(),
+            name: "Mysterious Catalyst".to_owned(),
+            batch: Some(10),
+            xp: 900,
+        },
+        CpProduct {
+            key: "witch".to_owned(),
+            name: "Witch's Delicacy".to_owned(),
+            batch: Some(10),
+            xp: 900,
+        },
+        CpProduct {
+            key: "leaf".to_owned(),
+            name: "Blush Leaf".to_owned(),
+            batch: Some(20),
+            xp: 900,
+        },
+    ];
+    let curve = (0..vision_planners::cp::max_cp())
+        .map(vision_planners::cp::xp_per_cp)
+        .collect::<Option<Vec<_>>>()
+        .expect("the bundled CP curve");
+    let state = serde_json::json!({
+        "schema": 1,
+        "cp_plan": {
+            "cp": 400,
+            "percent": 50.0,
+            "target": 525,
+            "counts": {"catalyst": 5000, "witch": 4000, "leaf": 3000}
+        }
+    });
+    let mut page = CpPage::from_state_with_curve(&state, &products, &curve);
+    let quote_prices = [
+        ("catalyst", "Powder of Time", 10_000_i64, 200_i64),
+        ("witch", "Beer", 1_000_i64, 500_i64),
+        ("leaf", "Special Pepper Seed", 20_000_i64, 4_i64),
+    ];
+    let quotes: BTreeMap<String, CpQuote> = quote_prices
+        .iter()
+        .map(|(key, route, unit, units)| {
+            (
+                (*key).to_owned(),
+                CpQuote {
+                    per_batch: *unit as f64 * *units as f64 * 0.845,
+                    cash_route: (*route).to_owned(),
+                    source: "Central Market (NA)".to_owned(),
+                    region: "NA".to_owned(),
+                },
+            )
+        })
+        .collect();
+    page.apply_quotes(quotes.clone());
+    let plan = page.mixed_plan().expect("the native mixed plan");
+
+    let domain_quotes: vision_planners::loot::Quotes = quote_prices
+        .iter()
+        .map(|(_, route, unit, _)| ((*route).to_owned(), serde_json::json!({"unit_price": unit})))
+        .collect();
+    let report = vision_planners::cp::calculate(
+        &serde_json::json!({
+            "cp": 400,
+            "percent": 50.0,
+            "target": 525,
+            "counts": {"catalyst": 5000, "witch": 4000, "leaf": 3000},
+            "cashPolicy": "market"
+        }),
+        &domain_quotes,
+    )
+    .expect("the CP domain report");
+    let target = vision_planners::cp::target_plan(&report).expect("the domain target plan");
+    let owned = &target["owned"];
+    assert_eq!(plan.required_batches, target["requiredBatches"]);
+    assert_eq!(plan.batches, owned["batches"]);
+    assert_eq!(
+        plan.items,
+        owned["allocation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["items"].as_i64().unwrap())
+            .sum::<i64>()
+    );
+    assert_eq!(target["economicOrderKnown"], true);
+    assert!(plan.economic_order);
+    assert!((plan.cash_value.unwrap() - owned["opportunityCost"].as_f64().unwrap()).abs() < 1e-6);
+    for row in owned["allocation"].as_array().unwrap() {
+        let key = row["key"].as_str().unwrap();
+        let native = plan
+            .rows
+            .iter()
+            .find(|candidate| candidate.key == key)
+            .expect("each domain row has a native row");
+        assert_eq!(native.batches, row["batches"]);
+        assert_eq!(native.items, row["items"]);
+        assert!(
+            (native.cash_value.unwrap() - row["opportunityCost"].as_f64().unwrap()).abs() < 1e-6
+        );
+    }
 }
 
 /// The Imperial page loads without a ledger, keeps every price unknown, and
@@ -690,4 +837,238 @@ fn planner_reads_market_regions_and_reloads_the_cache() {
     assert_eq!(book.market_region().unwrap().as_deref(), Some("NA"));
     let store = vision_store::Store::open_read_only(&history).unwrap();
     assert_eq!(store.count().unwrap(), 0, "the market view writes no loot");
+}
+
+fn assert_json_close(actual: &serde_json::Value, expected: &serde_json::Value, path: &str) {
+    use serde_json::Value;
+    match (actual, expected) {
+        (Value::Object(actual), Value::Object(expected)) => {
+            assert_eq!(
+                actual.len(),
+                expected.len(),
+                "{path}: object field count differs ({} != {})",
+                actual.len(),
+                expected.len()
+            );
+            for (key, expected) in expected {
+                let actual = actual
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{path}.{key}: missing"));
+                assert_json_close(actual, expected, &format!("{path}.{key}"));
+            }
+        }
+        (Value::Array(actual), Value::Array(expected)) => {
+            assert_eq!(actual.len(), expected.len(), "{path}: array length differs");
+            for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                assert_json_close(actual, expected, &format!("{path}[{index}]"));
+            }
+        }
+        (Value::Number(actual), Value::Number(expected)) => {
+            let actual = actual.as_f64().unwrap();
+            let expected = expected.as_f64().unwrap();
+            assert!(
+                (actual - expected).abs() <= 1e-6_f64.max(expected.abs() * 1e-9),
+                "{path}: {actual} != {expected}"
+            );
+        }
+        _ => assert_eq!(actual, expected, "{path} differs"),
+    }
+}
+
+/// The native mixed plan and the domain inverse target must match samples
+/// produced by the shipped browser engine. The fixture is regenerated with
+/// `python engine/tools/cp_mixed_browser.py`; it is synthetic and reads no
+/// profile. Native deliberately withholds the lowest-order claim when an owned
+/// count is unknown, so those safer fields are checked separately.
+#[test]
+fn sampled_browser_mixed_plans_match_native() {
+    use std::collections::BTreeMap;
+    use vision_ui::planner::{CpPage, CpProduct, CpQuote};
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../vision-planners/tests/fixtures/cp-mixed-browser.json"
+    ))
+    .expect("the browser parity fixture");
+    let spec = vision_planners::assets::cp();
+    let products: Vec<CpProduct> = spec["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|product| CpProduct {
+            key: product["key"].as_str().unwrap().to_owned(),
+            name: product["name"].as_str().unwrap().to_owned(),
+            batch: product["batch"].as_i64(),
+            xp: product["xp"].as_i64().unwrap_or(900),
+        })
+        .collect();
+    let curve = (0..vision_planners::cp::max_cp())
+        .map(vision_planners::cp::xp_per_cp)
+        .collect::<Option<Vec<_>>>()
+        .expect("the bundled CP curve");
+    let samples = fixture["samples"].as_array().expect("fixture samples");
+    assert_eq!(samples.len(), 14, "the committed browser sample set");
+    let all_keys = ["catalyst", "witch", "leaf"];
+
+    for (index, sample) in samples.iter().enumerate() {
+        let label = sample["label"].as_str().unwrap_or("sample");
+        let state = &sample["state"];
+        let quotes: vision_planners::loot::Quotes = sample["quotes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, quote)| (name.clone(), quote.clone()))
+            .collect();
+        let report = vision_planners::cp::calculate(state, &quotes)
+            .unwrap_or_else(|error| panic!("sample {index} ({label}): {error}"));
+        let target = vision_planners::cp::target_plan(&report)
+            .unwrap_or_else(|error| panic!("sample {index} ({label}): {error}"));
+        assert_json_close(
+            &target,
+            &sample["target_plan"],
+            &format!("sample {index} ({label})"),
+        );
+
+        let page = CpPage::from_state_with_curve(
+            &serde_json::json!({"cp_plan": state}),
+            &products,
+            &curve,
+        );
+        assert!(
+            page.state.is_ready(),
+            "sample {index} ({label}): native page must be ready"
+        );
+        let mut native_quotes: BTreeMap<String, CpQuote> = BTreeMap::new();
+        for product in report["products"].as_array().unwrap() {
+            let key = product["key"].as_str().unwrap();
+            let best = &product["best"];
+            if best["known"] == true
+                && let Some(per_batch) = best["perBatch"].as_f64()
+            {
+                native_quotes.insert(
+                    key.to_owned(),
+                    CpQuote {
+                        per_batch,
+                        cash_route: best["item"].as_str().unwrap_or("").to_owned(),
+                        source: best["source"].as_str().unwrap_or("").to_owned(),
+                        region: "NA".to_owned(),
+                    },
+                );
+            }
+        }
+        let mut page = page;
+        page.apply_quotes(native_quotes);
+        let plan = page
+            .mixed_plan()
+            .unwrap_or_else(|| panic!("sample {index} ({label}): native mixed plan"));
+        let owned = &target["owned"];
+        assert_eq!(
+            plan.required_batches, target["requiredBatches"],
+            "sample {index} ({label}): required batches"
+        );
+        assert_eq!(
+            plan.batches, owned["batches"],
+            "sample {index} ({label}): owned batches"
+        );
+        let owned_items: i64 = owned["allocation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["items"].as_i64().unwrap())
+            .sum();
+        assert_eq!(
+            plan.items, owned_items,
+            "sample {index} ({label}): owned items"
+        );
+        for row in owned["allocation"].as_array().unwrap() {
+            let key = row["key"].as_str().unwrap();
+            let native = plan
+                .rows
+                .iter()
+                .find(|candidate| candidate.key == key)
+                .unwrap_or_else(|| panic!("sample {index} ({label}): missing native row {key}"));
+            assert_eq!(
+                native.batches, row["batches"],
+                "sample {index} ({label}): {key} batches"
+            );
+            assert_eq!(
+                native.items, row["items"],
+                "sample {index} ({label}): {key} items"
+            );
+        }
+        let counts_complete = state["counts"]
+            .as_object()
+            .is_some_and(|counts| all_keys.iter().all(|key| counts.contains_key(*key)));
+        if counts_complete {
+            assert_eq!(
+                plan.cash_value.is_some(),
+                owned["opportunityCost"].is_number(),
+                "sample {index} ({label}): cash completeness"
+            );
+            if let Some(cash) = plan.cash_value {
+                assert!(
+                    (cash - owned["opportunityCost"].as_f64().unwrap()).abs() < 1e-6,
+                    "sample {index} ({label}): cash {cash} != {}",
+                    owned["opportunityCost"]
+                );
+            }
+        }
+    }
+}
+
+/// The native route uses the same whole-bundle arithmetic as the CP domain.
+/// Prices stay absent, so no sample may turn an unknown payback into zero.
+#[test]
+fn sampled_cp_routes_match_the_domain_curve() {
+    use vision_ui::planner::{CpPage, CpProduct};
+
+    let products = vec![
+        CpProduct {
+            key: "catalyst".to_owned(),
+            name: "Mysterious Catalyst".to_owned(),
+            batch: Some(10),
+            xp: 900,
+        },
+        CpProduct {
+            key: "witch".to_owned(),
+            name: "Witch's Delicacy".to_owned(),
+            batch: Some(10),
+            xp: 900,
+        },
+        CpProduct {
+            key: "leaf".to_owned(),
+            name: "Blush Leaf".to_owned(),
+            batch: Some(20),
+            xp: 900,
+        },
+    ];
+    let curve = (0..vision_planners::cp::max_cp())
+        .map(vision_planners::cp::xp_per_cp)
+        .collect::<Option<Vec<_>>>()
+        .expect("the bundled CP curve");
+    for (cp, percent, target) in [(0, 0.0, 600), (490, 19.26, 500), (490, 19.26, 600)] {
+        let state = serde_json::json!({
+            "schema": 1,
+            "cp_plan": {
+                "cp": cp,
+                "percent": percent,
+                "target": target,
+                "counts": {"catalyst": 0}
+            }
+        });
+        let page = CpPage::from_state_with_curve(&state, &products, &curve);
+        let need = vision_planners::cp::to_target(cp, percent, target);
+        let expected = ((need - 1e-7).max(0.0) / 900.0).ceil() as i64;
+        assert_eq!(
+            page.required_batches(),
+            Some(expected),
+            "cp={cp}, percent={percent}, target={target}"
+        );
+        let route = page.route(&page.counts[0]).expect("the sampled route");
+        assert_eq!(route.batches, expected);
+        assert_eq!(route.items, expected * 10);
+        assert_eq!(route.exchange_xp, expected * 900);
+        let payback = page.payback().expect("the payback state");
+        assert_eq!(payback.cash_value, None, "no quote may imply zero cash");
+        assert_eq!(payback.break_even_days, None);
+    }
 }

@@ -7,10 +7,11 @@
 
 use crate::UiError;
 use crate::planner::{
-    CP_PRESETS, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, ImperialKind,
+    CP_PRESETS, CpCount, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, ImperialKind,
     ImperialOption, ImperialPage, ImperialSort, PageState, PlannerLayout, PlannerModel,
     PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count, format_cp,
-    format_heat_note, format_money, format_observed, format_profit, format_recorded, format_silver,
+    format_heat_note, format_mixed_plan, format_money, format_observed, format_payback,
+    format_profit, format_recorded, format_route, format_silver,
 };
 use std::mem::size_of;
 use std::sync::Arc;
@@ -543,11 +544,11 @@ impl PlannerApp {
                 }
                 .to_owned();
                 let subtitle = if page.example {
-                    "Browser example — edit the target or counts below. Prices stay unknown."
+                    "Browser example — edit the target or counts below."
                 } else if page.is_edited() {
-                    "Edited from the imported plan — not saved. Prices stay unknown."
+                    "Edited from the imported plan — not saved."
                 } else {
-                    "Imported plan — edit the target or counts below. Prices stay unknown."
+                    "Imported plan — edit the target or counts below."
                 };
                 (
                     "CP Intelligence",
@@ -613,6 +614,26 @@ impl PlannerApp {
             painter.fonts.body,
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
+        if let PlannerPage::Cp(page) = self.model.page() {
+            painter.text(
+                &page.quote_note(),
+                Rect::new(
+                    layout.header.x,
+                    layout.header.y + 68.0 * scale,
+                    layout.header.width - 150.0 * scale,
+                    16.0 * scale,
+                ),
+                if page.quote_error.is_some() {
+                    COLOR_GOLD
+                } else if page.quote_region.is_some() {
+                    COLOR_TEAL
+                } else {
+                    COLOR_MUTED
+                },
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
         painter.text(
             &badge,
             Rect::new(
@@ -2716,7 +2737,7 @@ impl PlannerApp {
                 (Some(_), Some(_)) => ("0".to_owned(), COLOR_TEXT),
                 _ => ("—".to_owned(), COLOR_MUTED),
             };
-            let value = format_silver(row.market_value);
+            let value = format_money(row.market_value);
             let cells = [
                 (row.name.as_str(), columns[0], DT_LEFT, COLOR_TEXT),
                 (owned.as_str(), columns[1], DT_RIGHT, COLOR_TEXT),
@@ -2830,72 +2851,86 @@ impl PlannerApp {
             );
             return;
         };
-        let x = layout.detail.x + 16.0 * scale;
-        let width = layout.detail.width - 32.0 * scale;
+        let detail_layout = CpDetailLayout::for_rect(layout.detail, scale);
         painter.text(
             &row.name,
-            Rect::new(x, layout.detail.y + 36.0 * scale, width, 50.0 * scale),
+            detail_layout.name,
             COLOR_TEXT,
             painter.fonts.body,
-            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         painter.text(
-            "BYPRODUCT COUNT",
-            Rect::new(x, layout.detail.y + 88.0 * scale, width, 18.0 * scale),
-            COLOR_TEAL,
+            &format!(
+                "OWNED {} · BATCH {} · REMAINDER {}",
+                format_count(row.quantity),
+                format_count(row.batch),
+                format_count(row.leftover)
+            ),
+            detail_layout.meta,
+            COLOR_MUTED,
             painter.fonts.small,
-            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
-        painter.fill(
-            Rect::new(x, layout.detail.y + 106.0 * scale, width, 1.0 * scale),
-            COLOR_LINE,
-        );
-        let detail_layout = CpDetailLayout::for_rect(layout.detail, scale);
-        let grid_top = detail_layout.grid.y;
-        let column_width = detail_layout.column_width;
-        let label_width = detail_layout.label_width;
-        let fields = [
-            ("Quantity", format_count(row.quantity)),
-            ("Batch", format_count(row.batch)),
-            ("Owned", format_count(row.batches)),
-            ("Remainder", format_count(row.leftover)),
-            ("From import", format_count(row.imported)),
-            ("Market", format_silver(row.market_value)),
-        ];
-        for (index, (label, value)) in fields.into_iter().enumerate() {
-            let field_x = x + (index % 2) as f32 * column_width;
-            let field_y = grid_top + (index / 2) as f32 * 17.0 * scale;
-            painter.text(
-                label,
-                Rect::new(field_x, field_y, label_width, 16.0 * scale),
-                COLOR_MUTED,
-                painter.fonts.small,
-                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-            );
-            painter.text(
-                &value,
-                Rect::new(
-                    field_x + label_width,
-                    field_y,
-                    (column_width - label_width).max(0.0),
-                    16.0 * scale,
-                ),
-                COLOR_TEXT,
-                painter.fonts.small,
-                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-            );
+
+        self.paint_cp_route(painter, page, row, index, detail_layout.route);
+        self.paint_cp_stock(painter, page, row, index, &detail_layout);
+        self.paint_cp_payback(painter, page, detail_layout.payback);
+        self.paint_cp_plan(painter, page, detail_layout.plan);
+    }
+
+    fn paint_cp_route(
+        &self,
+        painter: &Painter<'_>,
+        page: &CpPage,
+        row: &CpCount,
+        index: usize,
+        area: Rect,
+    ) {
+        let scale = self.render_scale;
+        let body = self.paint_cp_panel(painter, area, "ROUTE · SINGLE PRODUCT");
+        match page.route(row) {
+            Some(route) => {
+                let (route_text, xp_text) = format_route(route);
+                painter.text(
+                    &route_text,
+                    Rect::new(body.x, body.y, body.width, 12.0 * scale),
+                    COLOR_TEXT,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                painter.text(
+                    &xp_text,
+                    Rect::new(body.x, body.y + 12.0 * scale, body.width, 12.0 * scale),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+            None => {
+                painter.text(
+                    page.route_hint(row, index),
+                    body,
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+            }
         }
-        let stock_y = detail_layout.pie.y - 14.0 * scale;
-        painter.text(
-            "STOCK COVER",
-            Rect::new(x, stock_y, width, 14.0 * scale),
-            COLOR_TEAL,
-            painter.fonts.small,
-            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
-        );
+    }
+
+    fn paint_cp_stock(
+        &self,
+        painter: &Painter<'_>,
+        page: &CpPage,
+        row: &CpCount,
+        index: usize,
+        detail: &CpDetailLayout,
+    ) {
+        let scale = self.render_scale;
+        let body = self.paint_cp_panel(painter, detail.stock, "STOCK");
         match page.stock_cover(row) {
             Some(cover) => {
-                let pie = detail_layout.pie;
+                let pie = detail.pie;
                 painter.circle(pie, COLOR_LINE);
                 let total = cover.used + cover.shortage + cover.spare;
                 if total == 0 {
@@ -2914,7 +2949,7 @@ impl PlannerApp {
                         }
                     }
                 }
-                let hole = detail_layout.hole;
+                let hole = detail.hole;
                 painter.circle(hole, COLOR_PANEL);
                 painter.text(
                     &format!("{}%", cover.percent),
@@ -2923,8 +2958,8 @@ impl PlannerApp {
                     painter.fonts.small,
                     DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
                 );
-                let legend_x = detail_layout.legend.x;
-                let legend_width = detail_layout.legend.width;
+                let legend_x = detail.legend.x;
+                let legend_width = detail.legend.width;
                 for (index, (label, value, color)) in [
                     ("USED", cover.used, COLOR_TEAL),
                     ("SHORT", cover.shortage, COLOR_GOLD),
@@ -2933,7 +2968,7 @@ impl PlannerApp {
                 .into_iter()
                 .enumerate()
                 {
-                    let legend_y = stock_y + (16.0 + index as f32 * 14.0) * scale;
+                    let legend_y = detail.legend.y + index as f32 * 11.0 * scale;
                     painter.fill(
                         Rect::new(legend_x, legend_y + 4.0 * scale, 7.0 * scale, 7.0 * scale),
                         color,
@@ -2944,7 +2979,7 @@ impl PlannerApp {
                             legend_x + 12.0 * scale,
                             legend_y,
                             48.0 * scale,
-                            14.0 * scale,
+                            11.0 * scale,
                         ),
                         COLOR_MUTED,
                         painter.fonts.small,
@@ -2956,7 +2991,7 @@ impl PlannerApp {
                             legend_x + 60.0 * scale,
                             legend_y,
                             (legend_width - 60.0 * scale).max(0.0),
-                            14.0 * scale,
+                            11.0 * scale,
                         ),
                         COLOR_TEXT,
                         painter.fonts.small,
@@ -2967,33 +3002,157 @@ impl PlannerApp {
             None => {
                 painter.text(
                     page.stock_cover_hint(row, index),
-                    Rect::new(x, detail_layout.pie.y, width, 34.0 * scale),
+                    body,
                     COLOR_MUTED,
                     painter.fonts.small,
                     DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
                 );
             }
         }
-        let source = detail_layout.source;
-        painter.text(
-            "SOURCE",
-            Rect::new(source.x, source.y, source.width, 12.0 * scale),
-            COLOR_MUTED,
-            painter.fonts.small,
-            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        painter.text(
-            &format!("imported {} · browser planner", page.imported_at),
-            Rect::new(
-                source.x,
-                source.y + 12.0 * scale,
-                source.width,
-                12.0 * scale,
+    }
+
+    fn paint_cp_payback(&self, painter: &Painter<'_>, page: &CpPage, area: Rect) {
+        let scale = self.render_scale;
+        let body = self.paint_cp_panel(painter, area, "PAYBACK · TARGET MIX");
+        let payback = page.payback();
+        let (cash_text, break_even_text) = format_payback(payback);
+        let cash_known = payback.is_some_and(|payback| payback.cash_value.is_some());
+        let break_even_known = payback.is_some_and(|payback| payback.break_even_days.is_some());
+        for (index, (label, value, color)) in [
+            (
+                "Cash value",
+                cash_text,
+                if cash_known { COLOR_TEXT } else { COLOR_MUTED },
             ),
-            COLOR_MUTED,
+            (
+                "Break-even",
+                break_even_text,
+                if break_even_known {
+                    COLOR_TEXT
+                } else {
+                    COLOR_MUTED
+                },
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = body.y + index as f32 * 12.0 * scale;
+            painter.text(
+                label,
+                Rect::new(body.x, y, 68.0 * scale, 12.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            painter.text(
+                &value,
+                Rect::new(
+                    body.x + 68.0 * scale,
+                    y,
+                    (body.width - 68.0 * scale).max(0.0),
+                    12.0 * scale,
+                ),
+                color,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
+    /// Draw the owned mixed plan in the compact fourth panel. The two lines are
+    /// a summary; unknown stock or price is named instead of hidden.
+    fn paint_cp_plan(&self, painter: &Painter<'_>, page: &CpPage, area: Rect) {
+        let scale = self.render_scale;
+        painter.fill(area, COLOR_PANEL_ALT);
+        painter.frame(area, COLOR_LINE);
+        let plan = page.mixed_plan();
+        let title = match plan.as_ref() {
+            None => "MIXED PLAN",
+            Some(plan) if plan.required_batches == 0 => "MIXED PLAN · TARGET REACHED",
+            Some(plan) if !plan.counts_complete => "MIXED PLAN · UNKNOWN STOCK",
+            Some(plan) if plan.economic_order => "MIXED PLAN · LOWEST CASH",
+            Some(_) => "MIXED PLAN · CATALOG ORDER",
+        };
+        painter.text(
+            title,
+            Rect::new(
+                area.x + 10.0 * scale,
+                area.y + 2.0 * scale,
+                area.width - 20.0 * scale,
+                10.0 * scale,
+            ),
+            COLOR_TEAL,
             painter.fonts.small,
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
+        match plan {
+            Some(plan) => {
+                let (line, order) = format_mixed_plan(Some(&plan));
+                painter.text(
+                    &line,
+                    Rect::new(
+                        area.x + 10.0 * scale,
+                        area.y + 13.0 * scale,
+                        area.width - 20.0 * scale,
+                        10.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                painter.text(
+                    &order,
+                    Rect::new(
+                        area.x + 10.0 * scale,
+                        area.y + 23.0 * scale,
+                        area.width - 20.0 * scale,
+                        10.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+            None => painter.text(
+                page.mixed_hint(),
+                Rect::new(
+                    area.x + 10.0 * scale,
+                    area.y + 13.0 * scale,
+                    area.width - 20.0 * scale,
+                    18.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            ),
+        }
+    }
+
+    /// Draw one CP detail panel and return its text body. The three panels use
+    /// the same border and title rhythm, so their content stays aligned.
+    fn paint_cp_panel(&self, painter: &Painter<'_>, area: Rect, title: &str) -> Rect {
+        let scale = self.render_scale;
+        painter.fill(area, COLOR_PANEL_ALT);
+        painter.frame(area, COLOR_LINE);
+        painter.text(
+            title,
+            Rect::new(
+                area.x + 10.0 * scale,
+                area.y + 3.0 * scale,
+                area.width - 20.0 * scale,
+                12.0 * scale,
+            ),
+            COLOR_TEAL,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        Rect::new(
+            area.x + 10.0 * scale,
+            area.y + 17.0 * scale,
+            area.width - 20.0 * scale,
+            (area.height - 20.0 * scale).max(0.0),
+        )
     }
 
     fn paint_footer(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
@@ -3128,6 +3287,7 @@ impl PlannerApp {
                 let committed = self.model.commit_cp_edit();
                 let mut trace = committed == Some(true);
                 let mut on_input = false;
+                let mut filters_changed = false;
                 if let Some(form) = layout.cp_form.as_ref() {
                     if let Some(field) = form.field_at(x, y) {
                         self.model.focus_cp_input(field);
@@ -3160,7 +3320,6 @@ impl PlannerApp {
                         self.model.focus = FocusArea::Rows;
                     }
                 }
-                let mut filters_changed = false;
                 if !on_input && self.model.section == PlannerSection::Imperial {
                     let controls = layout.imperial_controls;
                     if controls.cooking.contains(x, y) {

@@ -10,14 +10,20 @@
 
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use vision_store::Profile;
 use vision_ui::planner::{
-    BigDropsPage, CpPage, CpProduct, ImperialPage, MarketPage, PlannerOptions,
+    BigDropsPage, CpPage, CpProduct, CpQuote, ImperialPage, MarketPage, PlannerOptions,
     PlannerSource,
 };
+
+/// The browser's default market sale retention. The native view has no quote
+/// editor yet, so it uses the same documented default rather than invent a tax
+/// rate. The cash ordering is unaffected by this factor.
+const CP_SALE_RETENTION: f64 = 0.845;
 
 pub struct PlannerArgs {
     pub profile: Profile,
@@ -53,12 +59,20 @@ impl PlannerSource for ProfilePlanner {
     fn cp(&self) -> std::result::Result<CpPage, String> {
         let state = vision_planners::native_state::load(&self.root)
             .map_err(|error| format!("planner state: {error}"))?;
-        Ok(match state {
-            Some(state) => CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve()),
-            None => CpPage::unavailable(
+        let Some(state) = state else {
+            return Ok(CpPage::unavailable(
                 "No imported planner state. Export native state from CP Intelligence, then run vision import-state.",
-            ),
-        })
+            ));
+        };
+        let mut page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        if !page.state.is_ready() {
+            return Ok(page);
+        }
+        match cp_quotes(&self.history) {
+            Ok(quotes) => page.apply_quotes(quotes),
+            Err(error) => page.set_quote_error(error),
+        }
+        Ok(page)
     }
 
     /// Build both Imperial rankings from exact cached item IDs. The imported CP
@@ -179,6 +193,87 @@ fn imperial_quotes(history: &Path) -> (Map<String, Value>, Option<String>, usize
     }
     let count = by_id.len();
     (by_id, region, count, None)
+}
+
+/// Read the exact cached cash routes for the three CP byproducts. A missing
+/// ledger is an unpriced profile, not an error. A present cache that cannot be
+/// read is an error, and the page then keeps every price unknown instead of
+/// using a partial quote set. No network request and no schema write happens.
+fn cp_quotes(history: &Path) -> std::result::Result<BTreeMap<String, CpQuote>, String> {
+    if !history.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let book = vision_planners::price_book::PriceBook::open_readonly(history)
+        .map_err(|error| format!("quote cache: {error}"))?;
+    let quotes = book
+        .all(None)
+        .map_err(|error| format!("quote cache: {error}"))?;
+    let mut priced = BTreeMap::new();
+    for product in vision_planners::assets::cp()["products"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(key) = product["key"].as_str().filter(|key| !key.is_empty()) else {
+            continue;
+        };
+        let mut best: Option<CpQuote> = None;
+        for reward in product["rewards"].as_array().into_iter().flatten() {
+            let Some(reward) = reward.as_array() else {
+                continue;
+            };
+            let Some(item) = reward.first().and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let Some(units) = reward.get(1).and_then(|value| value.as_i64()) else {
+                continue;
+            };
+            if units <= 0 {
+                continue;
+            }
+            let Some(quote) = quotes.get(item) else {
+                continue;
+            };
+            let Some(unit_price) = quote
+                .get("unit_price")
+                .and_then(|value| value.as_i64())
+                .filter(|price| (1..=1_000_000_000_000).contains(price))
+            else {
+                continue;
+            };
+            if quote.get("price_basis").and_then(|value| value.as_str()) == Some("npc_vendor") {
+                continue;
+            }
+            let per_batch = unit_price as f64 * units as f64 * CP_SALE_RETENTION;
+            if !per_batch.is_finite() || per_batch <= 0.0 {
+                continue;
+            }
+            if best
+                .as_ref()
+                .is_some_and(|current| current.per_batch >= per_batch)
+            {
+                continue;
+            }
+            best = Some(CpQuote {
+                per_batch,
+                cash_route: item.to_owned(),
+                source: quote
+                    .get("source")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("Cached market quote")
+                    .to_owned(),
+                region: quote
+                    .get("region")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+            });
+        }
+        if let Some(best) = best {
+            priced.insert(key.to_owned(), best);
+        }
+    }
+    Ok(priced)
 }
 
 /// The CP display names and batch sizes come from the same bundled asset as
@@ -319,6 +414,81 @@ mod tests {
         assert!(page.required_items(&page.counts[0]).is_some());
         assert!(!page.is_edited());
         assert!(!history.exists(), "a CP read must not create the ledger");
+    }
+
+    #[test]
+    fn the_source_prices_the_mixed_plan_from_cached_quotes() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("profile");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = cp_state();
+        state["cp_plan"]["counts"] = serde_json::json!({
+            "catalyst": 750_000,
+            "witch": 0,
+            "leaf": 20
+        });
+        std::fs::write(
+            vision_planners::native_state::path(&root),
+            serde_json::to_string(&state).unwrap(),
+        )
+        .unwrap();
+        let history = root.join("loot-history.sqlite3");
+        let book = vision_planners::price_book::PriceBook::open(&history).unwrap();
+        book.update_market(
+            &serde_json::json!([
+                {"name": "Powder of Darkness", "price": 100_000},
+                {"name": "Beer", "price": 2_000},
+                {"name": "Special Pepper Seed", "price": 5_000}
+            ]),
+            "NA",
+            true,
+        )
+        .unwrap();
+        let source = ProfilePlanner::new(root.clone(), history);
+        let page = source.cp().unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.quote_region.as_deref(), Some("NA"));
+        assert!(page.quote_error.is_none());
+        assert_eq!(
+            page.counts[0].quote.as_ref().unwrap().cash_route,
+            "Powder of Darkness"
+        );
+        assert_eq!(
+            page.counts[0].quote.as_ref().unwrap().per_batch,
+            100_000.0 * 200.0 * CP_SALE_RETENTION
+        );
+        assert_eq!(
+            page.counts[2].quote.as_ref().unwrap().per_batch,
+            5_000.0 * 4.0 * CP_SALE_RETENTION
+        );
+        assert_eq!(
+            page.counts[0].market_value,
+            Some(75_000.0 * 100_000.0 * 200.0 * CP_SALE_RETENTION)
+        );
+        assert_eq!(
+            page.counts[2].market_value,
+            Some(1.0 * 5_000.0 * 4.0 * CP_SALE_RETENTION)
+        );
+        let plan = page.mixed_plan().unwrap();
+        assert!(plan.counts_complete);
+        assert!(plan.economic_order);
+        assert!(plan.cash_value.is_some());
+        assert_eq!(plan.short_batches, Some(0));
+        assert_eq!(plan.rows[0].key, "leaf");
+        assert_eq!(plan.rows[2].key, "catalyst");
+        assert_eq!(
+            plan.rows[0].batches, 1,
+            "the cheapest whole batch is spent first"
+        );
+        assert_eq!(plan.rows[2].batches, plan.required_batches - 1);
+        assert_eq!(
+            page.payback().expect("the target plan payback").cash_value,
+            plan.cash_value
+        );
+        assert!(
+            page.quote_note().contains("NA"),
+            "the header names the cached region"
+        );
     }
 
     #[test]
