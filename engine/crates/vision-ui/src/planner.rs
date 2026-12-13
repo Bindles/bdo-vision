@@ -462,6 +462,9 @@ pub struct MarketPage {
     pub saved_region: Option<String>,
     pub rows: Vec<MarketItem>,
     pub basis: String,
+    /// Last live-refresh status. It is shown in the footer and cleared by the
+    /// next cache read, so a stale success or error never hides a new load.
+    pub live_note: Option<String>,
 }
 
 impl Default for MarketPage {
@@ -478,6 +481,7 @@ impl MarketPage {
             saved_region: None,
             rows: Vec::new(),
             basis: String::new(),
+            live_note: None,
         }
     }
 
@@ -516,11 +520,11 @@ impl MarketPage {
         let priced = items.iter().filter(|item| item.is_priced()).count();
         let basis = if items.is_empty() {
             format!(
-                "No cached {region} items. Reload after the browser writes quotes; no network request is made here."
+                "No cached {region} items. Refresh quotes from Arsha or reload after the browser writes them."
             )
         } else {
             format!(
-                "{priced} priced · {} unknown-price · cached {region} rows. No network request.",
+                "{priced} priced · {} unknown-price · cached {region} rows.",
                 items.len() - priced
             )
         };
@@ -530,6 +534,7 @@ impl MarketPage {
             saved_region: saved_region.map(|region| region.trim().to_uppercase()),
             rows: items,
             basis,
+            live_note: None,
         })
     }
 
@@ -547,7 +552,7 @@ impl MarketPage {
                 "Showing cached {region}; the profile's saved region is {saved}. Region browsing does not change the profile."
             ),
             (Some(region), _) => {
-                format!("Cached {region} market rows · reload only, no network request.")
+                format!("Cached {region} market rows · reload reads SQLite only.")
             }
             (None, Some(region)) => format!("No saved region · showing cached {region} rows."),
             _ => "Select NA or EU to read a cached region.".to_owned(),
@@ -2819,6 +2824,13 @@ impl PlannerModel {
         self.pages[PlannerSection::Market.index()].as_market_mut()
     }
 
+    /// Show the last live-refresh status without replacing the cached rows.
+    pub fn set_market_live_note(&mut self, note: impl Into<String>) {
+        if let Some(page) = self.market_page_mut() {
+            page.live_note = Some(note.into());
+        }
+    }
+
     /// Pin the region for the next market load. The saved cache context is not
     /// changed; only the displayed region is. Returns false for an invalid or
     /// already selected region.
@@ -2916,8 +2928,13 @@ pub trait PlannerSource: Send + Sync {
     /// imported CP are read by the source, never by the window.
     fn imperial(&self, mastery: i64) -> Result<ImperialPage, String>;
     /// Read one cached region. `None` follows the saved region. This is a
-    /// read-only cache view; no network refresh happens behind it.
+    /// cache read; a live provider refresh is a separate explicit call.
     fn market(&self, region: Option<String>) -> Result<MarketPage, String>;
+    /// Fetch live provider quotes for exact cached IDs and write them through
+    /// the shared cache. The default keeps test sources and older hosts local.
+    fn refresh_market(&self, _region: String, _ids: Vec<i64>) -> Result<usize, String> {
+        Err("Live quote refresh is not available in this build.".to_owned())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3110,13 +3127,15 @@ impl ImperialControls {
     }
 }
 
-/// Region and cache-reload targets for the Market header strip. Reload means
-/// re-read the local SQLite cache; it never performs a network request.
+/// Region, cache-reload and live-refresh targets for the Market header strip.
+/// Reload means re-read the local SQLite cache; live refresh asks Arsha for the
+/// visible cached IDs and writes through the shared quote cache.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarketControls {
     pub na: Rect,
     pub eu: Rect,
     pub reload: Rect,
+    pub live: Rect,
 }
 
 impl MarketControls {
@@ -3128,7 +3147,13 @@ impl MarketControls {
         let na = Rect::new(header.x, y, 48.0 * scale, height);
         let eu = Rect::new(na.right() + gap, y, 48.0 * scale, height);
         let reload = Rect::new(eu.right() + 12.0 * scale, y, 132.0 * scale, height);
-        Self { na, eu, reload }
+        let live = Rect::new(reload.right() + 6.0 * scale, y, 150.0 * scale, height);
+        Self {
+            na,
+            eu,
+            reload,
+            live,
+        }
     }
 }
 
@@ -4775,6 +4800,37 @@ mod tests {
     }
 
     #[test]
+    fn a_live_note_keeps_the_cached_rows_and_clears_on_the_next_read() {
+        let rows = json!([
+            {"id": 1, "name": "Ash Timber", "price": 1250},
+            {"id": 2, "name": "Unknown", "price": null}
+        ]);
+        let page = MarketPage::from_rows(Some("NA".to_owned()), "NA".to_owned(), &rows).unwrap();
+        let mut model = PlannerModel::default();
+        model.select_section(PlannerSection::Market);
+        model.apply(
+            PlannerSection::Market,
+            Ok(PlannerPage::Market(Box::new(page))),
+        );
+        model.set_market_live_note("Live Arsha refresh updated 1 quote.");
+        let page = model.market().unwrap();
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].price, Some(1250));
+        assert_eq!(page.rows[1].price, None);
+        assert_eq!(
+            page.live_note.as_deref(),
+            Some("Live Arsha refresh updated 1 quote.")
+        );
+        model.apply(
+            PlannerSection::Market,
+            Ok(PlannerPage::Market(Box::new(
+                MarketPage::from_rows(Some("NA".to_owned()), "NA".to_owned(), &rows).unwrap(),
+            ))),
+        );
+        assert!(model.market().unwrap().live_note.is_none());
+    }
+
+    #[test]
     fn market_region_is_pinned_without_writing_the_saved_region() {
         let mut model = PlannerModel::default();
         model.select_section(PlannerSection::Market);
@@ -4809,8 +4865,9 @@ mod tests {
             assert!(controls.na.x >= layout.header.x);
             assert!(controls.eu.x > controls.na.x);
             assert!(controls.reload.x > controls.eu.x);
-            assert!(controls.reload.right() <= layout.header.right());
-            assert!(controls.reload.bottom() <= layout.header.bottom());
+            assert!(controls.live.x > controls.reload.x);
+            assert!(controls.live.right() <= layout.header.right());
+            assert!(controls.live.bottom() <= layout.header.bottom());
             assert!(layout.nav_item(PlannerSection::Market).width > 0.0);
         }
     }

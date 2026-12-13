@@ -3,12 +3,12 @@
 //! The window is a renderer over [`PlannerModel`]. It owns no profile handle:
 //! [`PlannerSource`] runs on one background loader thread, and the message loop
 //! only polls its result. All drawing is GDI on the UI thread, so the host has
-//! no OCR, capture or network work to block it.
+//! no OCR, capture or network work on the UI thread.
 
 use crate::UiError;
 use crate::planner::{
     CP_PRESETS, CpCount, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, ImperialKind,
-    ImperialOption, ImperialPage, ImperialSort, PageState, PlannerLayout, PlannerModel,
+    ImperialOption, ImperialPage, ImperialSort, MarketPage, PageState, PlannerLayout, PlannerModel,
     PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count, format_cp,
     format_heat_note, format_market_detail_time, format_market_time, format_mixed_plan,
     format_money, format_observed, format_payback, format_profit, format_recorded, format_route,
@@ -133,6 +133,7 @@ pub fn run(source: Arc<dyn PlannerSource>, options: PlannerOptions) -> Result<()
         render_scale: scale,
         fonts: None,
         receiver: None,
+        live_receiver: None,
         has_focus: false,
         wheel_remainder: 0,
     };
@@ -155,6 +156,12 @@ pub fn run(source: Arc<dyn PlannerSource>, options: PlannerOptions) -> Result<()
     Ok(())
 }
 
+struct LiveRefresh {
+    region: String,
+    result: Result<usize, String>,
+    page: Result<MarketPage, String>,
+}
+
 struct PlannerApp {
     source: Arc<dyn PlannerSource>,
     model: PlannerModel,
@@ -166,6 +173,7 @@ struct PlannerApp {
     render_scale: f32,
     fonts: Option<Fonts>,
     receiver: Option<Receiver<(PlannerSection, Result<PlannerPage, String>)>>,
+    live_receiver: Option<Receiver<LiveRefresh>>,
     has_focus: bool,
     wheel_remainder: i16,
 }
@@ -224,13 +232,18 @@ impl PlannerApp {
     /// Load the active view. `force` drops an in-flight read when the user
     /// switches views; a plain F5 waits for the current read to finish.
     fn start_refresh(&mut self, force: bool) {
+        let section = self.model.section;
+        // A cache reload that lands after a live result would overwrite the
+        // fresh rows with older SQLite data. Let the live worker finish first.
+        if self.live_receiver.is_some() && section == PlannerSection::Market {
+            return;
+        }
         if self.receiver.is_some() {
             if !force {
                 return;
             }
             self.receiver = None;
         }
-        let section = self.model.section;
         let imperial_mastery = self.model.imperial_mastery;
         let market_region = self.model.market_region.clone();
         let (sender, receiver) = mpsc::channel();
@@ -261,6 +274,77 @@ impl PlannerApp {
                     section,
                     Err(format!("Could not start the planner reader: {error}")),
                 );
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.window), None, false);
+        }
+    }
+
+    fn switch_market_region(&mut self, region: &str) {
+        if !self.model.select_market_region(region) {
+            return;
+        }
+        // The old live worker may still write its region, but its UI result is
+        // for the region the user just left. Drop it and load the new region.
+        self.live_receiver = None;
+        self.start_refresh(true);
+    }
+
+    /// Fetch live quotes for the visible cached IDs on a worker thread. The
+    /// current rows stay visible while the provider lookup runs. R and Reload
+    /// never call this path; they only re-read SQLite.
+    fn start_live_refresh(&mut self) {
+        if self.live_receiver.is_some() {
+            return;
+        }
+        let Some(page) = self.model.market() else {
+            return;
+        };
+        let Some(region) = page.region.clone() else {
+            return;
+        };
+        let mut ids = page
+            .rows
+            .iter()
+            .filter_map(|row| row.id)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            self.model
+                .set_market_live_note("No cached item IDs to refresh; reload the cache first.");
+            unsafe {
+                let _ = InvalidateRect(Some(self.window), None, false);
+            }
+            return;
+        }
+        let count = ids.len();
+        let source = Arc::clone(&self.source);
+        let request_region = region.clone();
+        let load_region = region.clone();
+        let (sender, receiver) = mpsc::channel();
+        match thread::Builder::new()
+            .name("vision-market-live".to_owned())
+            .spawn(move || {
+                let result = source.refresh_market(request_region, ids);
+                let page = source.market(Some(load_region));
+                let _ = sender.send(LiveRefresh {
+                    region,
+                    result,
+                    page,
+                });
+            }) {
+            Ok(_) => {
+                self.live_receiver = Some(receiver);
+                self.model.set_market_live_note(format!(
+                    "Refreshing {count} cached item quotes from Arsha…"
+                ));
+            }
+            Err(error) => {
+                self.model.set_market_live_note(format!(
+                    "Could not start the live quote reader: {error}"
+                ));
             }
         }
         unsafe {
@@ -338,6 +422,54 @@ impl PlannerApp {
         }
     }
 
+    /// Apply a finished live refresh. A result for a region the user has left
+    /// is dropped; the quotes are already in the cache and the next load reads
+    /// them. A failed refresh keeps the current rows and reports the error.
+    fn poll_live_refresh(&mut self) -> bool {
+        let poll = match self.live_receiver.as_ref() {
+            None => return false,
+            Some(receiver) => match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => None,
+            },
+        };
+        self.live_receiver = None;
+        let Some(done) = poll else {
+            self.model
+                .set_market_live_note("The live quote reader stopped unexpectedly.");
+            return true;
+        };
+        if self.model.section != PlannerSection::Market
+            || self.model.market_region.as_deref() != Some(done.region.as_str())
+        {
+            return true;
+        }
+        let note = match &done.result {
+            Ok(0) => "Live Arsha refresh returned no priced quotes; unknown prices stay unknown."
+                .to_owned(),
+            Ok(count) => format!("Live Arsha refresh updated {count} quotes."),
+            Err(error) => format!("Live refresh failed: {error} Cached quotes unchanged."),
+        };
+        match done.page {
+            Ok(page) => {
+                self.model.apply(
+                    PlannerSection::Market,
+                    Ok(PlannerPage::Market(Box::new(page))),
+                );
+                self.model.set_market_live_note(note);
+                let visible = self.layout().visible_rows();
+                self.model.ensure_visible(visible);
+                self.trace_page(self.model.page());
+            }
+            Err(error) => {
+                self.model
+                    .set_market_live_note(format!("{note} The cache reload also failed: {error}"));
+            }
+        }
+        true
+    }
+
     /// The `--run-for-ms` diagnostic mode prints one compact summary after each
     /// active-view load. A smoke test can then check the loaded values without
     /// reading GDI pixels. A normal planner run stays quiet.
@@ -352,6 +484,7 @@ impl PlannerApp {
             let _ = KillTimer(Some(self.window), TIMER_ID);
         }
         self.receiver = None;
+        self.live_receiver = None;
         if let Some(mut fonts) = self.fonts.take() {
             fonts.delete();
         }
@@ -580,7 +713,7 @@ impl PlannerApp {
             ),
             PlannerPage::Market(page) => (
                 "Market",
-                "Region-scoped cached quotes. Unknown prices stay visible; no network request.",
+                "Cached quotes. Reload is local; live refresh asks Arsha. Unknown prices stay visible.",
                 page.header_badge(),
                 if page.region.is_some() && page.saved_region != page.region {
                     COLOR_GOLD
@@ -785,13 +918,23 @@ impl PlannerApp {
             COLOR_ACCENT,
         );
         chip(form.reload, false, "RELOAD CACHE", COLOR_TEAL);
+        chip(
+            form.live,
+            self.live_receiver.is_some(),
+            if self.live_receiver.is_some() {
+                "REFRESHING…"
+            } else {
+                "REFRESH QUOTES"
+            },
+            COLOR_GOLD,
+        );
         painter.text(
-            "Local SQLite only · no network",
+            "Reload: cache only · Live: Arsha",
             Rect::new(
-                form.reload.right() + 12.0 * scale,
-                form.reload.y,
-                (layout.header.right() - form.reload.right() - 12.0 * scale).max(0.0),
-                form.reload.height,
+                form.live.right() + 12.0 * scale,
+                form.live.y,
+                (layout.header.right() - form.live.right() - 12.0 * scale).max(0.0),
+                form.live.height,
             ),
             COLOR_MUTED,
             painter.fonts.small,
@@ -1835,7 +1978,7 @@ impl PlannerApp {
                     DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
                 );
                 painter.text(
-                    "The browser writes quotes. RELOAD CACHE re-reads this SQLite cache; no network request is made here.",
+                    "RELOAD CACHE re-reads SQLite. REFRESH QUOTES asks Arsha for the visible IDs; missing prices stay unknown.",
                     Rect::new(
                         layout.table.x + 12.0 * scale,
                         layout.table_rows.y + 42.0 * scale,
@@ -3187,7 +3330,7 @@ impl PlannerApp {
             PlannerPage::Market(page) => match &page.state {
                 PageState::Loading => "Reading the cached market rows…".to_owned(),
                 PageState::Unavailable(_) => "Market cache unavailable — F5 retries".to_owned(),
-                PageState::Ready => page.basis.clone(),
+                PageState::Ready => page.live_note.clone().unwrap_or_else(|| page.basis.clone()),
             },
         };
         painter.text(
@@ -3210,7 +3353,7 @@ impl PlannerApp {
                 "C/G filters  ·  S sort  ·  ↑↓ select  ·  Tab mastery"
             }
             FocusArea::Rows if self.model.section == PlannerSection::Market => {
-                "N/E region  ·  R reload cache  ·  ↑↓ select  ·  F5 refresh"
+                "N/E region  ·  R cache  ·  L live  ·  ↑↓ select"
             }
             FocusArea::Rows => "F5 refresh  ·  ↑↓ select  ·  Tab focus  ·  Esc close",
         };
@@ -3245,7 +3388,7 @@ impl PlannerApp {
             }
             WM_ERASEBKGND => Some(LRESULT(1)),
             WM_TIMER => {
-                if self.poll_refresh() {
+                if self.poll_refresh() | self.poll_live_refresh() {
                     unsafe {
                         let _ = InvalidateRect(Some(self.window), None, false);
                     }
@@ -3310,13 +3453,15 @@ impl PlannerApp {
                         None
                     };
                     if let Some(region) = region {
-                        if self.model.select_market_region(region) {
-                            self.start_refresh(true);
-                        }
+                        self.switch_market_region(region);
                         on_input = true;
                         self.model.focus = FocusArea::Rows;
                     } else if controls.reload.contains(x, y) {
                         self.start_refresh(true);
+                        on_input = true;
+                        self.model.focus = FocusArea::Rows;
+                    } else if controls.live.contains(x, y) {
+                        self.start_live_refresh();
                         on_input = true;
                         self.model.focus = FocusArea::Rows;
                     }
@@ -3592,13 +3737,15 @@ impl PlannerApp {
                         _ => None,
                     };
                     if let Some(region) = region {
-                        if self.model.select_market_region(region) {
-                            self.start_refresh(true);
-                        }
+                        self.switch_market_region(region);
                         return Some(LRESULT(0));
                     }
                     if key == 'R' as u16 {
                         self.start_refresh(true);
+                        return Some(LRESULT(0));
+                    }
+                    if key == 'L' as u16 {
+                        self.start_live_refresh();
                         return Some(LRESULT(0));
                     }
                 }
@@ -3966,7 +4113,7 @@ fn imperial_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 6] {
 }
 
 fn market_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 5] {
-    columns_with(origin_x, width, [0.34, 0.16, 0.13, 0.15, 0.22])
+    columns_with(origin_x, width, [0.32, 0.19, 0.13, 0.15, 0.21])
 }
 
 fn format_volume(value: Option<f64>) -> String {
@@ -4165,11 +4312,15 @@ mod tests {
                 "item column at {width} is too narrow"
             );
             assert!(
+                columns[1].1 - 16.0 >= 60.0,
+                "price column at {width} cannot show UNKNOWN"
+            );
+            assert!(
                 columns[3].1 - 16.0 >= 44.0,
                 "volume column at {width} is too narrow"
             );
             assert!(
-                columns[4].1 - 16.0 >= 76.0,
+                columns[4].1 - 16.0 >= 73.0,
                 "updated column at {width} is too narrow"
             );
             assert!(

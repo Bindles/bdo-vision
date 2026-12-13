@@ -1,12 +1,16 @@
-//! `vision planner` — the shared native planner host and its read-only views.
+//! `vision planner` — the shared native planner host.
 //!
 //! The planner opens one native window. Big Drops reads the ledger; CP
 //! Intelligence reads the imported `planner-state.json` and cached market quotes,
 //! and lets the user edit its target and byproduct counts in memory. All profile
 //! and quote access happens on the window's loader thread through
 //! `vision_planners`; the UI never opens SQLite, reads the CP catalog, captures
-//! pixels or writes a file. A missing ledger or import is shown as unavailable,
-//! never as zero, and an edit is never saved to the profile.
+//! pixels or writes a file. The Market view has one explicit live action: it
+//! fetches Arsha base quotes for the visible cached IDs and writes only the
+//! shared quote cache. A missing ledger or import is shown as unavailable, never
+//! as zero, and an edit is never saved to the profile.
+
+mod market_refresh;
 
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
@@ -14,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use vision_store::Profile;
+use vision_store::{Profile, ProfileLock};
 use vision_ui::planner::{
     BigDropsPage, CpPage, CpProduct, CpQuote, ImperialPage, MarketPage, PlannerOptions,
     PlannerSource,
@@ -138,6 +142,37 @@ impl PlannerSource for ProfilePlanner {
             .market_rows(&region)
             .map_err(|error| format!("quote cache: {error}"))?;
         MarketPage::from_rows(saved, region, &Value::Array(rows))
+    }
+
+    /// Fetch live base quotes for the visible cached IDs and write them through
+    /// the shared cache writer. The profile lock is taken only for the write, so
+    /// a long provider lookup does not block the Python app. A failed lookup or
+    /// a missing quote leaves the old cache and every unknown price untouched.
+    fn refresh_market(&self, region: String, ids: Vec<i64>) -> std::result::Result<usize, String> {
+        let region = region.trim().to_uppercase();
+        if region != "NA" && region != "EU" {
+            return Err("Choose NA or EU for market quotes".to_owned());
+        }
+        let mut ids = ids
+            .into_iter()
+            .filter(|id| (1..10_000_000).contains(id))
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        if ids.len() > 512 {
+            return Err("Live refresh supports up to 512 cached items".to_owned());
+        }
+        let quotes = market_refresh::fetch_quotes(&region, &ids)?;
+        if quotes.is_empty() {
+            return Ok(0);
+        }
+        let _lock = ProfileLock::acquire(&self.root).map_err(|_| {
+            "Profile is in use by another app; close it and retry the live refresh.".to_owned()
+        })?;
+        market_refresh::store_quotes(&self.history, &region, &quotes)
     }
 }
 
@@ -306,7 +341,9 @@ fn cp_curve() -> Vec<i64> {
 pub fn run(args: PlannerArgs) -> Result<()> {
     let history = args.profile.ledger();
     let root = args.profile.root;
-    println!("planner: read-only Big Drops, CP, Imperial and Market views");
+    println!(
+        "planner: local Big Drops, CP, Imperial and Market views; Market live refresh is explicit"
+    );
     if !history.is_file() {
         println!("planner: no ledger yet; the Big Drops view will show unavailable");
     }

@@ -237,6 +237,28 @@ impl PriceBook {
     /// `PriceBook.update_market`. Returns the number of positive quotes stored.
     /// Identities are stored even when the price is zero, as in Python.
     pub fn update_market(&self, items: &Value, region: &str, activate: bool) -> Result<usize> {
+        self.write_market(items, region, activate, false)
+    }
+
+    /// Write live base quotes and their provider details in one transaction.
+    /// The detail payload keeps an older daily volume when the provider does not
+    /// supply one, and a quote without stock leaves stock absent, never zero.
+    pub fn update_market_snapshot(
+        &self,
+        items: &Value,
+        region: &str,
+        activate: bool,
+    ) -> Result<usize> {
+        self.write_market(items, region, activate, true)
+    }
+
+    fn write_market(
+        &self,
+        items: &Value,
+        region: &str,
+        activate: bool,
+        write_details: bool,
+    ) -> Result<usize> {
         let region = region.to_uppercase();
         if region != "NA" && region != "EU" {
             return Err(Error::invalid("Unknown market region"));
@@ -250,6 +272,7 @@ impl PriceBook {
         let stamp = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
         let mut quotes = Vec::new();
         let mut identities = Vec::new();
+        let mut details = Vec::new();
         for item in items {
             let Some(item) = item.as_object() else {
                 return Err(Error::invalid("Invalid market quote"));
@@ -290,10 +313,73 @@ impl PriceBook {
                     Some(Value::String(text)) => SqlValue::Text(text.clone()),
                     _ => SqlValue::Null,
                 };
-                identities.push((region.clone(), id, name, category));
+                identities.push((region.clone(), id, name.clone(), category));
+                if write_details && price > 0 {
+                    let mut detail = Map::new();
+                    for (source, destination) in [
+                        ("currentStock", "stock"),
+                        ("lastSoldPrice", "last_sold_price"),
+                        ("lastSoldTime", "last_sold_at"),
+                        ("priceMin", "min_price"),
+                        ("priceMax", "max_price"),
+                        ("totalTrades", "trades"),
+                    ] {
+                        if let Some(value) = item
+                            .get(source)
+                            .or_else(|| item.get(destination))
+                            .and_then(Value::as_i64)
+                            .filter(|value| *value >= 0)
+                        {
+                            detail.insert(destination.to_owned(), json!(value));
+                        }
+                    }
+                    details.push((id, name.clone(), price, detail));
+                }
             }
         }
         let mut db = self.connect()?;
+        let mut prior = BTreeMap::new();
+        if write_details && Self::table_exists(&db, "market_quote_details") {
+            let mut statement =
+                db.prepare("SELECT id,payload FROM market_quote_details WHERE region=?")?;
+            let rows = statement.query_map([&region], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, payload) = row?;
+                if let Ok(Value::Object(detail)) = serde_json::from_str(&payload) {
+                    prior.insert(id, detail);
+                }
+            }
+        }
+        let details = details
+            .into_iter()
+            .map(|(id, name, price, fields)| {
+                let mut detail = Map::new();
+                if let Some(old) = prior.get(&id) {
+                    for key in [
+                        "daily_volume",
+                        "fourteen_day_volume",
+                        "volume_source_updated_at",
+                    ] {
+                        if let Some(value) = old.get(key) {
+                            detail.insert(key.to_owned(), value.clone());
+                        }
+                    }
+                }
+                detail.insert("id".to_owned(), json!(id));
+                detail.insert("name".to_owned(), json!(name));
+                detail.insert("price".to_owned(), json!(price));
+                detail.insert("source".to_owned(), json!("Arsha Central Market"));
+                detail.insert("price_basis".to_owned(), json!("market_base"));
+                detail.insert("region".to_owned(), json!(region));
+                detail.insert("updated_at".to_owned(), json!(stamp));
+                for (key, value) in fields {
+                    detail.insert(key, value);
+                }
+                (region.clone(), id, Value::Object(detail).to_string())
+            })
+            .collect::<Vec<_>>();
         let transaction = db.transaction()?;
         {
             let mut statement = transaction.prepare(
@@ -308,10 +394,18 @@ impl PriceBook {
         }
         {
             let mut statement = transaction.prepare(
-                "INSERT INTO market_items VALUES (?, ?, ?, ?) ON CONFLICT(region,id) DO UPDATE SET name=excluded.name,category=excluded.category",
+                "INSERT INTO market_items VALUES (?, ?, ?, ?) ON CONFLICT(region,id) DO UPDATE SET name=excluded.name,category=COALESCE(excluded.category,market_items.category)",
             )?;
             for row in &identities {
                 statement.execute(params![row.0, row.1, row.2, row.3])?;
+            }
+        }
+        if write_details {
+            let mut statement = transaction.prepare(
+                "INSERT INTO market_quote_details VALUES (?, ?, ?) ON CONFLICT(region,id) DO UPDATE SET payload=excluded.payload",
+            )?;
+            for row in &details {
+                statement.execute(params![row.0, row.1, row.2])?;
             }
         }
         transaction.commit()?;

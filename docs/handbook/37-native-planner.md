@@ -24,8 +24,10 @@ The host shell is shared and has four page types today. A new native view needs
 a page type, a `PlannerSource` method, a layout region and a paint branch, not
 only a `PlannerSection` variant. The views are Big Drops, CP Intelligence,
 Imperial and Market. CP and Imperial input edits are page state; they are never
-a profile write. Market region browsing and cache reload are also local page
-state and read only the existing cache.
+a profile write. Market region browsing and cache reload are local page state
+and read only the existing cache. The explicit **REFRESH QUOTES** action is the
+one live path: it asks Arsha for the visible cached IDs and writes only the
+shared quote cache.
 
 ## Command
 
@@ -34,11 +36,14 @@ state and read only the existing cache.
 ./target/release/vision.exe planner --profile build/my-dev-profile
 ```
 
-The command reads `<profile>/loot-history.sqlite3` and
-`<profile>/planner-state.json` read-only. It does not create or migrate a
-ledger, table, quote or settings file, and a CP or Imperial edit is not saved.
-The Market view reads only cached rows; **RELOAD CACHE** and R re-read that
-SQLite cache and make no network request. Big Drops
+The views read `<profile>/loot-history.sqlite3` and
+`<profile>/planner-state.json` read-only. The explicit Market live refresh is
+the only writer; it writes only the quote cache. It does not create or migrate a
+ledger, settings or planner-state file, and a CP or Imperial edit is not saved.
+The Market view reads cached rows; **RELOAD CACHE** and R re-read that SQLite
+cache and make no network request. **REFRESH QUOTES** and L are the explicit
+live path: they fetch Arsha base quotes for the visible cached IDs, take the
+profile lock only for the write, and update only the quote cache. Big Drops
 shows **Journal unavailable** when the ledger cannot be read; it never shows
 zero. The CP view reads cached quote tables from the same read-only database;
 its quote lookup can also read distinct recorded item names for cache aliases,
@@ -247,9 +252,9 @@ DPI sizes, live BDO and an actual in-game delivery count were not reviewed.
 
 ## Market view
 
-The **Market** rail entry shows the cached Central Market rows without a
-network request. It reads only `market_items`, `market_quotes` and
-`market_quote_details`. The row set is their union: an item with a cached
+The **Market** rail entry shows the cached Central Market rows. It reads only
+`market_items`, `market_quotes` and `market_quote_details`; the explicit
+**REFRESH QUOTES** action adds live base quotes from Arsha. The row set is their union: an item with a cached
 identity and no quote stays visible with **UNKNOWN** price and **UNKNOWN**
 stock. A price and a stock value are independent; a quote without stock does not
 become zero. NPC vendor quotes are not Central Market prices; a catalog row
@@ -261,9 +266,17 @@ other region changes only this window; it never rewrites `market_context`. The
 header says when the displayed region differs from the saved region.
 
 **RELOAD CACHE** or R re-reads the local SQLite rows and keeps the displayed
-region. It does not fetch new provider prices; the browser's own explicit
-market refresh remains the live-quote path. The button and key are therefore
-labelled as cache actions, not as a live market update.
+region. It never fetches provider prices. **REFRESH QUOTES** or L is the live
+action: it fetches the same Arsha `GetWorldMarketSubList` base rows as the
+browser, in batches of 16 with an 18-second deadline, and writes positive
+quotes through `PriceBook.update_market_snapshot`. A rejected batch is split; a
+single rejected ID is skipped. A transport error keeps the old cache and shows
+the error in the footer. The same transaction writes the provider stock and
+last-sale fields to `market_quote_details`; an older daily volume is kept when
+the provider does not supply one, and an omitted stock, last-sale or price-range
+value stays absent. The profile lock is taken only for the write, so a long
+lookup does not block the Python app. The write does not activate a region, so
+browsing EU does not change `market_context`.
 
 ### Parity and refresh scope
 
@@ -282,13 +295,16 @@ detail stored under another ID does not decorate a row. The browser's live
 listing adds trades and price change; the native row has no such fields, so
 this is a cached-row check, not a live-listing check.
 
-**Decision:** live provider refresh is out of scope for the native Market view.
-The native planner reads the shared SQLite cache and adds no second network
-client, refresh policy or quote writer. The Python planner and the browser keep
-their live provider paths; the native view adds none. **RELOAD CACHE** and R stay
-cache actions. If the native app later owns the cache writer, a refresh can be
-ported together with its timeout, error and freshness surface; that is not P7-7
-work.
+**Live refresh contract:** the native view uses the same Arsha endpoint and
+cache writer as the browser/provider path. The native host owns a small HTTPS
+client; it does not reuse the browser's transport. It accepts only the requested
+item, the base
+(`sid == 0`) row, and a positive integer `basePrice`. A zero, negative, missing
+or non-integer price is not written, so an unknown price stays unknown. The
+cached row union is unchanged: a catalog item without a quote stays **UNKNOWN**,
+and a quote without stock keeps stock **UNKNOWN**. The refresh is never
+automatic; it runs only on the button or L. **RELOAD CACHE** and R stay local
+cache actions. The browser and Python live paths are unchanged.
 
 The table shows the item, unit price, stock, cached daily volume and updated
 time. The selected-item rail shows its exact item ID when one exists, category,
@@ -296,7 +312,8 @@ price, stock, volume, update time, basis and source. Missing price, stock,
 volume or time is named, never zero. A cache with no rows is a ready empty view
 with a Reload hint. A malformed row or unreadable detail makes the page
 unavailable instead of showing a partial cache as complete. The view writes no
-ledger, quote, settings or planner-state row.
+ledger, settings or planner-state row; a live refresh writes only
+`market_quotes`, `market_items` and `market_quote_details` after a profile lock.
 
 ## Host contract
 
@@ -323,8 +340,8 @@ ledger, quote, settings or planner-state row.
   box shows whole-run costs, actions, surplus and ingredients. Four cards show
   buy, buy in stock, craft and craft in stock, with the potential daily total.
   The Market table lists the item, price, stock, daily volume and update time;
-  the detail rail shows identity, basis and source. NA/EU chips and a Reload
-  button sit in the header.
+  the detail rail shows identity, basis and source. NA/EU chips, a Reload cache
+  button and a Refresh quotes button sit in the header.
 - **Unknown data:** a missing value shows `Unpriced`, a missing count shows `—`,
   and a missing time shows `Not captured`. A malformed journal is unavailable,
   not a smaller journal. A quote table that cannot be read leaves CP prices
@@ -346,8 +363,8 @@ ledger, quote, settings or planner-state row.
   digits, Backspace/Delete clear digits, Left/Right and Home/End move the
   caret, Enter applies, and Escape drops the draft. On the Imperial table, C
   selects Cooking, A selects Alchemy, G toggles Guru-only, and S toggles the
-  buy/craft sort. On the Market table, N selects NA, E selects EU and R reloads
-  the local cache.
+  buy/craft sort. On the Market table, N selects NA, E selects EU, R reloads
+  the local cache and L refreshes live quotes.
 - **DPI:** per-monitor v2 awareness, an arrow cursor, and a minimum size of
   1024 × 700 logical pixels. The first window and the minimum are clamped to the
   monitor work area. If the DPI-scaled design does not fit there, the whole
@@ -356,11 +373,13 @@ ledger, quote, settings or planner-state row.
   precision-wheel steps are collected until they make one full step.
 - **Work:** the message loop never reads SQLite, `planner-state.json` or OCR.
   One background loader runs a read-only source at a time; F5 is ignored while
-  a read is in flight. Closing the window stops the host; the profile is never
-  written. CP target and count edits are local page state and are lost on F5 or
-  close. Imperial filters and mastery are local page state: they survive F5 in
-  this window but are not saved and are lost on close. Market region browsing
-  and cache reloads are also local and are not saved.
+  a read is in flight. A separate live-quote worker can run at the same time.
+  Closing the window stops the host. CP target and count edits are local page
+  state and are lost on F5 or close. Imperial filters and mastery are local page
+  state: they survive F5 in this window but are not saved and are lost on close.
+  Market region browsing and cache reloads are also local and are not saved. A
+  live refresh writes only the quote cache after a profile lock and does not
+  change the saved region.
 
 ## Checks
 
@@ -432,7 +451,7 @@ sizes and live BDO were not reviewed. The Imperial table, four recommendation
 cards and
 selected-box rail were reviewed in a 1120 × 720 disposable window with synthetic
 cached quotes; other DPI sizes, live BDO and an actual in-game delivery count
-remain unreviewed. The Market table, region controls and selected-item rail are not
-visually reviewed; their layout is covered by geometry tests and their actions
-by a real-window test. A live provider quote refresh and other DPI sizes were
-not reviewed.
+remain unreviewed. The Market table, region controls and selected-item rail were
+reviewed at 1120 × 720 and 1024 × 700 with a disposable cache, including an
+unknown row and a live Arsha refresh. Other DPI sizes and live BDO were not
+reviewed.

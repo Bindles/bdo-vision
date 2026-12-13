@@ -664,6 +664,60 @@ fn market_rows_keep_region_and_unknown_prices() {
 }
 
 #[test]
+fn a_live_quote_keeps_unknown_rows_and_the_existing_category() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("history.sqlite3");
+    let book = PriceBook::open(&path).unwrap();
+    book.update_market(
+        &json!([
+            {"id": 1, "name": "Known", "price": 100, "category": 2},
+            {"id": 2, "name": "Unknown", "price": 0, "category": 2}
+        ]),
+        "NA",
+        true,
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO market_quote_details VALUES ('NA',1,?)",
+        [r#"{"id":1,"name":"Known","price":100,"stock":5,"daily_volume":2.5}"#],
+    )
+    .unwrap();
+    drop(db);
+    book.update_market_snapshot(
+        &json!([{"id": 1, "name": "Known", "price": 250, "stock": 9}]),
+        "NA",
+        false,
+    )
+    .unwrap();
+    let rows = book.market_rows("NA").unwrap();
+    let known = rows.iter().find(|row| row["name"] == "Known").unwrap();
+    assert_eq!(known["price"], 250);
+    assert_eq!(known["stock"], 9);
+    assert_eq!(known["daily_volume"], 2.5);
+    assert_eq!(known["category"], 2, "a quote without a category keeps it");
+    book.update_market_snapshot(
+        &json!([{"id": 1, "name": "Known", "price": 300}]),
+        "NA",
+        false,
+    )
+    .unwrap();
+    let rows = book.market_rows("NA").unwrap();
+    let known = rows.iter().find(|row| row["name"] == "Known").unwrap();
+    assert_eq!(known["price"], 300);
+    assert_eq!(
+        known["stock"],
+        Value::Null,
+        "an omitted provider stock stays unknown"
+    );
+    assert_eq!(known["daily_volume"], 2.5, "daily volume is kept");
+    let unknown = rows.iter().find(|row| row["name"] == "Unknown").unwrap();
+    assert_eq!(unknown["price"], Value::Null);
+    assert_eq!(unknown["category"], 2);
+    assert_eq!(book.market_region().unwrap().as_deref(), Some("NA"));
+}
+
+#[test]
 fn cached_market_writes_round_trip_without_network_or_invented_prices() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("history.sqlite3");

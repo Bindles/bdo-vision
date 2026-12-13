@@ -222,7 +222,7 @@ fn planner_opens_a_big_drops_window_and_stops() {
         "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("planner: read-only Big Drops, CP, Imperial and Market views"),
+        stdout.contains("planner: local Big Drops, CP, Imperial and Market views"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("planner: stopped"), "stdout: {stdout}");
