@@ -23,13 +23,27 @@ pub struct PlannerArgs {
 struct ProfilePlanner {
     root: PathBuf,
     history: PathBuf,
+    big_drops: vision_planners::profile::BigDropsBook,
+}
+
+impl ProfilePlanner {
+    fn new(root: PathBuf, history: PathBuf) -> Self {
+        let big_drops = vision_planners::profile::BigDropsBook::new(&history);
+        Self {
+            root,
+            history,
+            big_drops,
+        }
+    }
 }
 
 impl PlannerSource for ProfilePlanner {
     fn big_drops(&self) -> std::result::Result<BigDropsPage, String> {
-        let journal = vision_planners::profile::big_drops_journal(&self.history)
+        let snapshot = self
+            .big_drops
+            .snapshot()
             .map_err(|error| format!("{error}"))?;
-        BigDropsPage::from_journal(&journal)
+        BigDropsPage::from_snapshot(&snapshot)
     }
 
     fn cp(&self) -> std::result::Result<CpPage, String> {
@@ -81,7 +95,7 @@ pub fn run(args: PlannerArgs) -> Result<()> {
     if !vision_planners::native_state::path(&root).is_file() {
         println!("planner: no imported planner state yet; the CP view will show unavailable");
     }
-    let source = Arc::new(ProfilePlanner { root, history });
+    let source = Arc::new(ProfilePlanner::new(root, history));
     vision_ui::planner::run(
         source,
         PlannerOptions {
@@ -129,24 +143,30 @@ mod tests {
                 )
                 .unwrap();
         }
-        let source = ProfilePlanner {
-            root: folder.path().to_path_buf(),
-            history,
-        };
+        let source = ProfilePlanner::new(folder.path().to_path_buf(), history);
         let page = source.big_drops().unwrap();
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].category, "Treasure");
         assert_eq!(page.entries[0].value, None);
         assert_eq!(page.lifetime_events, Some(1));
+        assert_eq!(
+            page.heat.as_ref().map(|heat| heat.title.as_str()),
+            Some("TROPHY SECURED")
+        );
+        assert!(
+            page.comparisons
+                .iter()
+                .any(|row| row.item == "Archaeologist's Map Piece")
+        );
     }
 
     #[test]
     fn a_missing_ledger_stays_an_error_for_the_view() {
         let folder = tempfile::tempdir().unwrap();
-        let source = ProfilePlanner {
-            root: folder.path().to_path_buf(),
-            history: folder.path().join("missing.sqlite3"),
-        };
+        let source = ProfilePlanner::new(
+            folder.path().to_path_buf(),
+            folder.path().join("missing.sqlite3"),
+        );
         assert!(source.big_drops().is_err());
     }
 
@@ -158,10 +178,7 @@ mod tests {
         let state_path = vision_planners::native_state::path(&root);
         std::fs::write(&state_path, serde_json::to_string(&cp_state()).unwrap()).unwrap();
         let history = root.join("loot-history.sqlite3");
-        let source = ProfilePlanner {
-            root: root.clone(),
-            history: history.clone(),
-        };
+        let source = ProfilePlanner::new(root.clone(), history.clone());
         let page = source.cp().unwrap();
         assert!(page.state.is_ready());
         assert_eq!(page.cp, Some(490));
@@ -208,10 +225,7 @@ mod tests {
         })
         .unwrap();
         let history = profile.join("loot-history.sqlite3");
-        let source = ProfilePlanner {
-            root: profile.clone(),
-            history: history.clone(),
-        };
+        let source = ProfilePlanner::new(profile.clone(), history.clone());
         let page = source.cp().unwrap();
         assert!(page.state.is_ready());
         assert_eq!(page.cp, Some(490));
@@ -237,10 +251,8 @@ mod tests {
     fn a_missing_import_is_an_unavailable_cp_page() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().to_path_buf();
-        let source = ProfilePlanner {
-            root,
-            history: folder.path().join("loot-history.sqlite3"),
-        };
+        let source =
+            ProfilePlanner::new(root, folder.path().join("loot-history.sqlite3"));
         let page = source.cp().unwrap();
         assert!(!page.state.is_ready());
     }
@@ -250,10 +262,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().to_path_buf();
         std::fs::write(vision_planners::native_state::path(&root), "{not json").unwrap();
-        let source = ProfilePlanner {
-            root,
-            history: folder.path().join("loot-history.sqlite3"),
-        };
+        let source =
+            ProfilePlanner::new(root, folder.path().join("loot-history.sqlite3"));
         assert!(source.cp().is_err());
     }
 }

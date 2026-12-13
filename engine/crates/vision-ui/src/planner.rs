@@ -1110,6 +1110,22 @@ impl PlannerPage {
                 "view": "big-drops",
                 "state": state,
                 "rows": page.entries.len(),
+                "heat": page.heat.as_ref().map(|heat| json!({
+                    "title": heat.title.clone(),
+                    "score": heat.score,
+                    "on_fire": heat.on_fire,
+                })),
+                "baseline": page.baseline.map(|baseline| json!({
+                    "runs": baseline.runs,
+                    "seconds": baseline.seconds,
+                    "hits": baseline.hits,
+                })),
+                "comparisons": page.comparisons.len(),
+                "pace": page
+                    .comparisons
+                    .iter()
+                    .find_map(|row| row.personal_hours_per_event),
+                "session": page.session_id.clone(),
             }),
             Self::Cp(page) => {
                 let counts: BTreeMap<&str, Option<i64>> = page

@@ -160,6 +160,17 @@ fn planner_opens_a_big_drops_window_and_stops() {
         "stdout: {stdout}"
     );
     assert!(stdout.contains("planner: stopped"), "stdout: {stdout}");
+    let prefix = "planner: page ";
+    let trace: serde_json::Value = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .map(|line| serde_json::from_str(line).expect("parse the Big Drops page summary"))
+        .expect("the Big Drops page must trace after loading");
+    assert_eq!(trace["view"], "big-drops");
+    assert_eq!(trace["rows"], 1);
+    assert_eq!(trace["heat"]["title"], "TROPHY SECURED");
+    assert_eq!(trace["heat"]["score"], 30);
+    assert_eq!(trace["comparisons"], 18);
     let store = vision_store::Store::open_read_only(&history).unwrap();
     assert_eq!(
         store.count().unwrap(),

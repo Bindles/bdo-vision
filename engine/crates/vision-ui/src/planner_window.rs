@@ -9,7 +9,7 @@ use crate::UiError;
 use crate::planner::{
     CP_PRESETS, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, PageState, PlannerLayout,
     PlannerModel, PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count,
-    format_cp, format_observed, format_recorded, format_silver,
+    format_cp, format_heat_note, format_observed, format_recorded, format_silver,
 };
 use std::mem::size_of;
 use std::sync::Arc;
@@ -574,13 +574,22 @@ impl PlannerApp {
 
     fn paint_summary(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
         let scale = self.render_scale;
-        let cards: [(&str, String); 3] = match self.model.page() {
+        let cards: [(String, String); 3] = match self.model.page() {
             PlannerPage::BigDrops(page) => {
-                let latest = page.latest().map(|row| row.item.as_str()).unwrap_or("—");
+                let (label, value) = match page.heat.as_ref() {
+                    Some(heat) => (format!("HEAT · {}/100", heat.score), heat.title.clone()),
+                    None => ("HEAT".to_owned(), "—".to_owned()),
+                };
                 [
-                    ("LIFETIME EVENTS", format_count(page.lifetime_events)),
-                    ("LIFETIME UNITS", format_count(page.lifetime_units)),
-                    ("LATEST DROP", latest.to_owned()),
+                    (label, value),
+                    (
+                        "LIFETIME EVENTS".to_owned(),
+                        format_count(page.lifetime_events),
+                    ),
+                    (
+                        "LIFETIME UNITS".to_owned(),
+                        format_count(page.lifetime_units),
+                    ),
                 ]
             }
             PlannerPage::Cp(page) => {
@@ -590,9 +599,9 @@ impl PlannerApp {
                     ["CURRENT CP", "TARGET CP", "CP TO TARGET"]
                 };
                 [
-                    (labels[0], format_cp(page.cp, page.percent)),
-                    (labels[1], format_count(page.target)),
-                    (labels[2], format_count(page.remaining())),
+                    (labels[0].to_owned(), format_cp(page.cp, page.percent)),
+                    (labels[1].to_owned(), format_count(page.target)),
+                    (labels[2].to_owned(), format_count(page.remaining())),
                 ]
             }
         };
@@ -607,21 +616,21 @@ impl PlannerApp {
                 label,
                 Rect::new(
                     card.x + 16.0 * scale,
-                    card.y + 12.0 * scale,
+                    card.y + 9.0 * scale,
                     card.width - 28.0 * scale,
-                    16.0 * scale,
+                    14.0 * scale,
                 ),
                 COLOR_MUTED,
                 painter.fonts.small,
-                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
             painter.text(
                 value,
                 Rect::new(
                     card.x + 16.0 * scale,
-                    card.y + 34.0 * scale,
+                    card.y + 26.0 * scale,
                     card.width - 28.0 * scale,
-                    34.0 * scale,
+                    28.0 * scale,
                 ),
                 COLOR_TEXT,
                 if index == 2 {
@@ -631,6 +640,44 @@ impl PlannerApp {
                 },
                 DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
+            if index == 0
+                && let PlannerPage::BigDrops(page) = self.model.page()
+                && let Some(heat) = page.heat.as_ref()
+            {
+                painter.text(
+                    &format_heat_note(heat),
+                    Rect::new(
+                        card.x + 16.0 * scale,
+                        card.y + 55.0 * scale,
+                        card.width - 28.0 * scale,
+                        13.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                let track = Rect::new(
+                    card.x + 16.0 * scale,
+                    card.bottom() - 6.0 * scale,
+                    card.width - 32.0 * scale,
+                    3.0 * scale,
+                );
+                painter.fill(track, COLOR_LINE);
+                let width = track.width * heat.score as f32 / 100.0;
+                painter.fill(
+                    Rect::new(
+                        track.x,
+                        track.y,
+                        width.max(0.0).min(track.width),
+                        track.height,
+                    ),
+                    if heat.on_fire {
+                        COLOR_GOLD
+                    } else {
+                        COLOR_ACCENT
+                    },
+                );
+            }
         }
     }
 
@@ -1107,27 +1154,42 @@ impl PlannerApp {
             Rect::new(x, layout.detail.y + 112.0 * scale, width, 1.0 * scale),
             COLOR_LINE,
         );
+        let show_rarity = !page.comparisons.is_empty();
+        let rarity_height = if show_rarity { 96.0 * scale } else { 0.0 };
+        let rarity_top = layout.detail.bottom() - rarity_height;
+        let source_y = if show_rarity {
+            rarity_top - 38.0 * scale
+        } else {
+            layout.detail.bottom() - 46.0 * scale
+        };
         let mut y = layout.detail.y + 122.0 * scale;
-        let line = 20.0 * scale;
-        for (label, value) in [
+        let line = if show_rarity {
+            18.0 * scale
+        } else {
+            20.0 * scale
+        };
+        let mut fields = vec![
             ("Recorded", format_recorded(&row.at)),
             ("Quantity", format_count(Some(row.quantity))),
             ("Value", format_silver(row.value)),
             ("Price basis", row.price_source.clone()),
             ("Time to drop", format_observed(row.observed_seconds)),
             (
-                "Session",
-                row.session_id
-                    .clone()
-                    .unwrap_or_else(|| "Not linked".to_owned()),
-            ),
-            (
                 "Lifetime",
                 row.lifetime_units
                     .map(|units| format!("{} units", format_count(Some(units))))
                     .unwrap_or_else(|| "Unknown".to_owned()),
             ),
-        ] {
+        ];
+        if !show_rarity {
+            fields.push((
+                "Session",
+                row.session_id
+                    .clone()
+                    .unwrap_or_else(|| "Not linked".to_owned()),
+            ));
+        }
+        for (label, value) in fields {
             painter.text(
                 label,
                 Rect::new(x, y, 88.0 * scale, 18.0 * scale),
@@ -1149,23 +1211,25 @@ impl PlannerApp {
             );
             y += line;
         }
-        y += 6.0 * scale;
-        let source_y = layout.detail.bottom() - 46.0 * scale;
-        let why_height = (source_y - 8.0 * scale - (y + 20.0 * scale)).max(0.0);
-        painter.text(
-            "WHY THIS IS BIG",
-            Rect::new(x, y, width, 16.0 * scale),
-            COLOR_MUTED,
-            painter.fonts.small,
-            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        painter.text(
-            &row.detail,
-            Rect::new(x, y + 20.0 * scale, width, why_height),
-            COLOR_TEXT,
-            painter.fonts.small,
-            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
-        );
+        let why_y = y + 5.0 * scale;
+        let why_text_y = why_y + 18.0 * scale;
+        let why_height = (source_y - 6.0 * scale - why_text_y).max(0.0);
+        if why_height >= 12.0 * scale {
+            painter.text(
+                "WHY THIS IS BIG",
+                Rect::new(x, why_y, width, 14.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            painter.text(
+                &row.detail,
+                Rect::new(x, why_text_y, width, why_height),
+                COLOR_TEXT,
+                painter.fonts.small,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+            );
+        }
         painter.text(
             "SOURCE",
             Rect::new(x, source_y, width, 14.0 * scale),
@@ -1180,6 +1244,65 @@ impl PlannerApp {
             painter.fonts.small,
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
+        if show_rarity {
+            painter.fill(Rect::new(x, rarity_top, width, 1.0 * scale), COLOR_LINE);
+            painter.text(
+                "PERSONAL RARITY · H / EVENT",
+                Rect::new(x, rarity_top + 6.0 * scale, width, 14.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let rows = page.rarity_rows(3);
+            if rows.is_empty() {
+                painter.text(
+                    "No owned trophy or qualified sample yet.",
+                    Rect::new(x, rarity_top + 26.0 * scale, width, 30.0 * scale),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+            } else {
+                for (index, row) in rows.iter().enumerate() {
+                    let line_y = rarity_top + (24.0 + index as f32 * 17.0) * scale;
+                    let pace = row
+                        .personal_hours_per_event
+                        .map(|hours| format!("{hours:.2} h/ev"))
+                        .unwrap_or_else(|| {
+                            if row.sample_events > 0 {
+                                "building sample".to_owned()
+                            } else {
+                                "no sample".to_owned()
+                            }
+                        });
+                    painter.text(
+                        &row.item,
+                        Rect::new(x, line_y, (width - 92.0 * scale).max(0.0), 14.0 * scale),
+                        COLOR_TEXT,
+                        painter.fonts.small,
+                        DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                    );
+                    painter.text(
+                        &pace,
+                        Rect::new(x + width - 92.0 * scale, line_y, 92.0 * scale, 14.0 * scale),
+                        if row.personal_hours_per_event.is_some() {
+                            COLOR_TEAL
+                        } else {
+                            COLOR_MUTED
+                        },
+                        painter.fonts.small,
+                        DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                }
+            }
+            painter.text(
+                "Measured runs only · no global drop odds.",
+                Rect::new(x, rarity_top + 78.0 * scale, width, 14.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
     }
 
     fn paint_cp_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
