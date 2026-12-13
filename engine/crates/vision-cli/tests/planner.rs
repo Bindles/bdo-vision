@@ -128,6 +128,37 @@ fn click_cp_preset(window: HWND, index: usize) {
 }
 
 #[cfg(windows)]
+fn click_imperial_mastery(window: HWND) {
+    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+
+    let mut area = RECT::default();
+    unsafe {
+        GetClientRect(window, &mut area).expect("read the planner client area");
+    }
+    let scale = unsafe { GetDpiForWindow(window) } as f32 / 96.0;
+    let layout = vision_ui::planner::PlannerLayout::for_page(
+        area.right as f32,
+        area.bottom as f32,
+        scale,
+        false,
+    );
+    let field = layout.imperial_controls.mastery;
+    let x = (field.x + field.width / 2.0) as isize;
+    let y = (field.y + field.height / 2.0) as isize;
+    let point = LPARAM((y << 16) | (x & 0xffff));
+    unsafe {
+        PostMessageW(Some(window), WM_LBUTTONDOWN, WPARAM(1), point)
+            .expect("post the mastery mouse down");
+        PostMessageW(Some(window), WM_LBUTTONUP, WPARAM(0), point)
+            .expect("post the mastery mouse up");
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn planner_opens_a_big_drops_window_and_stops() {
     let temp = tempfile::tempdir().unwrap();
@@ -156,7 +187,7 @@ fn planner_opens_a_big_drops_window_and_stops() {
         "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("planner: read-only Big Drops and CP views"),
+        stdout.contains("planner: read-only Big Drops, CP and Imperial views"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("planner: stopped"), "stdout: {stdout}");
@@ -397,4 +428,100 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
         vec!["planner-state.json".to_owned()],
         "a CP edit must not write a ledger, quote cache or settings file"
     );
+}
+
+/// The Imperial page loads without a ledger, keeps every price unknown, and
+/// applies the real keyboard filters. A mastery edit reloads the rankings on
+/// the background loader, and the trace proves the daily maximum comes from the
+/// imported CP while actual deliveries stay unrecorded.
+#[cfg(windows)]
+#[test]
+fn planner_loads_imperial_with_unknown_prices_and_local_filters() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_0, VK_1, VK_5, VK_DOWN, VK_F5, VK_RETURN, VK_TAB,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let mut entries = serde_json::Map::new();
+    entries.insert(
+        vision_planners::browser_state::CP_PLAN_KEY.to_owned(),
+        serde_json::json!({
+            "cp": 490,
+            "percent": 19.26,
+            "target": 500,
+            "counts": {}
+        }),
+    );
+    vision_planners::native_state::save(
+        &profile,
+        &vision_planners::browser_state::import_storage(&entries),
+    )
+    .unwrap();
+    assert!(!profile.join("loot-history.sqlite3").exists());
+
+    let child = spawn_planner(&profile, 10_000);
+    let window = wait_for_planner_window(child.id());
+    post_key(window, VK_TAB.0);
+    post_key(window, VK_DOWN.0);
+    post_key(window, VK_DOWN.0);
+    std::thread::sleep(std::time::Duration::from_millis(1_000));
+
+    // A real mouse click enters the mastery field. 1500 replaces the initial 0
+    // and applies. The click must not hand focus back to the table.
+    click_imperial_mastery(window);
+    for key in [VK_1, VK_5, VK_0, VK_0] {
+        post_key(window, key.0);
+    }
+    post_key(window, VK_RETURN.0);
+    std::thread::sleep(std::time::Duration::from_millis(750));
+    post_key(window, VK_TAB.0);
+
+    // G turns on the Guru-only filter and A switches to Alchemy. Both are real
+    // keyboard paths, not direct model calls.
+    post_key(window, 0x47);
+    post_key(window, 0x41);
+    post_key(window, VK_F5.0);
+    let output = child.wait_with_output().expect("wait for vision planner");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let prefix = "planner: page ";
+    let traces: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|line| line.starts_with(prefix) && line.contains("\"view\":\"imperial\""))
+        .map(|line| {
+            serde_json::from_str(line.trim_start_matches(prefix))
+                .expect("parse the Imperial page summary")
+        })
+        .collect();
+    assert!(
+        traces.len() >= 4,
+        "the host must trace the loaded, mastery, Guru and Alchemy pages\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let loaded = &traces[0];
+    assert_eq!(loaded["state"], "ready");
+    assert_eq!(loaded["kind"], "cooking");
+    assert_eq!(loaded["mastery"], 0);
+    assert_eq!(loaded["guru_only"], false);
+    assert_eq!(loaded["quotes"], 0);
+    assert_eq!(loaded["boxes"], 245);
+    assert!(loaded["best_buy"].is_null());
+    assert!(loaded["actual_deliveries"].is_null());
+    assert_eq!(loaded["delivery_note"], "Not recorded");
+    assert!(loaded["rows"].as_u64().unwrap() > 0);
+
+    let filtered = traces.last().unwrap();
+    assert_eq!(filtered["state"], "ready");
+    assert_eq!(filtered["kind"], "alchemy");
+    assert_eq!(filtered["mastery"], 1500);
+    assert_eq!(filtered["guru_only"], true);
+    assert!(filtered["rows"].as_u64().unwrap() > 0);
+    assert_eq!(filtered["quote_error"], serde_json::Value::Null);
+    assert!(filtered["best_buy_in_stock"].is_null());
+    assert!(filtered["best_craft_in_stock"].is_null());
+    assert!(!profile.join("loot-history.sqlite3").exists());
 }

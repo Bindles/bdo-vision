@@ -7,9 +7,10 @@
 
 use crate::UiError;
 use crate::planner::{
-    CP_PRESETS, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, PageState, PlannerLayout,
-    PlannerModel, PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count,
-    format_cp, format_heat_note, format_observed, format_recorded, format_silver,
+    CP_PRESETS, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, ImperialKind,
+    ImperialOption, ImperialPage, ImperialSort, PageState, PlannerLayout, PlannerModel,
+    PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count, format_cp,
+    format_heat_note, format_money, format_observed, format_profit, format_recorded, format_silver,
 };
 use std::mem::size_of;
 use std::sync::Arc;
@@ -228,6 +229,7 @@ impl PlannerApp {
             self.receiver = None;
         }
         let section = self.model.section;
+        let imperial_mastery = self.model.imperial_mastery;
         let (sender, receiver) = mpsc::channel();
         let source = Arc::clone(&self.source);
         match thread::Builder::new()
@@ -238,6 +240,9 @@ impl PlannerApp {
                         .big_drops()
                         .map(|page| PlannerPage::BigDrops(Box::new(page))),
                     PlannerSection::Cp => source.cp().map(|page| PlannerPage::Cp(Box::new(page))),
+                    PlannerSection::Imperial => source
+                        .imperial(imperial_mastery)
+                        .map(|page| PlannerPage::Imperial(Box::new(page))),
                 };
                 let _ = sender.send((section, page));
             }) {
@@ -263,11 +268,16 @@ impl PlannerApp {
         self.model.cp_page_mut().is_some_and(edit)
     }
 
+    fn with_imperial_page(&mut self, edit: impl FnOnce(&mut ImperialPage) -> bool) -> bool {
+        self.model.imperial_page_mut().is_some_and(edit)
+    }
+
     fn switch_section(&mut self, section: PlannerSection) {
         if self.model.section == section {
             return;
         }
         self.model.cancel_cp_edit();
+        self.model.cancel_imperial_edit();
         self.model.select_section(section);
         self.receiver = None;
         self.start_refresh(true);
@@ -307,6 +317,12 @@ impl PlannerApp {
                 let (section, result) = *result;
                 self.model.apply(section, result);
                 if section == self.model.section {
+                    if section == PlannerSection::Imperial
+                        && self.model.focus == FocusArea::ImperialMastery
+                        && let Some(page) = self.model.imperial_page_mut()
+                    {
+                        page.begin_edit();
+                    }
                     let visible = self.layout().visible_rows();
                     self.model.ensure_visible(visible);
                     self.trace_page(self.model.page());
@@ -411,6 +427,9 @@ impl PlannerApp {
             if matches!(self.model.page(), PlannerPage::Cp(_)) {
                 self.paint_cp_form(&painter, &layout);
             }
+            if matches!(self.model.page(), PlannerPage::Imperial(_)) {
+                self.paint_imperial_controls(&painter, &layout);
+            }
             self.paint_table(&painter, &layout);
             self.paint_detail(&painter, &layout);
             self.paint_footer(&painter, &layout);
@@ -472,7 +491,7 @@ impl PlannerApp {
                 painter.frame(item, COLOR_FOCUS);
             }
         }
-        let last_item = layout.nav_item(PlannerSection::Cp);
+        let last_item = layout.nav_item(PlannerSection::Imperial);
         let hint_top = (layout.nav.bottom() - 112.0 * scale).max(last_item.bottom());
         painter.text(
             "LOCAL PREVIEW",
@@ -487,7 +506,7 @@ impl PlannerApp {
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         painter.text(
-            "Big Drops reads the ledger.\nCP edits stay in this window.\nThe browser planner remains available.",
+            "Big Drops reads the ledger.\nCP and Imperial edits stay in\nthis window. Market reads\nthe cached quotes. The browser\nplanner remains available.",
             Rect::new(
                 layout.nav.x + 20.0 * scale,
                 hint_top + 22.0 * scale,
@@ -506,7 +525,7 @@ impl PlannerApp {
             PlannerPage::BigDrops(_) => (
                 "Big Drops",
                 "Accepted recorded loot from this local profile. No game capture.",
-                "READ-ONLY",
+                "READ-ONLY".to_owned(),
                 COLOR_ACCENT,
             ),
             PlannerPage::Cp(page) => {
@@ -514,7 +533,8 @@ impl PlannerApp {
                     "EDITED · LOCAL"
                 } else {
                     "READ-ONLY IMPORT"
-                };
+                }
+                .to_owned();
                 let subtitle = if page.example {
                     "Browser example — edit the target or counts below. Prices stay unknown."
                 } else if page.is_edited() {
@@ -533,6 +553,22 @@ impl PlannerApp {
                     },
                 )
             }
+            PlannerPage::Imperial(page) => (
+                "Imperial",
+                "Cached exact prices, whole-box rankings and potential daily totals.",
+                if page.quote_count == 0 {
+                    "NO QUOTES".to_owned()
+                } else {
+                    "CACHED PRICES".to_owned()
+                },
+                if page.quote_error.is_some() {
+                    COLOR_GOLD
+                } else if page.quote_count == 0 {
+                    COLOR_MUTED
+                } else {
+                    COLOR_TEAL
+                },
+            ),
         };
         painter.text(
             title,
@@ -559,7 +595,7 @@ impl PlannerApp {
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         painter.text(
-            badge,
+            &badge,
             Rect::new(
                 layout.header.right() - 150.0 * scale,
                 layout.header.y + 4.0 * scale,
@@ -572,7 +608,112 @@ impl PlannerApp {
         );
     }
 
+    fn paint_imperial_controls(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(page) = self.model.imperial() else {
+            return;
+        };
+        let scale = self.render_scale;
+        let form = layout.imperial_controls;
+        let chip = |area: Rect, active: bool, label: &str, color: COLORREF| {
+            painter.fill(area, if active { COLOR_SELECTED } else { COLOR_PANEL });
+            painter.frame(area, if active { color } else { COLOR_LINE });
+            painter.text(
+                label,
+                Rect::new(
+                    area.x + 8.0 * scale,
+                    area.y,
+                    (area.width - 16.0 * scale).max(0.0),
+                    area.height,
+                ),
+                if active { color } else { COLOR_MUTED },
+                painter.fonts.small,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        };
+        chip(
+            form.cooking,
+            page.kind == ImperialKind::Cooking,
+            "COOKING",
+            COLOR_ACCENT,
+        );
+        chip(
+            form.alchemy,
+            page.kind == ImperialKind::Alchemy,
+            "ALCHEMY",
+            COLOR_ACCENT,
+        );
+        chip(form.guru, page.guru_only, "GURU ONLY", COLOR_GOLD);
+        chip(
+            form.sort,
+            true,
+            match page.sort {
+                ImperialSort::Buy => "SORT · BUY",
+                ImperialSort::Craft => "SORT · CRAFT",
+            },
+            COLOR_TEAL,
+        );
+        painter.text(
+            "MASTERY",
+            form.mastery_label,
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        painter.fill(form.mastery, COLOR_PANEL_ALT);
+        painter.frame(
+            form.mastery,
+            if self.has_focus && self.model.focus == FocusArea::ImperialMastery {
+                COLOR_FOCUS
+            } else {
+                COLOR_LINE
+            },
+        );
+        let mastery = page
+            .edit
+            .as_ref()
+            .map(|edit| edit.text.clone())
+            .unwrap_or_else(|| page.mastery.to_string());
+        painter.text(
+            if mastery.is_empty() { "—" } else { &mastery },
+            Rect::new(
+                form.mastery.x + 8.0 * scale,
+                form.mastery.y,
+                (form.mastery.width - 16.0 * scale).max(0.0),
+                form.mastery.height,
+            ),
+            if page.edit.as_ref().is_some_and(|edit| edit.rejected) {
+                COLOR_GOLD
+            } else {
+                COLOR_TEXT
+            },
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        let note = Rect::new(
+            form.mastery.right() + 12.0 * scale,
+            form.mastery.y,
+            (layout.header.right() - form.mastery.right() - 12.0 * scale).max(0.0),
+            form.mastery.height,
+        );
+        painter.text(
+            &match page.daily_boxes {
+                Some(boxes) => {
+                    format!("{boxes} boxes/day possible · actual deliveries not recorded")
+                }
+                None => "CP unknown · potential daily total unknown".to_owned(),
+            },
+            note,
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+    }
+
     fn paint_summary(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        if let PlannerPage::Imperial(page) = self.model.page() {
+            self.paint_imperial_summary(painter, layout, page);
+            return;
+        }
         let scale = self.render_scale;
         let cards: [(String, String); 3] = match self.model.page() {
             PlannerPage::BigDrops(page) => {
@@ -603,6 +744,9 @@ impl PlannerApp {
                     (labels[1].to_owned(), format_count(page.target)),
                     (labels[2].to_owned(), format_count(page.remaining())),
                 ]
+            }
+            PlannerPage::Imperial(_) => {
+                unreachable!("handled above")
             }
         };
         for (index, (label, value)) in cards.iter().enumerate() {
@@ -678,6 +822,119 @@ impl PlannerApp {
                     },
                 );
             }
+        }
+    }
+
+    /// Four recommendations: buy, buy in stock, craft, craft in stock. Each
+    /// card names the box and its per-box profit; the second line is the whole
+    /// possible daily total, or "daily unknown" without an imported CP.
+    fn paint_imperial_summary(
+        &self,
+        painter: &Painter<'_>,
+        layout: &PlannerLayout,
+        page: &ImperialPage,
+    ) {
+        let scale = self.render_scale;
+        let gap = 12.0 * scale;
+        let left = layout.summary[0].x;
+        let right = layout.summary[2].right();
+        let width = ((right - left - 3.0 * gap) / 4.0).max(0.0);
+        let y = layout.summary[0].y;
+        let height = layout.summary[0].height;
+        let picks = [
+            ("BEST BUY & PACK", page.best_buy(), COLOR_ACCENT),
+            ("BEST BUY · IN STOCK", page.best_buy_in_stock(), COLOR_TEAL),
+            ("BEST CRAFT & PACK", page.best_craft(), COLOR_GOLD),
+            (
+                "BEST CRAFT · IN STOCK",
+                page.best_craft_in_stock(),
+                COLOR_BLUE,
+            ),
+        ];
+        for (index, (label, pick, color)) in picks.into_iter().enumerate() {
+            let card = Rect::new(left + index as f32 * (width + gap), y, width, height);
+            painter.fill(card, COLOR_PANEL);
+            painter.fill(Rect::new(card.x, card.y, 3.0 * scale, card.height), color);
+            painter.text(
+                label,
+                Rect::new(
+                    card.x + 12.0 * scale,
+                    card.y + 8.0 * scale,
+                    (card.width - 22.0 * scale).max(0.0),
+                    13.0 * scale,
+                ),
+                color,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            let Some(pick) = pick else {
+                painter.text(
+                    "No fully priced option",
+                    Rect::new(
+                        card.x + 12.0 * scale,
+                        card.y + 26.0 * scale,
+                        (card.width - 22.0 * scale).max(0.0),
+                        34.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+                );
+                continue;
+            };
+            painter.text(
+                &pick.name,
+                Rect::new(
+                    card.x + 12.0 * scale,
+                    card.y + 24.0 * scale,
+                    (card.width - 22.0 * scale).max(0.0),
+                    22.0 * scale,
+                ),
+                COLOR_TEXT,
+                painter.fonts.body,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            let per_box = format_profit(pick.profit_per_box());
+            let total = match page.daily_boxes {
+                Some(0) => "0 boxes/day".to_owned(),
+                Some(boxes) => format!(
+                    "{} potential · {boxes} boxes",
+                    format_profit(page.potential_total(pick))
+                ),
+                None => format!("{per_box} / box · daily unknown"),
+            };
+            painter.text(
+                &if pick.profit.is_some_and(|profit| profit < 0.0) {
+                    format!("{per_box} / box · least loss")
+                } else {
+                    format!("{per_box} / box")
+                },
+                Rect::new(
+                    card.x + 12.0 * scale,
+                    card.y + 48.0 * scale,
+                    (card.width - 22.0 * scale).max(0.0),
+                    13.0 * scale,
+                ),
+                if pick.profit.is_some_and(|profit| profit < 0.0) {
+                    COLOR_GOLD
+                } else {
+                    COLOR_TEAL
+                },
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            painter.text(
+                &total,
+                Rect::new(
+                    card.x + 12.0 * scale,
+                    card.y + 64.0 * scale,
+                    (card.width - 22.0 * scale).max(0.0),
+                    12.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
         }
     }
 
@@ -891,6 +1148,10 @@ impl PlannerApp {
             self.paint_cp_table(painter, layout);
             return;
         }
+        if matches!(self.model.page(), PlannerPage::Imperial(_)) {
+            self.paint_imperial_table(painter, layout);
+            return;
+        }
         let Some(page) = self.model.big_drops() else {
             return;
         };
@@ -1082,6 +1343,10 @@ impl PlannerApp {
     fn paint_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
         if matches!(self.model.page(), PlannerPage::Cp(_)) {
             self.paint_cp_detail(painter, layout);
+            return;
+        }
+        if matches!(self.model.page(), PlannerPage::Imperial(_)) {
+            self.paint_imperial_detail(painter, layout);
             return;
         }
         let scale = self.render_scale;
@@ -1302,6 +1567,470 @@ impl PlannerApp {
                 painter.fonts.small,
                 DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
+        }
+    }
+
+    fn paint_imperial_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(page) = self.model.imperial() else {
+            return;
+        };
+        let scale = self.render_scale;
+        painter.fill(layout.table, COLOR_PANEL);
+        painter.fill(layout.table_header, COLOR_PANEL_ALT);
+        painter.fill(
+            Rect::new(
+                layout.table.x,
+                layout.table_header.bottom() - 1.0 * scale,
+                layout.table.width,
+                1.0 * scale,
+            ),
+            COLOR_LINE,
+        );
+        let columns = imperial_table_columns(layout.table.x, layout.table.width);
+        for (label, column, flags) in [
+            ("ITEM", columns[0], DT_LEFT),
+            ("QTY/BX", columns[1], DT_RIGHT),
+            ("TURN-IN", columns[2], DT_RIGHT),
+            ("BUY/BX", columns[3], DT_RIGHT),
+            ("CRAFT/BX", columns[4], DT_RIGHT),
+            ("BUY STOCK", columns[5], DT_RIGHT),
+        ] {
+            painter.text(
+                label,
+                Rect::new(
+                    column.0 + 8.0 * scale,
+                    layout.table_header.y,
+                    (column.1 - 16.0 * scale).max(0.0),
+                    layout.table_header.height,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        match &page.state {
+            PageState::Loading => {
+                painter.text(
+                    "Reading cached quotes and CP…",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 14.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                return;
+            }
+            PageState::Unavailable(message) => {
+                painter.text(
+                    "Imperial unavailable",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 14.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    message,
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 42.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        (layout.table_rows.height - 50.0 * scale).max(0.0),
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready if page.rows.is_empty() => {
+                painter.text(
+                    "No fully priced box in this filter.",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 16.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    "Unknown stock and unknown price stay visible; they never rank as zero.",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 42.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        42.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready => {}
+        }
+        let visible = layout.visible_rows();
+        let first = self.model.offset.min(page.rows.len());
+        let count = visible.min(page.rows.len().saturating_sub(first));
+        for slot in 0..count {
+            let index = first + slot;
+            let row = &page.rows[index];
+            let base = row.buy.as_ref().or(row.craft.as_ref());
+            let Some(base) = base else {
+                continue;
+            };
+            let top = layout.table_rows.y + slot as f32 * layout.row_height;
+            let row_rect = Rect::new(
+                layout.table_rows.x,
+                top,
+                layout.table_rows.width,
+                layout.row_height,
+            );
+            if self.model.selected == Some(index) {
+                painter.fill(row_rect, COLOR_SELECTED);
+                painter.fill(
+                    Rect::new(row_rect.x, row_rect.y, 2.0 * scale, row_rect.height),
+                    COLOR_ACCENT,
+                );
+            }
+            painter.fill(
+                Rect::new(row_rect.x, row_rect.bottom() - 1.0, row_rect.width, 1.0),
+                COLOR_LINE,
+            );
+            let text_top = row_rect.y + (layout.row_height - 17.0 * scale) / 2.0;
+            let buy_profit = row.buy.as_ref().and_then(|row| row.profit_per_box());
+            let craft_profit = row.craft.as_ref().and_then(|row| row.profit_per_box());
+            let stock = imperial_stock_state(row.buy.as_ref());
+            let cells = [
+                (row.name().to_owned(), columns[0], DT_LEFT, COLOR_TEXT),
+                (
+                    per_box_quantity(base.quantity, base.boxes),
+                    columns[1],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+                (
+                    format_money(Some(base.payout / base.boxes as f64)),
+                    columns[2],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+                (
+                    format_profit(buy_profit),
+                    columns[3],
+                    DT_RIGHT,
+                    profit_color(buy_profit),
+                ),
+                (
+                    format_profit(craft_profit),
+                    columns[4],
+                    DT_RIGHT,
+                    profit_color(craft_profit),
+                ),
+                (stock.0.to_owned(), columns[5], DT_RIGHT, stock.1),
+            ];
+            for (text, column, flags, color) in cells {
+                painter.text(
+                    &text,
+                    Rect::new(
+                        column.0 + 8.0 * scale,
+                        text_top,
+                        (column.1 - 16.0 * scale).max(0.0),
+                        17.0 * scale,
+                    ),
+                    color,
+                    painter.fonts.small,
+                    flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        if self.has_focus && self.model.focus == FocusArea::Rows {
+            painter.frame(layout.table_rows, COLOR_FOCUS);
+        }
+        if page.rows.len() > visible {
+            let track = Rect::new(
+                layout.table.right() - 6.0 * scale,
+                layout.table_rows.y + 4.0 * scale,
+                3.0 * scale,
+                (layout.table_rows.height - 8.0 * scale).max(1.0),
+            );
+            painter.fill(track, COLOR_LINE);
+            let thumb_height = (track.height * visible as f32 / page.rows.len() as f32)
+                .max(24.0 * scale)
+                .min(track.height);
+            let max_offset = page.rows.len().saturating_sub(visible).max(1);
+            let thumb_y = track.y
+                + (track.height - thumb_height) * self.model.offset as f32 / max_offset as f32;
+            painter.fill(
+                Rect::new(track.x, thumb_y, track.width, thumb_height),
+                COLOR_ACCENT,
+            );
+        }
+    }
+
+    fn paint_imperial_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        painter.fill(layout.detail, COLOR_PANEL);
+        painter.fill(
+            Rect::new(
+                layout.detail.x,
+                layout.detail.y,
+                3.0 * scale,
+                layout.detail.height,
+            ),
+            COLOR_LINE,
+        );
+        painter.text(
+            "SELECTED BOX",
+            Rect::new(
+                layout.detail.x + 16.0 * scale,
+                layout.detail.y + 13.0 * scale,
+                layout.detail.width - 32.0 * scale,
+                15.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let Some(page) = self.model.imperial() else {
+            return;
+        };
+        let Some(row) = self.model.selected.and_then(|index| page.rows.get(index)) else {
+            painter.text(
+                match page.state {
+                    PageState::Loading => "Reading cached quotes and CP…",
+                    PageState::Unavailable(_) => "No Imperial comparison is available.",
+                    PageState::Ready => "Select a box to see its whole-run details.",
+                },
+                Rect::new(
+                    layout.detail.x + 16.0 * scale,
+                    layout.detail.y + 40.0 * scale,
+                    (layout.detail.width - 32.0 * scale).max(0.0),
+                    46.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.body,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+            return;
+        };
+        let x = layout.detail.x + 16.0 * scale;
+        let width = (layout.detail.width - 32.0 * scale).max(0.0);
+        painter.text(
+            row.name(),
+            Rect::new(x, layout.detail.y + 34.0 * scale, width, 22.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.body,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.text(
+            row.box_name(),
+            Rect::new(x, layout.detail.y + 56.0 * scale, width, 15.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.fill(
+            Rect::new(x, layout.detail.y + 76.0 * scale, width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        let base = row.buy.as_ref().or(row.craft.as_ref());
+        let buy_stock = imperial_stock_state(row.buy.as_ref());
+        let buy_stock_value = row
+            .buy
+            .as_ref()
+            .and_then(|row| row.stock)
+            .map(|stock| format_count(Some(stock.round() as i64)))
+            .unwrap_or_else(|| "Unknown".to_owned());
+        let buy_profit = row.buy.as_ref().and_then(|row| page.potential_total(row));
+        let craft_profit = row.craft.as_ref().and_then(|row| page.potential_total(row));
+        let mut fields: Vec<(&str, String)> = Vec::new();
+        fields.push((
+            "Type",
+            format!(
+                "{} · {} boxes",
+                page.kind.label(),
+                page.daily_boxes
+                    .map(|boxes| format_count(Some(boxes)))
+                    .unwrap_or_else(|| "Unknown".to_owned())
+            ),
+        ));
+        fields.push((
+            "Buy stock",
+            if row.buy.is_some() {
+                format!("{buy_stock_value} · {}", buy_stock.0)
+            } else {
+                "—".to_owned()
+            },
+        ));
+        if let Some(craft) = row.craft.as_ref() {
+            let craft_stock = imperial_stock_state(Some(craft));
+            fields.push(("Craft stock", craft_stock.0.to_owned()));
+        }
+        if let Some(base) = base {
+            fields.push((
+                "Whole run",
+                format!(
+                    "{} items · {} boxes",
+                    format_count(Some(base.quantity)),
+                    format_count(Some(base.boxes))
+                ),
+            ));
+            fields.push(("Turn-in", format_money(Some(base.payout))));
+        }
+        if let Some(buy) = row.buy.as_ref() {
+            fields.push((
+                "Buy cost",
+                format!(
+                    "{} total · {} / box",
+                    format_money(buy.cost),
+                    format_money(buy.cost_per_box())
+                ),
+            ));
+            fields.push(("Buy profit", format_profit(buy.profit)));
+        }
+        if let Some(craft) = row.craft.as_ref() {
+            fields.push((
+                "Craft cost",
+                format!(
+                    "{} total · {} / box",
+                    format_money(craft.cost),
+                    format_money(craft.cost_per_box())
+                ),
+            ));
+            fields.push(("Craft profit", format_profit(craft.profit)));
+            if let Some(runs) = craft.runs {
+                fields.push((
+                    "Craft actions",
+                    format!(
+                        "{runs} · surplus {}",
+                        craft
+                            .surplus
+                            .map(|value| format!("{value:.2}"))
+                            .unwrap_or_else(|| "Unknown".to_owned())
+                    ),
+                ));
+            }
+        }
+        fields.push((
+            "Potential daily",
+            format!(
+                "Buy {} · craft {}",
+                match buy_profit {
+                    Some(_) => format_profit(buy_profit),
+                    None => "Unknown".to_owned(),
+                },
+                match craft_profit {
+                    Some(_) => format_profit(craft_profit),
+                    None => "Unknown".to_owned(),
+                }
+            ),
+        ));
+        fields.push(("Actual", "Not recorded".to_owned()));
+        let mut y = layout.detail.y + 86.0 * scale;
+        for (label, value) in fields {
+            painter.text(
+                label,
+                Rect::new(x, y, 86.0 * scale, 15.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            painter.text(
+                &value,
+                Rect::new(
+                    x + 86.0 * scale,
+                    y,
+                    (width - 86.0 * scale).max(0.0),
+                    15.0 * scale,
+                ),
+                COLOR_TEXT,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            y += 18.0 * scale;
+        }
+        y += 4.0 * scale;
+        painter.fill(Rect::new(x, y, width, 1.0 * scale), COLOR_LINE);
+        y += 6.0 * scale;
+        painter.text(
+            "CRAFT INPUTS · WHOLE RUN",
+            Rect::new(x, y, width, 13.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        y += 17.0 * scale;
+        let ingredients = row
+            .craft
+            .as_ref()
+            .map(|craft| craft.ingredients.as_slice())
+            .unwrap_or(&[]);
+        if ingredients.is_empty() {
+            painter.text(
+                "No complete craft route with priced inputs.",
+                Rect::new(x, y, width, 30.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+        } else {
+            let available = ((layout.detail.bottom() - y) / (32.0 * scale))
+                .floor()
+                .max(0.0) as usize;
+            for ingredient in ingredients.iter().take(available.min(7)) {
+                painter.text(
+                    &ingredient.name,
+                    Rect::new(x, y, width, 14.0 * scale),
+                    COLOR_TEXT,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                let stock = format_stock_short(ingredient.stock);
+                let basis = if ingredient.basis.starts_with("NPC") {
+                    "NPC · "
+                } else {
+                    ""
+                };
+                painter.text(
+                    &format!(
+                        "{basis}× {} @ {} · stock {stock}",
+                        format_count(Some(ingredient.quantity)),
+                        format_money(ingredient.unit),
+                    ),
+                    Rect::new(x, y + 14.0 * scale, width, 13.0 * scale),
+                    if ingredient.unit.is_none() {
+                        COLOR_GOLD
+                    } else if basis.is_empty() {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEAL
+                    },
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                y += 32.0 * scale;
+            }
+            if ingredients.len() > available.min(7) {
+                painter.text(
+                    &format!("+ {} more inputs", ingredients.len() - available.min(7)),
+                    Rect::new(x, y, width, 14.0 * scale),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            }
         }
     }
 
@@ -1760,9 +2489,12 @@ impl PlannerApp {
             PlannerPage::Cp(page) => match &page.state {
                 PageState::Loading => "Reading the imported planner state…".to_owned(),
                 PageState::Unavailable(_) => "CP plan unavailable — F5 retries".to_owned(),
-                PageState::Ready if page.is_edited() => {
-                    "Edited here — not saved. Market prices stay unknown.".to_owned()
-                }
+                PageState::Ready if page.is_edited() => "Edited here — not saved.".to_owned(),
+                PageState::Ready => page.basis.clone(),
+            },
+            PlannerPage::Imperial(page) => match &page.state {
+                PageState::Loading => "Reading cached quotes and CP…".to_owned(),
+                PageState::Unavailable(_) => "Imperial unavailable — F5 retries".to_owned(),
                 PageState::Ready => page.basis.clone(),
             },
         };
@@ -1781,6 +2513,10 @@ impl PlannerApp {
         let hint = match self.model.focus {
             FocusArea::Navigation => "F5 refresh  ·  ↑↓ switch  ·  Tab focus  ·  Esc close",
             FocusArea::CpInput(_) => "0–9 type  ·  ←→ caret  ·  Enter apply  ·  Esc cancel",
+            FocusArea::ImperialMastery => "0–9 type  ·  ←→ caret  ·  Enter apply  ·  Esc cancel",
+            FocusArea::Rows if self.model.section == PlannerSection::Imperial => {
+                "C/G filters  ·  S sort  ·  ↑↓ select  ·  Tab mastery"
+            }
             FocusArea::Rows => "F5 refresh  ·  ↑↓ select  ·  Tab focus  ·  Esc close",
         };
         painter.text(
@@ -1868,6 +2604,45 @@ impl PlannerApp {
                         on_input = true;
                     }
                 }
+                let mut filters_changed = false;
+                if !on_input && self.model.section == PlannerSection::Imperial {
+                    let controls = layout.imperial_controls;
+                    if controls.cooking.contains(x, y) {
+                        if self.with_imperial_page(|page| page.set_kind(ImperialKind::Cooking)) {
+                            trace = true;
+                        }
+                        on_input = true;
+                        filters_changed = true;
+                    } else if controls.alchemy.contains(x, y) {
+                        if self.with_imperial_page(|page| page.set_kind(ImperialKind::Alchemy)) {
+                            trace = true;
+                        }
+                        on_input = true;
+                        filters_changed = true;
+                    } else if controls.guru.contains(x, y) {
+                        if self.with_imperial_page(ImperialPage::toggle_guru) {
+                            trace = true;
+                        }
+                        on_input = true;
+                        filters_changed = true;
+                    } else if controls.sort.contains(x, y) {
+                        if self.with_imperial_page(ImperialPage::toggle_sort) {
+                            trace = true;
+                        }
+                        on_input = true;
+                        filters_changed = true;
+                    } else if controls.mastery.contains(x, y) {
+                        self.model.focus_imperial_mastery();
+                        on_input = true;
+                    }
+                    if on_input {
+                        self.model.clamp_selection();
+                    }
+                    if filters_changed {
+                        self.model.remember_imperial_filters();
+                        self.model.focus = FocusArea::Rows;
+                    }
+                }
                 let mut on_nav = false;
                 if !on_input {
                     for section in PlannerSection::ALL {
@@ -1903,7 +2678,10 @@ impl PlannerApp {
                 // Digits are handled from WM_KEYDOWN so their virtual keys work
                 // for real typing and for the smoke test. Consume the character
                 // echo to avoid a default beep or a second insertion.
-                if matches!(self.model.focus, FocusArea::CpInput(_)) {
+                if matches!(
+                    self.model.focus,
+                    FocusArea::CpInput(_) | FocusArea::ImperialMastery
+                ) {
                     Some(LRESULT(0))
                 } else {
                     None
@@ -1928,6 +2706,88 @@ impl PlannerApp {
             }
             WM_KEYDOWN => {
                 let key = wparam.0 as u16;
+                if self.model.focus == FocusArea::ImperialMastery {
+                    let digit = digit_value(key);
+                    let mut trace = false;
+                    let mut reload = false;
+                    let changed = match key {
+                        _ if digit.is_some() => {
+                            if let Some(digit) = digit {
+                                self.with_imperial_page(|page| page.type_digit(digit));
+                            }
+                            true
+                        }
+                        k if k == VK_BACK.0 => {
+                            self.with_imperial_page(ImperialPage::backspace);
+                            true
+                        }
+                        k if k == VK_DELETE.0 => {
+                            self.with_imperial_page(ImperialPage::delete);
+                            true
+                        }
+                        k if k == VK_LEFT.0 => {
+                            self.with_imperial_page(|page| page.move_caret(-1));
+                            true
+                        }
+                        k if k == VK_RIGHT.0 => {
+                            self.with_imperial_page(|page| page.move_caret(1));
+                            true
+                        }
+                        k if k == VK_HOME.0 => {
+                            self.with_imperial_page(ImperialPage::caret_home);
+                            true
+                        }
+                        k if k == VK_END.0 => {
+                            self.with_imperial_page(ImperialPage::caret_end);
+                            true
+                        }
+                        k if k == VK_RETURN.0 => {
+                            if self.model.commit_imperial_edit() == Some(true) {
+                                trace = true;
+                                reload = true;
+                            }
+                            true
+                        }
+                        k if k == VK_TAB.0 => {
+                            if self.model.commit_imperial_edit() == Some(true) {
+                                trace = true;
+                                reload = true;
+                            }
+                            self.model.focus = FocusArea::Rows;
+                            true
+                        }
+                        k if k == VK_ESCAPE.0 => {
+                            self.model.cancel_imperial_edit();
+                            self.model.focus = FocusArea::Rows;
+                            true
+                        }
+                        k if k == VK_F5.0 => {
+                            self.model.cancel_imperial_edit();
+                            self.model.focus = FocusArea::Rows;
+                            self.start_refresh(false);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if reload {
+                        let mastery = self
+                            .model
+                            .imperial()
+                            .map(|page| page.mastery)
+                            .unwrap_or(self.model.imperial_mastery);
+                        self.model.set_imperial_mastery(mastery);
+                        self.start_refresh(false);
+                    }
+                    if trace {
+                        self.trace_page(self.model.page());
+                    }
+                    if changed {
+                        unsafe {
+                            let _ = InvalidateRect(Some(self.window), None, false);
+                        }
+                    }
+                    return Some(LRESULT(0));
+                }
                 if let FocusArea::CpInput(field) = self.model.focus {
                     let digit = digit_value(key);
                     let mut trace = false;
@@ -2009,6 +2869,29 @@ impl PlannerApp {
                 let visible = layout.visible_rows();
                 let mut changed = true;
                 let navigation = self.model.focus == FocusArea::Navigation;
+                if self.model.section == PlannerSection::Imperial {
+                    let filtered = match key {
+                        k if k == 'C' as u16 => {
+                            self.with_imperial_page(|page| page.set_kind(ImperialKind::Cooking))
+                        }
+                        k if k == 'A' as u16 => {
+                            self.with_imperial_page(|page| page.set_kind(ImperialKind::Alchemy))
+                        }
+                        k if k == 'G' as u16 => self.with_imperial_page(ImperialPage::toggle_guru),
+                        k if k == 'S' as u16 => self.with_imperial_page(ImperialPage::toggle_sort),
+                        _ => false,
+                    };
+                    if filtered {
+                        self.model.clamp_selection();
+                        self.model.remember_imperial_filters();
+                        self.model.ensure_visible(visible);
+                        self.trace_page(self.model.page());
+                        unsafe {
+                            let _ = InvalidateRect(Some(self.window), None, false);
+                        }
+                        return Some(LRESULT(0));
+                    }
+                }
                 match key {
                     k if k == VK_UP.0 && navigation => {
                         self.switch_section(self.model.section.next(-1))
@@ -2021,7 +2904,7 @@ impl PlannerApp {
                     k if k == VK_HOME.0 && navigation => {
                         self.switch_section(PlannerSection::BigDrops)
                     }
-                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Cp),
+                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Imperial),
                     k if k == VK_HOME.0 => self.model.select_first(),
                     k if k == VK_END.0 => self.model.select_last(),
                     k if k == VK_PRIOR.0 => self.model.move_selection(-(visible.max(1) as isize)),
@@ -2343,6 +3226,62 @@ fn digit_value(key: u16) -> Option<char> {
 
 fn table_columns(origin_x: f32, width: f32) -> [(f32, f32); 4] {
     columns_with(origin_x, width, [0.36, 0.23, 0.11, 0.30])
+}
+
+fn imperial_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 6] {
+    columns_with(origin_x, width, [0.27, 0.11, 0.14, 0.16, 0.16, 0.16])
+}
+
+/// Items consumed for one box. The domain quantity is for the whole run, so a
+/// fractional per-box value is normal for a mixed run and is never rounded
+/// into a whole item. Display only.
+fn per_box_quantity(quantity: i64, boxes: i64) -> String {
+    let value = quantity as f64 / boxes.max(1) as f64;
+    if value.fract() == 0.0 {
+        format_count(Some(value as i64))
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+fn format_stock_short(value: Option<f64>) -> String {
+    let Some(value) = value.filter(|value| value.is_finite() && *value >= 0.0) else {
+        return "Unknown".to_owned();
+    };
+    if value >= 1_000_000_000.0 {
+        format!("{:.2}B", value / 1_000_000_000.0)
+    } else if value >= 1_000_000.0 {
+        format!("{:.2}M", value / 1_000_000.0)
+    } else {
+        format_count(Some(value.round() as i64))
+    }
+}
+
+fn profit_color(profit: Option<f64>) -> COLORREF {
+    match profit {
+        Some(value) if value < 0.0 => COLOR_GOLD,
+        Some(_) => COLOR_TEAL,
+        None => COLOR_MUTED,
+    }
+}
+
+/// The stock state of the buy side when present, otherwise the craft side.
+/// Unknown stock never becomes "in stock"; an unpriced row is distinct from a
+/// zero-stock row.
+fn imperial_stock_state(option: Option<&ImperialOption>) -> (&'static str, COLORREF) {
+    let Some(option) = option else {
+        return ("—", COLOR_MUTED);
+    };
+    if option.cost.is_none() {
+        return ("UNPRICED", COLOR_MUTED);
+    }
+    if option.in_stock {
+        return ("IN STOCK", COLOR_TEAL);
+    }
+    if option.stock.is_none() {
+        return ("UNKNOWN", COLOR_MUTED);
+    }
+    ("SHORT", COLOR_GOLD)
 }
 
 fn cp_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 6] {

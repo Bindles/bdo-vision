@@ -1,19 +1,23 @@
 //! `vision planner` — the shared native planner host and its read-only views.
 //!
 //! The planner opens one native window. Big Drops reads the ledger; CP
-//! Intelligence reads the imported `planner-state.json` and lets the user edit
-//! its target and byproduct counts in memory. All profile and quote access
-//! happens on the window's loader thread through `vision_planners`; the UI never
-//! opens SQLite, reads the CP catalog, captures pixels or writes a file. A
-//! missing ledger or import is shown as unavailable, never as zero, and an edit
-//! is never saved to the profile.
+//! Intelligence reads the imported `planner-state.json` and cached market quotes,
+//! and lets the user edit its target and byproduct counts in memory. All profile
+//! and quote access happens on the window's loader thread through
+//! `vision_planners`; the UI never opens SQLite, reads the CP catalog, captures
+//! pixels or writes a file. A missing ledger or import is shown as unavailable,
+//! never as zero, and an edit is never saved to the profile.
 
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use vision_store::Profile;
-use vision_ui::planner::{BigDropsPage, CpPage, CpProduct, PlannerOptions, PlannerSource};
+use vision_ui::planner::{
+    BigDropsPage, CpPage, CpProduct, ImperialPage, PlannerOptions,
+    PlannerSource,
+};
 
 pub struct PlannerArgs {
     pub profile: Profile,
@@ -56,6 +60,101 @@ impl PlannerSource for ProfilePlanner {
             ),
         })
     }
+
+    /// Build both Imperial rankings from exact cached item IDs. The imported CP
+    /// fixes the possible daily box count; a missing import leaves totals
+    /// unknown, never zero. A bad quote cache keeps the rankings visible with
+    /// every cost unknown.
+    fn imperial(&self, mastery: i64) -> std::result::Result<ImperialPage, String> {
+        if !(0..=3000).contains(&mastery) {
+            return Err("Mastery must be 0–3,000".to_owned());
+        }
+        let state = vision_planners::native_state::load(&self.root)
+            .ok()
+            .flatten();
+        let cp = state
+            .as_ref()
+            .and_then(|state| state.get("cp_plan"))
+            .and_then(|plan| plan.get("cp"))
+            .and_then(Value::as_i64)
+            .filter(|cp| (0..=3000).contains(cp));
+        let (quotes, region, quote_count, quote_error) = imperial_quotes(&self.history);
+        let rank_boxes = cp.map(|cp| cp / 2).unwrap_or(0).max(1);
+        let levels = json!({"cooking": mastery, "alchemy": mastery});
+        let options = vision_planners::imperial::ImperialOptions {
+            boxes: rank_boxes,
+            mastery: Some(&levels),
+            guru_only: false,
+            ..Default::default()
+        };
+        let cooking = vision_planners::imperial::imperial_ranks(&quotes, options)
+            .map_err(|error| format!("Imperial cooking rankings: {error}"))?;
+        let alchemy = vision_planners::imperial::imperial_ranks(&quotes, options)
+            .map_err(|error| format!("Imperial alchemy rankings: {error}"))?;
+        ImperialPage::from_ranks(
+            &cooking,
+            &alchemy,
+            mastery,
+            cp,
+            region,
+            quote_count,
+            quote_error,
+        )
+    }
+}
+
+/// Convert the cached quote book to exact-ID inputs. A quote is used only when
+/// its market name matches the bundled craft item, so a same-name collision
+/// cannot price the wrong ingredient. A missing ledger is an unpriced profile.
+fn imperial_quotes(history: &Path) -> (Map<String, Value>, Option<String>, usize, Option<String>) {
+    if !history.is_file() {
+        return (Map::new(), None, 0, None);
+    }
+    let book = match vision_planners::price_book::PriceBook::open_readonly(history) {
+        Ok(book) => book,
+        Err(error) => {
+            return (Map::new(), None, 0, Some(format!("quote cache: {error}")));
+        }
+    };
+    let quotes = match book.all(None) {
+        Ok(quotes) => quotes,
+        Err(error) => {
+            return (Map::new(), None, 0, Some(format!("quote cache: {error}")));
+        }
+    };
+    let spec = vision_planners::assets::crafting();
+    let mut by_id = Map::new();
+    let mut region = None;
+    for (name, quote) in quotes {
+        let Some(id) = quote.get("item_id").and_then(Value::as_i64) else {
+            continue;
+        };
+        if quote.get("price_basis").and_then(Value::as_str) == Some("npc_vendor") {
+            continue;
+        }
+        let Some(expected) = spec
+            .get("items")
+            .and_then(|items| items.get(id.to_string()))
+            .and_then(|item| item.get("name"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if name != expected {
+            continue;
+        }
+        if region.is_none() {
+            region = quote
+                .get("region")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|region| !region.is_empty())
+                .map(str::to_owned);
+        }
+        by_id.insert(id.to_string(), quote);
+    }
+    let count = by_id.len();
+    (by_id, region, count, None)
 }
 
 /// The CP display names and batch sizes come from the same bundled asset as
@@ -88,7 +187,7 @@ fn cp_curve() -> Vec<i64> {
 pub fn run(args: PlannerArgs) -> Result<()> {
     let history = args.profile.ledger();
     let root = args.profile.root;
-    println!("planner: read-only Big Drops and CP views");
+    println!("planner: read-only Big Drops, CP and Imperial views");
     if !history.is_file() {
         println!("planner: no ledger yet; the Big Drops view will show unavailable");
     }
@@ -251,8 +350,7 @@ mod tests {
     fn a_missing_import_is_an_unavailable_cp_page() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().to_path_buf();
-        let source =
-            ProfilePlanner::new(root, folder.path().join("loot-history.sqlite3"));
+        let source = ProfilePlanner::new(root, folder.path().join("loot-history.sqlite3"));
         let page = source.cp().unwrap();
         assert!(!page.state.is_ready());
     }
@@ -262,8 +360,100 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().to_path_buf();
         std::fs::write(vision_planners::native_state::path(&root), "{not json").unwrap();
-        let source =
-            ProfilePlanner::new(root, folder.path().join("loot-history.sqlite3"));
+        let source = ProfilePlanner::new(root, folder.path().join("loot-history.sqlite3"));
         assert!(source.cp().is_err());
+    }
+
+    fn write_cp_import(root: &Path, cp: i64) {
+        let mut entries = Map::new();
+        entries.insert(
+            vision_planners::browser_state::CP_PLAN_KEY.to_owned(),
+            json!({"cp": cp, "percent": 0, "target": 600, "counts": {}}),
+        );
+        vision_planners::native_state::save(
+            root,
+            &vision_planners::browser_state::import_storage(&entries),
+        )
+        .unwrap();
+    }
+
+    fn cooking_material() -> (i64, String) {
+        let spec = vision_planners::assets::crafting();
+        let recipe = vision_planners::assets::recipes()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|recipe| {
+                recipe["method"] == "imperial_cooking"
+                    && recipe["mats"]
+                        .as_array()
+                        .is_some_and(|mats| mats.len() == 1)
+            })
+            .expect("a cooking Imperial box recipe");
+        let id = recipe["mats"][0]["itemId"].as_i64().unwrap();
+        let name = spec["items"][id.to_string()]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (id, name)
+    }
+
+    #[test]
+    fn imperial_reads_exact_cached_quotes_and_keeps_unknown_stock_unknown() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("profile");
+        std::fs::create_dir_all(&root).unwrap();
+        write_cp_import(&root, 500);
+        let history = root.join("loot-history.sqlite3");
+        let (item_id, item_name) = cooking_material();
+        {
+            vision_store::Store::open(&history).unwrap();
+            let book = vision_planners::price_book::PriceBook::open(&history).unwrap();
+            book.update_market(
+                &json!([{"name": item_name, "price": 100, "id": item_id}]),
+                "NA",
+                true,
+            )
+            .unwrap();
+        }
+        let source = ProfilePlanner::new(root, history.clone());
+        let page = source.imperial(1000).unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.mastery, 1000);
+        assert_eq!(page.cp, Some(500));
+        assert_eq!(page.daily_boxes, Some(250));
+        assert_eq!(page.quote_count, 1);
+        assert_eq!(page.quote_region.as_deref(), Some("NA"));
+        assert!(!page.rows.is_empty());
+        let best = page.best_buy().expect("the bought box is fully priced");
+        assert!(best.cost.is_some());
+        assert_eq!(best.stock, None, "a base quote has no stock value");
+        assert!(!best.in_stock);
+        assert!(page.best_buy_in_stock().is_none());
+        assert!(page.actual_deliveries.is_none());
+        assert!(page.basis.contains("not actual deliveries"));
+        assert!(page.potential_total(best).is_some());
+    }
+
+    #[test]
+    fn imperial_without_a_ledger_or_import_stays_ready_with_daily_unknown() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = ProfilePlanner::new(
+            folder.path().to_path_buf(),
+            folder.path().join("missing.sqlite3"),
+        );
+        let page = source.imperial(0).unwrap();
+        assert!(page.state.is_ready());
+        assert!(!page.rows.is_empty());
+        assert_eq!(page.quote_count, 0);
+        assert_eq!(page.daily_boxes, None);
+        assert!(page.best_buy().is_none());
+        if let Some(craft) = page.best_craft() {
+            assert!(
+                craft.cost.is_some(),
+                "a ranked craft route is never itself unpriced"
+            );
+            assert_eq!(page.potential_total(craft), None);
+        }
     }
 }

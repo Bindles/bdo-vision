@@ -19,15 +19,17 @@ use std::time::Duration;
 pub enum PlannerSection {
     BigDrops,
     Cp,
+    Imperial,
 }
 
 impl PlannerSection {
-    pub const ALL: [Self; 2] = [Self::BigDrops, Self::Cp];
+    pub const ALL: [Self; 3] = [Self::BigDrops, Self::Cp, Self::Imperial];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::BigDrops => "Big Drops",
             Self::Cp => "CP Intelligence",
+            Self::Imperial => "Imperial",
         }
     }
 
@@ -35,6 +37,7 @@ impl PlannerSection {
         match self {
             Self::BigDrops => 0,
             Self::Cp => 1,
+            Self::Imperial => 2,
         }
     }
 
@@ -381,6 +384,675 @@ impl BigDropRow {
                 .filter(|units| *units >= 0),
         })
     }
+}
+
+/// The Imperial craft type shown by the native view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImperialKind {
+    Cooking,
+    Alchemy,
+}
+
+impl ImperialKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cooking => "cooking",
+            Self::Alchemy => "alchemy",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cooking => "Cooking",
+            Self::Alchemy => "Alchemy",
+        }
+    }
+}
+
+/// The profit column used to order the native Imperial table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImperialSort {
+    Buy,
+    Craft,
+}
+
+impl ImperialSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Buy => "Buy profit",
+            Self::Craft => "Craft profit",
+        }
+    }
+
+    fn toggle(self) -> Self {
+        match self {
+            Self::Buy => Self::Craft,
+            Self::Craft => Self::Buy,
+        }
+    }
+}
+
+/// One priced ingredient of an Imperial craft route.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImperialIngredient {
+    pub name: String,
+    pub quantity: i64,
+    pub unit: Option<f64>,
+    pub basis: String,
+    pub stock: Option<f64>,
+}
+
+impl ImperialIngredient {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        Ok(Self {
+            name: text(value, "name")?,
+            quantity: whole(value.get("quantity"))
+                .ok_or_else(|| "ingredient quantity is missing".to_owned())?,
+            unit: number(value.get("unit")),
+            basis: value
+                .get("basis")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| "Unpriced".to_owned()),
+            stock: number(value.get("stock")),
+        })
+    }
+}
+
+/// One Imperial ranking row. `boxes` is the whole daily allowance used for the
+/// comparison; `cost` and `profit` are for that whole run, never one box. An
+/// unpriced input keeps both null, and unknown stock never becomes zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImperialOption {
+    pub box_id: i64,
+    pub box_recipe_id: String,
+    pub name: String,
+    pub box_name: String,
+    pub quantity: i64,
+    pub boxes: i64,
+    pub payout: f64,
+    pub cost: Option<f64>,
+    pub profit: Option<f64>,
+    pub stock: Option<f64>,
+    pub in_stock: bool,
+    pub recipe_id: Option<String>,
+    pub runs: Option<i64>,
+    pub surplus: Option<f64>,
+    pub ingredients: Vec<ImperialIngredient>,
+}
+
+impl ImperialOption {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let box_id = whole(value.get("boxId")).ok_or_else(|| "box id is missing".to_owned())?;
+        let boxes = whole(value.get("boxes"))
+            .filter(|boxes| *boxes > 0)
+            .ok_or_else(|| "box count is missing".to_owned())?;
+        let ingredients = value
+            .get("ingredients")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        ImperialIngredient::from_json(row)
+                            .map_err(|error| format!("ingredient {index}: {error}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            box_id,
+            box_recipe_id: text(value, "boxRecipeId")?,
+            name: text(value, "name")?,
+            box_name: text(value, "boxName")?,
+            quantity: whole(value.get("quantity"))
+                .ok_or_else(|| "required quantity is missing".to_owned())?,
+            boxes,
+            payout: number(value.get("payout")).ok_or_else(|| "payout is missing".to_owned())?,
+            cost: number(value.get("cost")),
+            profit: number(value.get("profit")),
+            stock: number(value.get("stock")),
+            in_stock: value.get("inStock").and_then(Value::as_bool) == Some(true),
+            recipe_id: value
+                .get("recipeId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            runs: whole(value.get("runs")),
+            surplus: number(value.get("surplus")),
+            ingredients,
+        })
+    }
+
+    /// One box of this run. A null cost stays unpriced instead of zero.
+    pub fn cost_per_box(&self) -> Option<f64> {
+        self.cost
+            .map(|cost| cost / self.boxes.max(1) as f64)
+            .filter(|value| value.is_finite())
+    }
+
+    pub fn profit_per_box(&self) -> Option<f64> {
+        self.profit
+            .map(|profit| profit / self.boxes.max(1) as f64)
+            .filter(|value| value.is_finite())
+    }
+}
+
+/// The exact ranking arrays returned for one craft type.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ImperialKindReport {
+    pub buy: Vec<ImperialOption>,
+    pub craft: Vec<ImperialOption>,
+    pub craft_in_stock: Vec<ImperialOption>,
+}
+
+impl ImperialKindReport {
+    fn from_json(value: &Value, kind: ImperialKind) -> Result<Self, String> {
+        let object = value
+            .get(kind.key())
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("the {} rankings are missing", kind.key()))?;
+        let rows = |mode: &str| -> Result<Vec<ImperialOption>, String> {
+            let list = object
+                .get(mode)
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("the {} {mode} rankings are missing", kind.key()))?;
+            list.iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    ImperialOption::from_json(row)
+                        .map_err(|error| format!("{} {mode} row {index}: {error}", kind.key()))
+                })
+                .collect()
+        };
+        Ok(Self {
+            buy: rows("buy")?,
+            craft: rows("craft")?,
+            craft_in_stock: rows("craftInStock")?,
+        })
+    }
+}
+
+/// One table row: the same box bought or crafted. Either side can be absent
+/// when the catalog has no complete route.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImperialRow {
+    pub buy: Option<ImperialOption>,
+    pub craft: Option<ImperialOption>,
+}
+
+impl ImperialRow {
+    pub fn box_id(&self) -> Option<i64> {
+        self.buy
+            .as_ref()
+            .or(self.craft.as_ref())
+            .map(|row| row.box_id)
+    }
+
+    pub fn box_recipe_id(&self) -> &str {
+        self.buy
+            .as_ref()
+            .or(self.craft.as_ref())
+            .map(|row| row.box_recipe_id.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn name(&self) -> &str {
+        self.buy
+            .as_ref()
+            .or(self.craft.as_ref())
+            .map(|row| row.name.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn box_name(&self) -> &str {
+        self.buy
+            .as_ref()
+            .or(self.craft.as_ref())
+            .map(|row| row.box_name.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn profit(&self, sort: ImperialSort) -> Option<f64> {
+        match sort {
+            ImperialSort::Buy => self.buy.as_ref().and_then(|row| row.profit),
+            ImperialSort::Craft => self.craft.as_ref().and_then(|row| row.profit),
+        }
+    }
+}
+
+/// The local draft for the Imperial mastery field. It mirrors the CP numeric
+/// draft: the first digit replaces the old value, and an out-of-range draft is
+/// visible but never applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImperialEdit {
+    pub text: String,
+    pub caret: usize,
+    pub fresh: bool,
+    pub rejected: bool,
+}
+
+/// The Imperial comparison page. It holds both craft-type reports and filters
+/// them locally, so changing type, Guru-only or sort never reads a file again.
+/// `rank_boxes` is at least one for per-box math; `daily_boxes` stays unknown
+/// without an imported CP and can be zero. `actual_deliveries` is always
+/// unknown today because no delivery ledger is recorded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImperialPage {
+    pub state: PageState,
+    pub kind: ImperialKind,
+    pub guru_only: bool,
+    pub sort: ImperialSort,
+    pub mastery: i64,
+    pub cp: Option<i64>,
+    pub rank_boxes: i64,
+    pub daily_boxes: Option<i64>,
+    pub reports: [ImperialKindReport; 2],
+    pub rows: Vec<ImperialRow>,
+    pub quote_region: Option<String>,
+    pub quote_count: usize,
+    pub quote_error: Option<String>,
+    pub basis: String,
+    pub actual_deliveries: Option<i64>,
+    pub edit: Option<ImperialEdit>,
+}
+
+impl Default for ImperialPage {
+    fn default() -> Self {
+        Self::loading()
+    }
+}
+
+impl ImperialPage {
+    pub fn loading() -> Self {
+        Self {
+            state: PageState::Loading,
+            kind: ImperialKind::Cooking,
+            guru_only: false,
+            sort: ImperialSort::Buy,
+            mastery: 0,
+            cp: None,
+            rank_boxes: 1,
+            daily_boxes: None,
+            reports: Default::default(),
+            rows: Vec::new(),
+            quote_region: None,
+            quote_count: 0,
+            quote_error: None,
+            basis: String::new(),
+            actual_deliveries: None,
+            edit: None,
+        }
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        let mut page = Self::loading();
+        page.state = PageState::Unavailable(message.into());
+        page
+    }
+
+    /// Build a ready page from the two exact `imperial_ranks` objects. `cp` is
+    /// the imported total CP; `None` keeps daily totals unknown. The mastery is
+    /// the value the caller used for both reports.
+    pub fn from_ranks(
+        cooking: &Value,
+        alchemy: &Value,
+        mastery: i64,
+        cp: Option<i64>,
+        quote_region: Option<String>,
+        quote_count: usize,
+        quote_error: Option<String>,
+    ) -> Result<Self, String> {
+        if !(0..=3000).contains(&mastery) {
+            return Err("Mastery must be 0–3,000".to_owned());
+        }
+        let cp = cp.filter(|cp| (0..=3000).contains(cp));
+        let daily_boxes = cp.map(|cp| cp / 2);
+        let rank_boxes = daily_boxes.unwrap_or(0).max(1);
+        let reports = [
+            ImperialKindReport::from_json(cooking, ImperialKind::Cooking)?,
+            ImperialKindReport::from_json(alchemy, ImperialKind::Alchemy)?,
+        ];
+        let basis = if quote_error.is_some() {
+            "Price cache unreadable; market costs stay unknown. NPC purchases may still price some crafts. Potential daily totals are not actual deliveries.".to_owned()
+        } else if quote_count == 0 {
+            "No cached exact market quotes; bought boxes stay unknown. NPC purchases may price some crafts. Potential daily totals are not actual deliveries.".to_owned()
+        } else {
+            format!(
+                "{quote_count} cached exact item quotes · potential daily totals, not actual deliveries."
+            )
+        };
+        let mut page = Self {
+            state: PageState::Ready,
+            kind: ImperialKind::Cooking,
+            guru_only: false,
+            sort: ImperialSort::Buy,
+            mastery,
+            cp,
+            rank_boxes,
+            daily_boxes,
+            reports,
+            rows: Vec::new(),
+            quote_region,
+            quote_count,
+            quote_error,
+            basis,
+            actual_deliveries: None,
+            edit: None,
+        };
+        page.rebuild();
+        Ok(page)
+    }
+
+    fn report(&self) -> &ImperialKindReport {
+        &self.reports[self.kind.index()]
+    }
+
+    fn rebuild(&mut self) {
+        let report = self.report();
+        let mut rows: BTreeMap<String, ImperialRow> = BTreeMap::new();
+        for row in &report.buy {
+            if !self.passes_guru(row) {
+                continue;
+            }
+            rows.entry(row.box_recipe_id.clone())
+                .or_insert(ImperialRow {
+                    buy: None,
+                    craft: None,
+                })
+                .buy = Some(row.clone());
+        }
+        for row in &report.craft {
+            if !self.passes_guru(row) {
+                continue;
+            }
+            rows.entry(row.box_recipe_id.clone())
+                .or_insert(ImperialRow {
+                    buy: None,
+                    craft: None,
+                })
+                .craft = Some(row.clone());
+        }
+        let sort = self.sort;
+        self.rows = rows.into_values().collect();
+        self.rows.sort_by(|left, right| {
+            let left_profit = left.profit(sort);
+            let right_profit = right.profit(sort);
+            let by_name = left.name().cmp(right.name());
+            match (left_profit, right_profit) {
+                (Some(left), Some(right)) => right.total_cmp(&left).then(by_name),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => by_name,
+            }
+        });
+    }
+
+    fn passes_guru(&self, row: &ImperialOption) -> bool {
+        !self.guru_only || matches!(row.box_id, 9856 | 9871)
+    }
+
+    pub fn set_kind(&mut self, kind: ImperialKind) -> bool {
+        if self.kind == kind {
+            return false;
+        }
+        self.kind = kind;
+        self.edit = None;
+        self.rebuild();
+        true
+    }
+
+    pub fn toggle_guru(&mut self) -> bool {
+        self.guru_only = !self.guru_only;
+        self.edit = None;
+        self.rebuild();
+        true
+    }
+
+    pub fn toggle_sort(&mut self) -> bool {
+        self.sort = self.sort.toggle();
+        self.rebuild();
+        true
+    }
+
+    /// Reapply the host's remembered filters after a fresh background load.
+    pub fn set_filters(&mut self, kind: ImperialKind, guru_only: bool, sort: ImperialSort) {
+        self.kind = kind;
+        self.guru_only = guru_only;
+        self.sort = sort;
+        self.rebuild();
+    }
+
+    fn best_of<'a>(
+        &self,
+        rows: &'a [ImperialOption],
+        require_stock: bool,
+    ) -> Option<&'a ImperialOption> {
+        rows.iter()
+            .filter(|row| self.passes_guru(row))
+            .filter(|row| row.profit.is_some() && (!require_stock || row.in_stock))
+            .max_by(|left, right| {
+                left.profit
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&right.profit.unwrap_or(f64::NEG_INFINITY))
+                    .then_with(|| right.name.cmp(&left.name))
+            })
+    }
+
+    pub fn best_buy(&self) -> Option<&ImperialOption> {
+        self.best_of(&self.report().buy, false)
+    }
+
+    pub fn best_buy_in_stock(&self) -> Option<&ImperialOption> {
+        self.best_of(&self.report().buy, true)
+    }
+
+    pub fn best_craft(&self) -> Option<&ImperialOption> {
+        self.best_of(&self.report().craft, false)
+    }
+
+    pub fn best_craft_in_stock(&self) -> Option<&ImperialOption> {
+        self.best_of(&self.report().craft_in_stock, false)
+    }
+
+    /// The whole-run profit at the possible daily box limit. A missing CP keeps
+    /// this unknown; it never falls back to one box and calls it daily.
+    pub fn potential_total(&self, option: &ImperialOption) -> Option<f64> {
+        let profit = option.profit?;
+        let boxes = self.daily_boxes?;
+        if option.boxes <= 0 {
+            return None;
+        }
+        Some(profit * boxes as f64 / option.boxes as f64)
+    }
+
+    /// Actual deliveries are not recorded by this app. Keeping this explicit
+    /// stops a potential maximum from reading as consumed deliveries.
+    pub fn actual_delivery_note(&self) -> &'static str {
+        match self.actual_deliveries {
+            Some(_) => "recorded",
+            None => "Not recorded",
+        }
+    }
+
+    pub fn accepts_mastery(&self) -> bool {
+        self.state.is_ready()
+    }
+
+    pub fn begin_edit(&mut self) -> bool {
+        if !self.accepts_mastery() {
+            return false;
+        }
+        let text = self.mastery.to_string();
+        self.edit = Some(ImperialEdit {
+            text,
+            caret: self.mastery.to_string().len(),
+            fresh: true,
+            rejected: false,
+        });
+        true
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.edit = None;
+    }
+
+    pub fn type_digit(&mut self, digit: char) -> bool {
+        if !digit.is_ascii_digit() {
+            return false;
+        }
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        if edit.fresh {
+            edit.text.clear();
+            edit.caret = 0;
+            edit.fresh = false;
+        }
+        if edit.text.len() >= 4 {
+            edit.rejected = true;
+            return false;
+        }
+        edit.text.insert(edit.caret, digit);
+        edit.caret += 1;
+        edit.rejected = edit
+            .text
+            .parse::<i64>()
+            .ok()
+            .is_none_or(|value| !(0..=3000).contains(&value));
+        true
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        if edit.fresh {
+            edit.text.clear();
+            edit.caret = 0;
+        } else if edit.caret > 0 {
+            edit.caret -= 1;
+            edit.text.remove(edit.caret);
+        } else {
+            return false;
+        }
+        edit.fresh = false;
+        edit.rejected = false;
+        true
+    }
+
+    pub fn delete(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        if edit.fresh {
+            edit.text.clear();
+            edit.caret = 0;
+        } else if edit.caret < edit.text.len() {
+            edit.text.remove(edit.caret);
+        } else {
+            return false;
+        }
+        edit.fresh = false;
+        edit.rejected = false;
+        true
+    }
+
+    pub fn move_caret(&mut self, delta: isize) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        edit.fresh = false;
+        let next = (edit.caret as isize + delta).clamp(0, edit.text.len() as isize) as usize;
+        if next == edit.caret {
+            return false;
+        }
+        edit.caret = next;
+        true
+    }
+
+    pub fn caret_home(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        edit.fresh = false;
+        if edit.caret == 0 {
+            return false;
+        }
+        edit.caret = 0;
+        true
+    }
+
+    pub fn caret_end(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        edit.fresh = false;
+        if edit.caret == edit.text.len() {
+            return false;
+        }
+        edit.caret = edit.text.len();
+        true
+    }
+
+    /// Apply a mastery draft. Empty or out-of-range text is dropped and leaves
+    /// the old value unchanged. `None` means no draft was active.
+    pub fn commit_edit(&mut self) -> Option<bool> {
+        let edit = self.edit.as_ref()?;
+        let text = edit.text.clone();
+        self.edit = None;
+        if text.is_empty() {
+            return Some(false);
+        }
+        let Ok(value) = text.parse::<i64>() else {
+            return Some(false);
+        };
+        if !(0..=3000).contains(&value) || value == self.mastery {
+            return Some(false);
+        }
+        self.mastery = value;
+        Some(true)
+    }
+}
+
+impl ImperialKind {
+    fn index(self) -> usize {
+        match self {
+            Self::Cooking => 0,
+            Self::Alchemy => 1,
+        }
+    }
+}
+
+fn text(value: &Value, field: &str) -> Result<String, String> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{field} is missing"))
+}
+
+fn number(value: Option<&Value>) -> Option<f64> {
+    value
+        .filter(|value| !value.is_boolean())
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+}
+
+fn whole(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    if let Some(number) = value.as_i64() {
+        return Some(number);
+    }
+    value
+        .as_f64()
+        .filter(|number| {
+            number.is_finite()
+                && number.fract() == 0.0
+                && *number >= -9_007_199_254_740_992.0
+                && *number <= 9_007_199_254_740_992.0
+        })
+        .map(|number| number as i64)
 }
 
 /// One editable CP field. `Target` is the global CP target; `Count(index)` is
@@ -1056,6 +1728,7 @@ fn whole_between(value: Option<&Value>, low: i64, high: i64) -> Option<i64> {
 pub enum PlannerPage {
     BigDrops(Box<BigDropsPage>),
     Cp(Box<CpPage>),
+    Imperial(Box<ImperialPage>),
 }
 
 impl PlannerPage {
@@ -1063,6 +1736,7 @@ impl PlannerPage {
         match section {
             PlannerSection::BigDrops => Self::BigDrops(Box::default()),
             PlannerSection::Cp => Self::Cp(Box::default()),
+            PlannerSection::Imperial => Self::Imperial(Box::default()),
         }
     }
 
@@ -1072,6 +1746,9 @@ impl PlannerPage {
                 Self::BigDrops(Box::new(BigDropsPage::unavailable(message)))
             }
             PlannerSection::Cp => Self::Cp(Box::new(CpPage::unavailable(message))),
+            PlannerSection::Imperial => {
+                Self::Imperial(Box::new(ImperialPage::unavailable(message)))
+            }
         }
     }
 
@@ -1079,6 +1756,7 @@ impl PlannerPage {
         match self {
             Self::BigDrops(page) => &page.state,
             Self::Cp(page) => &page.state,
+            Self::Imperial(page) => &page.state,
         }
     }
 
@@ -1090,6 +1768,7 @@ impl PlannerPage {
         match self {
             Self::BigDrops(page) => page.entries.len(),
             Self::Cp(page) => page.counts.len(),
+            Self::Imperial(page) => page.rows.len(),
         }
     }
 
@@ -1127,6 +1806,40 @@ impl PlannerPage {
                     .find_map(|row| row.personal_hours_per_event),
                 "session": page.session_id.clone(),
             }),
+            Self::Imperial(page) => {
+                let pick = |option: Option<&ImperialOption>| {
+                    option.map(|option| {
+                        json!({
+                            "name": option.name,
+                            "box": option.box_name,
+                            "profit": option.profit,
+                            "profit_per_box": option.profit_per_box(),
+                            "potential_total": page.potential_total(option),
+                            "in_stock": option.in_stock,
+                        })
+                    })
+                };
+                json!({
+                    "view": "imperial",
+                    "state": state,
+                    "kind": page.kind.key(),
+                    "mastery": page.mastery,
+                    "guru_only": page.guru_only,
+                    "sort": page.sort.label(),
+                    "rows": page.rows.len(),
+                    "boxes": page.daily_boxes,
+                    "rank_boxes": page.rank_boxes,
+                    "quotes": page.quote_count,
+                    "quote_region": page.quote_region,
+                    "quote_error": page.quote_error,
+                    "best_buy": pick(page.best_buy()),
+                    "best_buy_in_stock": pick(page.best_buy_in_stock()),
+                    "best_craft": pick(page.best_craft()),
+                    "best_craft_in_stock": pick(page.best_craft_in_stock()),
+                    "actual_deliveries": page.actual_deliveries,
+                    "delivery_note": page.actual_delivery_note(),
+                })
+            }
             Self::Cp(page) => {
                 let counts: BTreeMap<&str, Option<i64>> = page
                     .counts
@@ -1196,21 +1909,35 @@ impl PlannerPage {
     pub fn as_big_drops(&self) -> Option<&BigDropsPage> {
         match self {
             Self::BigDrops(page) => Some(page.as_ref()),
-            Self::Cp(_) => None,
+            Self::Cp(_) | Self::Imperial(_) => None,
         }
     }
 
     pub fn as_cp(&self) -> Option<&CpPage> {
         match self {
-            Self::BigDrops(_) => None,
+            Self::BigDrops(_) | Self::Imperial(_) => None,
             Self::Cp(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_cp_mut(&mut self) -> Option<&mut CpPage> {
         match self {
-            Self::BigDrops(_) => None,
+            Self::BigDrops(_) | Self::Imperial(_) => None,
             Self::Cp(page) => Some(page.as_mut()),
+        }
+    }
+
+    pub fn as_imperial(&self) -> Option<&ImperialPage> {
+        match self {
+            Self::BigDrops(_) | Self::Cp(_) => None,
+            Self::Imperial(page) => Some(page.as_ref()),
+        }
+    }
+
+    pub fn as_imperial_mut(&mut self) -> Option<&mut ImperialPage> {
+        match self {
+            Self::BigDrops(_) | Self::Cp(_) => None,
+            Self::Imperial(page) => Some(page.as_mut()),
         }
     }
 }
@@ -1262,6 +1989,7 @@ pub enum FocusArea {
     Navigation,
     Rows,
     CpInput(CpField),
+    ImperialMastery,
 }
 
 /// Host state that is independent of Win32. The window is a thin renderer over
@@ -1269,12 +1997,20 @@ pub enum FocusArea {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannerModel {
     pub section: PlannerSection,
-    /// Both page slots exist; a load replaces its slot and `section` selects the
-    /// active one.
-    pub pages: [PlannerPage; 2],
+    /// Every page slot exists; a load replaces its slot and `section` selects
+    /// the active one.
+    pub pages: [PlannerPage; 3],
     pub selected: Option<usize>,
     pub offset: usize,
     pub focus: FocusArea,
+    /// The mastery to use for the next Imperial load. A loading page cannot
+    /// carry the edited value, so the host keeps it across the background read.
+    pub imperial_mastery: i64,
+    /// Local Imperial filters survive F5 and a section switch. They are never
+    /// written to the profile.
+    pub imperial_kind: ImperialKind,
+    pub imperial_guru: bool,
+    pub imperial_sort: ImperialSort,
 }
 
 impl Default for PlannerModel {
@@ -1284,17 +2020,26 @@ impl Default for PlannerModel {
             pages: [
                 PlannerPage::BigDrops(Box::default()),
                 PlannerPage::Cp(Box::default()),
+                PlannerPage::Imperial(Box::default()),
             ],
             selected: None,
             offset: 0,
             focus: FocusArea::Rows,
+            imperial_mastery: 0,
+            imperial_kind: ImperialKind::Cooking,
+            imperial_guru: false,
+            imperial_sort: ImperialSort::Buy,
         }
     }
 }
 
 impl PlannerModel {
     pub fn apply(&mut self, section: PlannerSection, result: Result<PlannerPage, String>) {
-        let page = result.unwrap_or_else(|message| PlannerPage::unavailable(section, message));
+        let mut page = result.unwrap_or_else(|message| PlannerPage::unavailable(section, message));
+        if let PlannerPage::Imperial(page) = &mut page {
+            self.imperial_mastery = page.mastery;
+            page.set_filters(self.imperial_kind, self.imperial_guru, self.imperial_sort);
+        }
         let ready = page.is_ready();
         let len = page.len();
         self.pages[section.index()] = page;
@@ -1340,6 +2085,10 @@ impl PlannerModel {
 
     pub fn cp(&self) -> Option<&CpPage> {
         self.page().as_cp()
+    }
+
+    pub fn imperial(&self) -> Option<&ImperialPage> {
+        self.page().as_imperial()
     }
 
     pub fn row_count(&self) -> usize {
@@ -1416,6 +2165,9 @@ impl PlannerModel {
             {
                 FocusArea::CpInput(CpField::Count(index + 1))
             }
+            (PlannerPage::Imperial(page), FocusArea::Navigation) if page.accepts_mastery() => {
+                FocusArea::ImperialMastery
+            }
             (_, FocusArea::Rows) => FocusArea::Navigation,
             _ => FocusArea::Rows,
         };
@@ -1424,6 +2176,11 @@ impl PlannerModel {
             && let Some(page) = self.cp_page_mut()
         {
             page.begin_edit(field);
+        }
+        if next == FocusArea::ImperialMastery
+            && let Some(page) = self.imperial_page_mut()
+        {
+            page.begin_edit();
         }
     }
 
@@ -1460,6 +2217,65 @@ impl PlannerModel {
         true
     }
 
+    pub fn imperial_page_mut(&mut self) -> Option<&mut ImperialPage> {
+        self.pages[PlannerSection::Imperial.index()].as_imperial_mut()
+    }
+
+    pub fn commit_imperial_edit(&mut self) -> Option<bool> {
+        self.imperial_page_mut()?.commit_edit()
+    }
+
+    pub fn cancel_imperial_edit(&mut self) {
+        if let Some(page) = self.imperial_page_mut() {
+            page.cancel_edit();
+        }
+    }
+
+    pub fn focus_imperial_mastery(&mut self) -> bool {
+        self.commit_imperial_edit();
+        let Some(page) = self.imperial_page_mut() else {
+            return false;
+        };
+        page.cancel_edit();
+        if !page.begin_edit() {
+            return false;
+        }
+        self.focus = FocusArea::ImperialMastery;
+        true
+    }
+
+    pub fn set_imperial_mastery(&mut self, mastery: i64) {
+        if (0..=3000).contains(&mastery) {
+            self.imperial_mastery = mastery;
+        }
+    }
+
+    /// Copy the active page filters into the host so the next load returns the
+    /// same view. Called after a user toggle, never after a background load.
+    pub fn remember_imperial_filters(&mut self) {
+        let filters = self
+            .imperial()
+            .map(|page| (page.kind, page.guru_only, page.sort));
+        if let Some((kind, guru, sort)) = filters {
+            self.imperial_kind = kind;
+            self.imperial_guru = guru;
+            self.imperial_sort = sort;
+        }
+    }
+
+    /// Keep the selected row inside the filtered Imperial table after a toggle.
+    pub fn clamp_selection(&mut self) {
+        let len = self.row_count();
+        if len == 0 {
+            self.selected = None;
+            self.offset = 0;
+            return;
+        }
+        let selected = self.selected.unwrap_or(0).min(len - 1);
+        self.selected = Some(selected);
+        self.offset = self.offset.min(len - 1);
+    }
+
     /// Apply a preset target and keep the target input focused.
     pub fn select_cp_target(&mut self, target: i64) -> bool {
         let changed = {
@@ -1483,6 +2299,9 @@ impl PlannerModel {
 pub trait PlannerSource: Send + Sync {
     fn big_drops(&self) -> Result<BigDropsPage, String>;
     fn cp(&self) -> Result<CpPage, String>;
+    /// Build both Imperial rankings at one mastery. Cached quotes and the
+    /// imported CP are read by the source, never by the window.
+    fn imperial(&self, mastery: i64) -> Result<ImperialPage, String>;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1627,13 +2446,50 @@ impl CpDetailLayout {
     }
 }
 
+/// Click targets and the mastery field for the Imperial header strip. They sit
+/// under the header title, so the page needs no extra form height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImperialControls {
+    pub cooking: Rect,
+    pub alchemy: Rect,
+    pub guru: Rect,
+    pub sort: Rect,
+    pub mastery_label: Rect,
+    pub mastery: Rect,
+}
+
+impl ImperialControls {
+    pub fn for_header(header: Rect, scale: f32) -> Self {
+        let scale = scale.clamp(0.75, 4.0);
+        let y = header.y + 66.0 * scale;
+        let height = 24.0 * scale;
+        let gap = 6.0 * scale;
+        let x = header.x;
+        let cooking = Rect::new(x, y, 74.0 * scale, height);
+        let alchemy = Rect::new(cooking.right() + gap, y, 74.0 * scale, height);
+        let guru = Rect::new(alchemy.right() + 10.0 * scale, y, 98.0 * scale, height);
+        let sort = Rect::new(guru.right() + gap, y, 112.0 * scale, height);
+        let mastery_label = Rect::new(sort.right() + 12.0 * scale, y, 62.0 * scale, height);
+        let mastery = Rect::new(mastery_label.right(), y, 58.0 * scale, height);
+        Self {
+            cooking,
+            alchemy,
+            guru,
+            sort,
+            mastery_label,
+            mastery,
+        }
+    }
+}
+
 /// The host layout. The navigation and the detail rail stay fixed; the table
 /// takes the remaining width. A minimum window size keeps every region usable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannerLayout {
     pub nav: Rect,
-    pub nav_items: [Rect; 2],
+    pub nav_items: [Rect; 4],
     pub header: Rect,
+    pub imperial_controls: ImperialControls,
     pub summary: [Rect; 3],
     pub cp_form: Option<CpFormLayout>,
     pub table: Rect,
@@ -1717,7 +2573,7 @@ impl PlannerLayout {
             main_width,
             footer_height,
         );
-        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
+        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 4];
         for (index, item) in nav_items.iter_mut().enumerate() {
             *item = Rect::new(
                 nav.x + 12.0 * scale,
@@ -1802,6 +2658,7 @@ impl PlannerLayout {
             nav,
             nav_items,
             header,
+            imperial_controls: ImperialControls::for_header(header, scale),
             summary,
             cp_form,
             table,
@@ -1860,6 +2717,33 @@ pub fn format_count(value: Option<i64>) -> String {
 
 /// Current CP with its progress. A missing CP stays a dash; a missing percent
 /// does not invent 0 %.
+
+/// Compact cash from a cached quote or allocation. It uses the same B/M scale
+/// as the browser planner; an absent or invalid value stays `Unpriced`.
+pub fn format_money(value: Option<f64>) -> String {
+    let Some(value) = value.filter(|value| value.is_finite() && *value >= 0.0) else {
+        return "Unpriced".to_owned();
+    };
+    if value >= 1_000_000_000.0 {
+        format!("{:.2}B", value / 1_000_000_000.0)
+    } else if value >= 1_000_000.0 {
+        format!("{:.2}M", value / 1_000_000.0)
+    } else {
+        grouped(value.round() as i64)
+    }
+}
+
+/// Profit and loss use the same compact scale as cash. A negative result is a
+/// real modeled loss, not an unpriced value; only an absent number is
+/// `Unpriced`.
+pub fn format_profit(value: Option<f64>) -> String {
+    match value.filter(|value| value.is_finite()) {
+        Some(value) if value < 0.0 => format!("-{}", format_money(Some(-value))),
+        Some(value) => format_money(Some(value)),
+        None => "Unpriced".to_owned(),
+    }
+}
+
 pub fn format_cp(cp: Option<i64>, percent: Option<f64>) -> String {
     match cp {
         None => "—".to_owned(),
@@ -2780,5 +3664,189 @@ mod tests {
         let tiny = PlannerLayout::for_size(1.0, 1.0, 1.0);
         assert_eq!(tiny.visible_rows(), 0);
         assert!(tiny.table.width >= 0.0);
+    }
+
+    #[test]
+    fn imperial_controls_fit_beside_the_header() {
+        for width in [1024.0, 1120.0, 1920.0] {
+            let layout = PlannerLayout::for_size(width, 720.0, 1.0);
+            let controls = layout.imperial_controls;
+            assert!(controls.cooking.x >= layout.header.x);
+            assert!(controls.mastery.right() <= layout.header.right());
+            assert!(controls.cooking.bottom() <= layout.header.bottom());
+            assert!(layout.nav_item(PlannerSection::Imperial).width > 0.0);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn imperial_row(
+        box_id: i64,
+        recipe: &str,
+        name: &str,
+        box_name: &str,
+        cost: Value,
+        profit: Value,
+        stock: Value,
+        in_stock: bool,
+        craft: bool,
+    ) -> Value {
+        let mut row = json!({
+            "boxId": box_id,
+            "boxRecipeId": recipe,
+            "boxName": box_name,
+            "itemId": 1000 + box_id,
+            "name": name,
+            "quantity": 6,
+            "boxes": 3,
+            "payout": 600.0,
+            "cost": cost,
+            "perBox": 100.0,
+            "profit": profit,
+            "stock": stock,
+            "inStock": in_stock
+        });
+        if craft {
+            row["recipeId"] = json!(format!("{recipe}:meal"));
+            row["runs"] = json!(3);
+            row["expectedOutput"] = json!(6.5);
+            row["surplus"] = json!(0.5);
+            row["ingredients"] = json!([{
+                "itemId": 2000,
+                "name": "Grain",
+                "quantity": 12,
+                "unit": 15.0,
+                "basis": "Central Market",
+                "stock": 100.0
+            }]);
+        }
+        row
+    }
+
+    fn imperial_reports() -> (Value, Value) {
+        let guru_buy = imperial_row(
+            9856,
+            "box:guru",
+            "Guru Meal",
+            "Guru Box",
+            json!(300.0),
+            json!(300.0),
+            json!(10.0),
+            true,
+            false,
+        );
+        let regular_buy = imperial_row(
+            9852,
+            "box:regular",
+            "Regular Meal",
+            "Regular Box",
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            false,
+            false,
+        );
+        let guru_craft = imperial_row(
+            9856,
+            "box:guru",
+            "Guru Meal",
+            "Guru Box",
+            json!(180.0),
+            json!(420.0),
+            json!(10.0),
+            true,
+            true,
+        );
+        let regular_craft = imperial_row(
+            9852,
+            "box:regular",
+            "Regular Meal",
+            "Regular Box",
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            false,
+            true,
+        );
+        let cooking = json!({"cooking": {
+            "buy": [guru_buy, regular_buy],
+            "craft": [guru_craft, regular_craft],
+            "craftInStock": [guru_craft]
+        }});
+        let alchemy = json!({"alchemy": {
+            "buy": [],
+            "craft": [],
+            "craftInStock": []
+        }});
+        (cooking, alchemy)
+    }
+
+    #[test]
+    fn imperial_filters_rankings_and_keeps_unknowns_visible() {
+        let (cooking, alchemy) = imperial_reports();
+        let mut page = ImperialPage::from_ranks(
+            &cooking,
+            &alchemy,
+            0,
+            Some(6),
+            Some("NA".to_owned()),
+            2,
+            None,
+        )
+        .unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.daily_boxes, Some(3));
+        assert_eq!(page.rank_boxes, 3);
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].name(), "Guru Meal");
+        let best = page.best_buy().unwrap();
+        assert_eq!(best.name, "Guru Meal");
+        assert_eq!(best.profit_per_box(), Some(100.0));
+        assert_eq!(page.potential_total(best), Some(300.0));
+        assert_eq!(page.actual_delivery_note(), "Not recorded");
+        assert_eq!(format_profit(Some(-12_500.0)), "-12,500");
+        assert_eq!(format_profit(Some(-1_250_000.0)), "-1.25M");
+        assert_eq!(format_profit(None), "Unpriced");
+
+        assert!(page.toggle_guru());
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.best_buy().unwrap().box_id, 9856);
+        assert_eq!(page.best_buy_in_stock().unwrap().box_id, 9856);
+        assert!(page.toggle_guru());
+
+        assert!(page.toggle_sort());
+        assert_eq!(page.sort, ImperialSort::Craft);
+        assert_eq!(page.rows[0].profit(ImperialSort::Craft), Some(420.0));
+        assert_eq!(page.best_craft().unwrap().profit, Some(420.0));
+        assert_eq!(page.best_craft_in_stock().unwrap().box_id, 9856);
+
+        let unpriced = page
+            .rows
+            .iter()
+            .find(|row| row.name() == "Regular Meal")
+            .unwrap();
+        assert_eq!(unpriced.buy.as_ref().unwrap().cost, None);
+        assert_eq!(unpriced.buy.as_ref().unwrap().profit, None);
+        assert_eq!(unpriced.buy.as_ref().unwrap().stock, None);
+        assert_eq!(
+            unpriced.craft.as_ref().unwrap().ingredients.len(),
+            1,
+            "an unpriced craft route still shows its known ingredients"
+        );
+    }
+
+    #[test]
+    fn imperial_missing_cp_keeps_daily_totals_unknown_and_edits_mastery() {
+        let (cooking, alchemy) = imperial_reports();
+        let mut page =
+            ImperialPage::from_ranks(&cooking, &alchemy, 0, None, None, 0, None).unwrap();
+        assert_eq!(page.daily_boxes, None);
+        assert_eq!(page.potential_total(page.best_buy().unwrap()), None);
+        assert!(page.basis.contains("not actual deliveries"));
+        assert!(page.begin_edit());
+        for digit in ["1", "5", "0", "0"] {
+            assert!(page.type_digit(digit.chars().next().unwrap()));
+        }
+        assert_eq!(page.commit_edit(), Some(true));
+        assert_eq!(page.mastery, 1500);
     }
 }
