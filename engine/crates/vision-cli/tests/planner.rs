@@ -159,6 +159,41 @@ fn click_imperial_mastery(window: HWND) {
 }
 
 #[cfg(windows)]
+fn click_market_control(window: HWND, control: &str) {
+    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+
+    let mut area = RECT::default();
+    unsafe {
+        GetClientRect(window, &mut area).expect("read the planner client area");
+    }
+    let scale = unsafe { GetDpiForWindow(window) } as f32 / 96.0;
+    let layout = vision_ui::planner::PlannerLayout::for_page(
+        area.right as f32,
+        area.bottom as f32,
+        scale,
+        false,
+    );
+    let field = match control {
+        "EU" => layout.market_controls.eu,
+        "RELOAD" => layout.market_controls.reload,
+        _ => layout.market_controls.na,
+    };
+    let x = (field.x + field.width / 2.0) as isize;
+    let y = (field.y + field.height / 2.0) as isize;
+    let point = LPARAM((y << 16) | (x & 0xffff));
+    unsafe {
+        PostMessageW(Some(window), WM_LBUTTONDOWN, WPARAM(1), point)
+            .expect("post the region mouse down");
+        PostMessageW(Some(window), WM_LBUTTONUP, WPARAM(0), point)
+            .expect("post the region mouse up");
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn planner_opens_a_big_drops_window_and_stops() {
     let temp = tempfile::tempdir().unwrap();
@@ -187,7 +222,7 @@ fn planner_opens_a_big_drops_window_and_stops() {
         "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("planner: read-only Big Drops, CP and Imperial views"),
+        stdout.contains("planner: read-only Big Drops, CP, Imperial and Market views"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("planner: stopped"), "stdout: {stdout}");
@@ -524,4 +559,135 @@ fn planner_loads_imperial_with_unknown_prices_and_local_filters() {
     assert!(filtered["best_buy_in_stock"].is_null());
     assert!(filtered["best_craft_in_stock"].is_null());
     assert!(!profile.join("loot-history.sqlite3").exists());
+}
+
+/// The Market page reads the saved region, keeps an unknown price as null and
+/// switches to EU through a real mouse click. R reloads the cache and the
+/// selected region must survive; no saved `market_context` region is changed.
+#[cfg(windows)]
+#[test]
+fn planner_reads_market_regions_and_reloads_the_cache() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB};
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let history = profile.join("loot-history.sqlite3");
+    {
+        vision_store::Store::open(&history).unwrap();
+        let book = vision_planners::price_book::PriceBook::open(&history).unwrap();
+        book.update_market(
+            &serde_json::json!([
+                {"id": 1, "name": "Quoted Item", "price": 950},
+                {"id": 2, "name": "Unknown Item", "price": 0}
+            ]),
+            "NA",
+            true,
+        )
+        .unwrap();
+        book.update_market(
+            &serde_json::json!([{"id": 3, "name": "EU Item", "price": 1200}]),
+            "EU",
+            false,
+        )
+        .unwrap();
+    }
+
+    let child = spawn_planner(&profile, 12_000);
+    let window = wait_for_planner_window(child.id());
+    post_key(window, VK_TAB.0);
+    post_key(window, VK_END.0);
+    std::thread::sleep(std::time::Duration::from_millis(1_200));
+    click_market_control(window, "EU");
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    // A browser write lands after the EU page loaded. R must re-read it without
+    // changing the saved region or starting a network request.
+    {
+        let book = vision_planners::price_book::PriceBook::open(&history).unwrap();
+        book.update_market(
+            &serde_json::json!([{"id": 4, "name": "EU Item 2", "price": 800}]),
+            "EU",
+            false,
+        )
+        .unwrap();
+    }
+    post_key(window, 0x52);
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    // The button must work too, not only the R key. A second write makes the
+    // click visible in the page trace.
+    {
+        let book = vision_planners::price_book::PriceBook::open(&history).unwrap();
+        book.update_market(
+            &serde_json::json!([{"id": 5, "name": "EU Item 3", "price": 600}]),
+            "EU",
+            false,
+        )
+        .unwrap();
+    }
+    click_market_control(window, "RELOAD");
+    std::thread::sleep(std::time::Duration::from_millis(900));
+
+    let output = child.wait_with_output().expect("wait for vision planner");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let prefix = "planner: page ";
+    let traces: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|line| line.starts_with(prefix) && line.contains("\"view\":\"market\""))
+        .map(|line| {
+            serde_json::from_str(line.trim_start_matches(prefix))
+                .expect("parse the Market page summary")
+        })
+        .collect();
+    assert!(
+        traces.len() >= 4,
+        "the host must trace the NA load, the EU click, R and the Reload click\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let na = &traces[0];
+    assert_eq!(na["state"], "ready");
+    assert_eq!(na["region"], "NA");
+    assert_eq!(na["saved_region"], "NA");
+    assert_eq!(na["rows"], 2);
+    assert_eq!(na["priced"], 1);
+    assert_eq!(na["unknown"], 1);
+    assert_eq!(na["first"]["name"], "Quoted Item");
+    assert_eq!(na["first"]["price"], 950);
+    assert_eq!(na["first"]["stock"], serde_json::Value::Null);
+
+    let eu = traces
+        .iter()
+        .find(|trace| trace["region"] == "EU")
+        .expect("the EU cache page");
+    assert_eq!(eu["saved_region"], "NA");
+    assert_eq!(eu["rows"], 1);
+    assert_eq!(eu["priced"], 1);
+    assert_eq!(eu["unknown"], 0);
+    assert_eq!(eu["first"]["name"], "EU Item");
+    assert_eq!(eu["first"]["price"], 1200);
+    let key_reloaded = traces
+        .iter()
+        .find(|trace| trace["region"] == "EU" && trace["rows"] == 2)
+        .expect("R reloads the displayed region and picks up the new row");
+    assert_eq!(key_reloaded["saved_region"], "NA");
+    assert_eq!(key_reloaded["priced"], 2);
+    assert_eq!(key_reloaded["unknown"], 0);
+
+    let clicked = traces.last().unwrap();
+    assert_eq!(
+        clicked["region"], "EU",
+        "the Reload button keeps the displayed region"
+    );
+    assert_eq!(clicked["saved_region"], "NA");
+    assert_eq!(clicked["rows"], 3, "Reload must pick up the second new row");
+    assert_eq!(clicked["priced"], 3);
+    assert_eq!(clicked["unknown"], 0);
+
+    let book = vision_planners::price_book::PriceBook::open_readonly(&history).unwrap();
+    assert_eq!(book.market_region().unwrap().as_deref(), Some("NA"));
+    let store = vision_store::Store::open_read_only(&history).unwrap();
+    assert_eq!(store.count().unwrap(), 0, "the market view writes no loot");
 }

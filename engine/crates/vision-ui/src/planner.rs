@@ -20,16 +20,18 @@ pub enum PlannerSection {
     BigDrops,
     Cp,
     Imperial,
+    Market,
 }
 
 impl PlannerSection {
-    pub const ALL: [Self; 3] = [Self::BigDrops, Self::Cp, Self::Imperial];
+    pub const ALL: [Self; 4] = [Self::BigDrops, Self::Cp, Self::Imperial, Self::Market];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::BigDrops => "Big Drops",
             Self::Cp => "CP Intelligence",
             Self::Imperial => "Imperial",
+            Self::Market => "Market",
         }
     }
 
@@ -38,6 +40,7 @@ impl PlannerSection {
             Self::BigDrops => 0,
             Self::Cp => 1,
             Self::Imperial => 2,
+            Self::Market => 3,
         }
     }
 
@@ -383,6 +386,184 @@ impl BigDropRow {
                 .and_then(Value::as_i64)
                 .filter(|units| *units >= 0),
         })
+    }
+}
+
+/// One Cached Central Market row. `price` and `stock` are independent: a
+/// catalog item without a quote keeps both absent, and a quote without stock
+/// keeps only stock absent. `id` is absent when the cache has no exact catalog
+/// identity for the quote name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarketItem {
+    pub id: Option<i64>,
+    pub name: String,
+    pub category: Option<i64>,
+    pub price: Option<i64>,
+    pub stock: Option<i64>,
+    pub daily_volume: Option<f64>,
+    pub updated_at: Option<String>,
+    pub source: String,
+    pub basis: String,
+}
+
+impl MarketItem {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let name = text(value, "name")?;
+        if name.trim().is_empty() {
+            return Err("market item name is empty".to_owned());
+        }
+        let id = whole(value.get("id")).filter(|id| *id > 0);
+        let price =
+            whole(value.get("price")).filter(|price| (1..=1_000_000_000_000).contains(price));
+        let stock = whole(value.get("stock")).filter(|stock| *stock >= 0);
+        let daily_volume = number(value.get("daily_volume")).filter(|volume| *volume >= 0.0);
+        Ok(Self {
+            id,
+            name,
+            category: whole(value.get("category")),
+            price,
+            stock,
+            daily_volume,
+            updated_at: optional_text(
+                value
+                    .as_object()
+                    .ok_or_else(|| "market item is not an object".to_owned())?,
+                "updated_at",
+            ),
+            source: value
+                .get("source")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|source| !source.is_empty())
+                .unwrap_or("No cached quote")
+                .to_owned(),
+            basis: value
+                .get("basis")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|basis| !basis.is_empty())
+                .unwrap_or("unpriced")
+                .to_owned(),
+        })
+    }
+
+    pub fn is_priced(&self) -> bool {
+        self.price.is_some()
+    }
+}
+
+/// The read-only cached market view. `region` is the displayed cache region;
+/// `saved_region` is the profile's active region and can differ when the user
+/// browses the other region. Switching region never changes `saved_region`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarketPage {
+    pub state: PageState,
+    pub region: Option<String>,
+    pub saved_region: Option<String>,
+    pub rows: Vec<MarketItem>,
+    pub basis: String,
+}
+
+impl Default for MarketPage {
+    fn default() -> Self {
+        Self::loading()
+    }
+}
+
+impl MarketPage {
+    pub fn loading() -> Self {
+        Self {
+            state: PageState::Loading,
+            region: None,
+            saved_region: None,
+            rows: Vec::new(),
+            basis: String::new(),
+        }
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        let mut page = Self::loading();
+        page.state = PageState::Unavailable(message.into());
+        page
+    }
+
+    /// Build the page from the exact rows returned by `PriceBook::market_rows`.
+    /// An empty region is ready and says so; it is not an error and never gains
+    /// invented quotes.
+    pub fn from_rows(
+        saved_region: Option<String>,
+        region: String,
+        rows: &Value,
+    ) -> Result<Self, String> {
+        let region = region.trim().to_uppercase();
+        if region != "NA" && region != "EU" {
+            return Err("Unknown market region".to_owned());
+        }
+        let list = rows
+            .as_array()
+            .ok_or_else(|| "market rows are not an array".to_owned())?;
+        let mut items = Vec::with_capacity(list.len());
+        for (index, row) in list.iter().enumerate() {
+            items
+                .push(MarketItem::from_json(row).map_err(|error| format!("row {index}: {error}"))?);
+        }
+        items.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let priced = items.iter().filter(|item| item.is_priced()).count();
+        let basis = if items.is_empty() {
+            format!(
+                "No cached {region} items. Reload after the browser writes quotes; no network request is made here."
+            )
+        } else {
+            format!(
+                "{priced} priced · {} unknown-price · cached {region} rows. No network request.",
+                items.len() - priced
+            )
+        };
+        Ok(Self {
+            state: PageState::Ready,
+            region: Some(region),
+            saved_region: saved_region.map(|region| region.trim().to_uppercase()),
+            rows: items,
+            basis,
+        })
+    }
+
+    pub fn priced_count(&self) -> usize {
+        self.rows.iter().filter(|row| row.is_priced()).count()
+    }
+
+    pub fn unknown_count(&self) -> usize {
+        self.rows.len().saturating_sub(self.priced_count())
+    }
+
+    pub fn quote_note(&self) -> String {
+        match (&self.saved_region, &self.region) {
+            (Some(saved), Some(region)) if saved != region => format!(
+                "Showing cached {region}; the profile's saved region is {saved}. Region browsing does not change the profile."
+            ),
+            (Some(region), _) => {
+                format!("Cached {region} market rows · reload only, no network request.")
+            }
+            (None, Some(region)) => format!("No saved region · showing cached {region} rows."),
+            _ => "Select NA or EU to read a cached region.".to_owned(),
+        }
+    }
+
+    /// Short header badge. It names the displayed cache and, when they differ,
+    /// the saved region without repeating the full quote note over the controls.
+    pub fn header_badge(&self) -> String {
+        match (&self.region, &self.saved_region) {
+            (Some(region), Some(saved)) if region != saved => {
+                format!("{region} · SAVED {saved}")
+            }
+            (Some(region), _) => format!("{region} CACHE"),
+            (None, _) => "NO CACHE".to_owned(),
+        }
     }
 }
 
@@ -1729,6 +1910,7 @@ pub enum PlannerPage {
     BigDrops(Box<BigDropsPage>),
     Cp(Box<CpPage>),
     Imperial(Box<ImperialPage>),
+    Market(Box<MarketPage>),
 }
 
 impl PlannerPage {
@@ -1737,6 +1919,7 @@ impl PlannerPage {
             PlannerSection::BigDrops => Self::BigDrops(Box::default()),
             PlannerSection::Cp => Self::Cp(Box::default()),
             PlannerSection::Imperial => Self::Imperial(Box::default()),
+            PlannerSection::Market => Self::Market(Box::default()),
         }
     }
 
@@ -1749,6 +1932,7 @@ impl PlannerPage {
             PlannerSection::Imperial => {
                 Self::Imperial(Box::new(ImperialPage::unavailable(message)))
             }
+            PlannerSection::Market => Self::Market(Box::new(MarketPage::unavailable(message))),
         }
     }
 
@@ -1757,6 +1941,7 @@ impl PlannerPage {
             Self::BigDrops(page) => &page.state,
             Self::Cp(page) => &page.state,
             Self::Imperial(page) => &page.state,
+            Self::Market(page) => &page.state,
         }
     }
 
@@ -1769,6 +1954,7 @@ impl PlannerPage {
             Self::BigDrops(page) => page.entries.len(),
             Self::Cp(page) => page.counts.len(),
             Self::Imperial(page) => page.rows.len(),
+            Self::Market(page) => page.rows.len(),
         }
     }
 
@@ -1805,6 +1991,22 @@ impl PlannerPage {
                     .iter()
                     .find_map(|row| row.personal_hours_per_event),
                 "session": page.session_id.clone(),
+            }),
+            Self::Market(page) => json!({
+                "view": "market",
+                "state": state,
+                "region": page.region,
+                "saved_region": page.saved_region,
+                "rows": page.rows.len(),
+                "priced": page.priced_count(),
+                "unknown": page.unknown_count(),
+                "first": page.rows.first().map(|row| json!({
+                    "id": row.id,
+                    "name": row.name,
+                    "price": row.price,
+                    "stock": row.stock,
+                })),
+                "basis": page.basis,
             }),
             Self::Imperial(page) => {
                 let pick = |option: Option<&ImperialOption>| {
@@ -1909,35 +2111,49 @@ impl PlannerPage {
     pub fn as_big_drops(&self) -> Option<&BigDropsPage> {
         match self {
             Self::BigDrops(page) => Some(page.as_ref()),
-            Self::Cp(_) | Self::Imperial(_) => None,
+            Self::Cp(_) | Self::Imperial(_) | Self::Market(_) => None,
         }
     }
 
     pub fn as_cp(&self) -> Option<&CpPage> {
         match self {
-            Self::BigDrops(_) | Self::Imperial(_) => None,
+            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) => None,
             Self::Cp(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_cp_mut(&mut self) -> Option<&mut CpPage> {
         match self {
-            Self::BigDrops(_) | Self::Imperial(_) => None,
+            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) => None,
             Self::Cp(page) => Some(page.as_mut()),
         }
     }
 
     pub fn as_imperial(&self) -> Option<&ImperialPage> {
         match self {
-            Self::BigDrops(_) | Self::Cp(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) => None,
             Self::Imperial(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_imperial_mut(&mut self) -> Option<&mut ImperialPage> {
         match self {
-            Self::BigDrops(_) | Self::Cp(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) => None,
             Self::Imperial(page) => Some(page.as_mut()),
+        }
+    }
+
+    pub fn as_market(&self) -> Option<&MarketPage> {
+        match self {
+            Self::Market(page) => Some(page.as_ref()),
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) => None,
+        }
+    }
+
+    pub fn as_market_mut(&mut self) -> Option<&mut MarketPage> {
+        match self {
+            Self::Market(page) => Some(page.as_mut()),
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) => None,
         }
     }
 }
@@ -1999,7 +2215,7 @@ pub struct PlannerModel {
     pub section: PlannerSection,
     /// Every page slot exists; a load replaces its slot and `section` selects
     /// the active one.
-    pub pages: [PlannerPage; 3],
+    pub pages: [PlannerPage; 4],
     pub selected: Option<usize>,
     pub offset: usize,
     pub focus: FocusArea,
@@ -2011,6 +2227,9 @@ pub struct PlannerModel {
     pub imperial_kind: ImperialKind,
     pub imperial_guru: bool,
     pub imperial_sort: ImperialSort,
+    /// `None` follows the profile's saved region on the next load. A click on
+    /// NA/EU pins one region without changing the saved context.
+    pub market_region: Option<String>,
 }
 
 impl Default for PlannerModel {
@@ -2021,6 +2240,7 @@ impl Default for PlannerModel {
                 PlannerPage::BigDrops(Box::default()),
                 PlannerPage::Cp(Box::default()),
                 PlannerPage::Imperial(Box::default()),
+                PlannerPage::Market(Box::default()),
             ],
             selected: None,
             offset: 0,
@@ -2029,6 +2249,7 @@ impl Default for PlannerModel {
             imperial_kind: ImperialKind::Cooking,
             imperial_guru: false,
             imperial_sort: ImperialSort::Buy,
+            market_region: None,
         }
     }
 }
@@ -2039,6 +2260,11 @@ impl PlannerModel {
         if let PlannerPage::Imperial(page) = &mut page {
             self.imperial_mastery = page.mastery;
             page.set_filters(self.imperial_kind, self.imperial_guru, self.imperial_sort);
+        }
+        if let PlannerPage::Market(page) = &page
+            && let Some(region) = &page.region
+        {
+            self.market_region = Some(region.clone());
         }
         let ready = page.is_ready();
         let len = page.len();
@@ -2089,6 +2315,10 @@ impl PlannerModel {
 
     pub fn imperial(&self) -> Option<&ImperialPage> {
         self.page().as_imperial()
+    }
+
+    pub fn market(&self) -> Option<&MarketPage> {
+        self.page().as_market()
     }
 
     pub fn row_count(&self) -> usize {
@@ -2221,6 +2451,25 @@ impl PlannerModel {
         self.pages[PlannerSection::Imperial.index()].as_imperial_mut()
     }
 
+    pub fn market_page_mut(&mut self) -> Option<&mut MarketPage> {
+        self.pages[PlannerSection::Market.index()].as_market_mut()
+    }
+
+    /// Pin the region for the next market load. The saved cache context is not
+    /// changed; only the displayed region is. Returns false for an invalid or
+    /// already selected region.
+    pub fn select_market_region(&mut self, region: &str) -> bool {
+        let region = region.trim().to_uppercase();
+        if !matches!(region.as_str(), "NA" | "EU") || self.market_region.as_deref() == Some(&region)
+        {
+            return false;
+        }
+        self.market_region = Some(region);
+        self.selected = None;
+        self.offset = 0;
+        true
+    }
+
     pub fn commit_imperial_edit(&mut self) -> Option<bool> {
         self.imperial_page_mut()?.commit_edit()
     }
@@ -2302,6 +2551,9 @@ pub trait PlannerSource: Send + Sync {
     /// Build both Imperial rankings at one mastery. Cached quotes and the
     /// imported CP are read by the source, never by the window.
     fn imperial(&self, mastery: i64) -> Result<ImperialPage, String>;
+    /// Read one cached region. `None` follows the saved region. This is a
+    /// read-only cache view; no network refresh happens behind it.
+    fn market(&self, region: Option<String>) -> Result<MarketPage, String>;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2482,6 +2734,28 @@ impl ImperialControls {
     }
 }
 
+/// Region and cache-reload targets for the Market header strip. Reload means
+/// re-read the local SQLite cache; it never performs a network request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarketControls {
+    pub na: Rect,
+    pub eu: Rect,
+    pub reload: Rect,
+}
+
+impl MarketControls {
+    pub fn for_header(header: Rect, scale: f32) -> Self {
+        let scale = scale.clamp(0.75, 4.0);
+        let y = header.y + 66.0 * scale;
+        let height = 24.0 * scale;
+        let gap = 6.0 * scale;
+        let na = Rect::new(header.x, y, 48.0 * scale, height);
+        let eu = Rect::new(na.right() + gap, y, 48.0 * scale, height);
+        let reload = Rect::new(eu.right() + 12.0 * scale, y, 132.0 * scale, height);
+        Self { na, eu, reload }
+    }
+}
+
 /// The host layout. The navigation and the detail rail stay fixed; the table
 /// takes the remaining width. A minimum window size keeps every region usable.
 #[derive(Debug, Clone, PartialEq)]
@@ -2490,6 +2764,7 @@ pub struct PlannerLayout {
     pub nav_items: [Rect; 4],
     pub header: Rect,
     pub imperial_controls: ImperialControls,
+    pub market_controls: MarketControls,
     pub summary: [Rect; 3],
     pub cp_form: Option<CpFormLayout>,
     pub table: Rect,
@@ -2659,6 +2934,7 @@ impl PlannerLayout {
             nav_items,
             header,
             imperial_controls: ImperialControls::for_header(header, scale),
+            market_controls: MarketControls::for_header(header, scale),
             summary,
             cp_form,
             table,
@@ -3675,6 +3951,78 @@ mod tests {
             assert!(controls.mastery.right() <= layout.header.right());
             assert!(controls.cooking.bottom() <= layout.header.bottom());
             assert!(layout.nav_item(PlannerSection::Imperial).width > 0.0);
+        }
+    }
+
+    #[test]
+    fn market_page_keeps_region_and_unknown_prices_separate() {
+        let rows = json!([
+            {"id": 2, "name": "Zinc", "category": 1, "price": null, "stock": null, "daily_volume": null, "updated_at": null, "source": "No cached quote", "basis": "unpriced"},
+            {"id": 1, "name": "Ash Timber", "category": 2, "price": 1250, "stock": 9, "daily_volume": 3.5, "updated_at": "2026-12-10T10:00:00+00:00", "source": "Central Market (NA)", "basis": "market"}
+        ]);
+        let page = MarketPage::from_rows(Some("NA".to_owned()), "NA".to_owned(), &rows).unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.region.as_deref(), Some("NA"));
+        assert_eq!(page.saved_region.as_deref(), Some("NA"));
+        assert_eq!(page.rows[0].name, "Ash Timber");
+        assert_eq!(page.rows[0].price, Some(1250));
+        assert_eq!(page.rows[0].stock, Some(9));
+        assert_eq!(page.rows[0].daily_volume, Some(3.5));
+        assert_eq!(page.priced_count(), 1);
+        assert_eq!(page.unknown_count(), 1);
+        assert_eq!(page.rows[1].name, "Zinc");
+        assert_eq!(page.rows[1].price, None);
+        assert_eq!(page.rows[1].stock, None);
+        assert_eq!(page.rows[1].basis, "unpriced");
+        assert_eq!(format_silver(page.rows[1].price), "Unpriced");
+        let eu = MarketPage::from_rows(Some("NA".to_owned()), "EU".to_owned(), &json!([])).unwrap();
+        assert!(eu.state.is_ready());
+        assert!(eu.rows.is_empty());
+        assert!(eu.quote_note().contains("saved region is NA"));
+        assert_eq!(eu.header_badge(), "EU · SAVED NA");
+        assert_eq!(page.header_badge(), "NA CACHE");
+        assert!(MarketPage::from_rows(None, "NA".to_owned(), &rows).is_ok());
+        assert!(MarketPage::from_rows(None, "AP".to_owned(), &rows).is_err());
+    }
+
+    #[test]
+    fn market_region_is_pinned_without_writing_the_saved_region() {
+        let mut model = PlannerModel::default();
+        model.select_section(PlannerSection::Market);
+        model.apply(
+            PlannerSection::Market,
+            Ok(PlannerPage::Market(Box::new(
+                MarketPage::from_rows(
+                    Some("EU".to_owned()),
+                    "EU".to_owned(),
+                    &json!([{"id": 1, "name": "Item", "price": 5}]),
+                )
+                .unwrap(),
+            ))),
+        );
+        assert_eq!(model.market_region.as_deref(), Some("EU"));
+        assert!(model.select_market_region("NA"));
+        assert_eq!(model.market_region.as_deref(), Some("NA"));
+        assert!(!model.select_market_region("NA"));
+        assert!(!model.select_market_region("AP"));
+        let summary = model.page().diagnostic_summary();
+        assert_eq!(summary["view"], "market");
+        assert_eq!(summary["rows"], 1);
+        assert_eq!(summary["priced"], 1);
+        assert_eq!(summary["unknown"], 0);
+    }
+
+    #[test]
+    fn market_controls_fit_beside_the_header() {
+        for width in [1024.0, 1120.0, 1920.0] {
+            let layout = PlannerLayout::for_size(width, 720.0, 1.0);
+            let controls = layout.market_controls;
+            assert!(controls.na.x >= layout.header.x);
+            assert!(controls.eu.x > controls.na.x);
+            assert!(controls.reload.x > controls.eu.x);
+            assert!(controls.reload.right() <= layout.header.right());
+            assert!(controls.reload.bottom() <= layout.header.bottom());
+            assert!(layout.nav_item(PlannerSection::Market).width > 0.0);
         }
     }
 

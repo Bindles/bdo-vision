@@ -230,6 +230,7 @@ impl PlannerApp {
         }
         let section = self.model.section;
         let imperial_mastery = self.model.imperial_mastery;
+        let market_region = self.model.market_region.clone();
         let (sender, receiver) = mpsc::channel();
         let source = Arc::clone(&self.source);
         match thread::Builder::new()
@@ -243,6 +244,9 @@ impl PlannerApp {
                     PlannerSection::Imperial => source
                         .imperial(imperial_mastery)
                         .map(|page| PlannerPage::Imperial(Box::new(page))),
+                    PlannerSection::Market => source
+                        .market(market_region)
+                        .map(|page| PlannerPage::Market(Box::new(page))),
                 };
                 let _ = sender.send((section, page));
             }) {
@@ -430,6 +434,9 @@ impl PlannerApp {
             if matches!(self.model.page(), PlannerPage::Imperial(_)) {
                 self.paint_imperial_controls(&painter, &layout);
             }
+            if matches!(self.model.page(), PlannerPage::Market(_)) {
+                self.paint_market_controls(&painter, &layout);
+            }
             self.paint_table(&painter, &layout);
             self.paint_detail(&painter, &layout);
             self.paint_footer(&painter, &layout);
@@ -491,7 +498,7 @@ impl PlannerApp {
                 painter.frame(item, COLOR_FOCUS);
             }
         }
-        let last_item = layout.nav_item(PlannerSection::Imperial);
+        let last_item = layout.nav_item(PlannerSection::Market);
         let hint_top = (layout.nav.bottom() - 112.0 * scale).max(last_item.bottom());
         painter.text(
             "LOCAL PREVIEW",
@@ -567,6 +574,18 @@ impl PlannerApp {
                     COLOR_MUTED
                 } else {
                     COLOR_TEAL
+                },
+            ),
+            PlannerPage::Market(page) => (
+                "Market",
+                "Region-scoped cached quotes. Unknown prices stay visible; no network request.",
+                page.header_badge(),
+                if page.region.is_some() && page.saved_region != page.region {
+                    COLOR_GOLD
+                } else if page.region.is_some() {
+                    COLOR_TEAL
+                } else {
+                    COLOR_MUTED
                 },
             ),
         };
@@ -709,7 +728,126 @@ impl PlannerApp {
         );
     }
 
+    fn paint_market_controls(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(page) = self.model.market() else {
+            return;
+        };
+        let scale = self.render_scale;
+        let form = layout.market_controls;
+        let chip = |area: Rect, active: bool, label: &str, color: COLORREF| {
+            painter.fill(area, if active { COLOR_SELECTED } else { COLOR_PANEL });
+            painter.frame(area, if active { color } else { COLOR_LINE });
+            painter.text(
+                label,
+                Rect::new(
+                    area.x + 6.0 * scale,
+                    area.y,
+                    (area.width - 12.0 * scale).max(0.0),
+                    area.height,
+                ),
+                if active { color } else { COLOR_MUTED },
+                painter.fonts.small,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        };
+        chip(
+            form.na,
+            page.region.as_deref() == Some("NA"),
+            "NA",
+            COLOR_ACCENT,
+        );
+        chip(
+            form.eu,
+            page.region.as_deref() == Some("EU"),
+            "EU",
+            COLOR_ACCENT,
+        );
+        chip(form.reload, false, "RELOAD CACHE", COLOR_TEAL);
+        painter.text(
+            "Local SQLite only · no network",
+            Rect::new(
+                form.reload.right() + 12.0 * scale,
+                form.reload.y,
+                (layout.header.right() - form.reload.right() - 12.0 * scale).max(0.0),
+                form.reload.height,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+    }
+
     fn paint_summary(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        if let PlannerPage::Market(page) = self.model.page() {
+            let scale = self.render_scale;
+            let cards = [
+                (
+                    "CACHED REGION".to_owned(),
+                    page.region.clone().unwrap_or_else(|| "—".to_owned()),
+                ),
+                (
+                    "PRICED ITEMS".to_owned(),
+                    format_count(Some(page.priced_count() as i64)),
+                ),
+                (
+                    "UNKNOWN PRICE".to_owned(),
+                    format_count(Some(page.unknown_count() as i64)),
+                ),
+            ];
+            for (index, (label, value)) in cards.iter().enumerate() {
+                let card = layout.summary[index];
+                painter.fill(card, COLOR_PANEL);
+                painter.fill(
+                    Rect::new(card.x, card.y, 3.0 * scale, card.height),
+                    if index == 2 { COLOR_GOLD } else { COLOR_ACCENT },
+                );
+                painter.text(
+                    label,
+                    Rect::new(
+                        card.x + 16.0 * scale,
+                        card.y + 9.0 * scale,
+                        card.width - 28.0 * scale,
+                        14.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                painter.text(
+                    value,
+                    Rect::new(
+                        card.x + 16.0 * scale,
+                        card.y + 26.0 * scale,
+                        card.width - 28.0 * scale,
+                        28.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.heading,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                if index == 0 {
+                    painter.text(
+                        &match (&page.saved_region, &page.region) {
+                            (Some(saved), Some(region)) if saved != region => {
+                                format!("Profile region {saved}")
+                            }
+                            (Some(saved), _) => format!("Profile region {saved}"),
+                            (None, _) => "Saved region unknown".to_owned(),
+                        },
+                        Rect::new(
+                            card.x + 16.0 * scale,
+                            card.y + 58.0 * scale,
+                            card.width - 28.0 * scale,
+                            13.0 * scale,
+                        ),
+                        COLOR_MUTED,
+                        painter.fonts.small,
+                        DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                    );
+                }
+            }
+            return;
+        }
         if let PlannerPage::Imperial(page) = self.model.page() {
             self.paint_imperial_summary(painter, layout, page);
             return;
@@ -745,7 +883,7 @@ impl PlannerApp {
                     (labels[2].to_owned(), format_count(page.remaining())),
                 ]
             }
-            PlannerPage::Imperial(_) => {
+            PlannerPage::Imperial(_) | PlannerPage::Market(_) => {
                 unreachable!("handled above")
             }
         };
@@ -1152,6 +1290,10 @@ impl PlannerApp {
             self.paint_imperial_table(painter, layout);
             return;
         }
+        if matches!(self.model.page(), PlannerPage::Market(_)) {
+            self.paint_market_table(painter, layout);
+            return;
+        }
         let Some(page) = self.model.big_drops() else {
             return;
         };
@@ -1347,6 +1489,10 @@ impl PlannerApp {
         }
         if matches!(self.model.page(), PlannerPage::Imperial(_)) {
             self.paint_imperial_detail(painter, layout);
+            return;
+        }
+        if matches!(self.model.page(), PlannerPage::Market(_)) {
+            self.paint_market_detail(painter, layout);
             return;
         }
         let scale = self.render_scale;
@@ -1568,6 +1714,387 @@ impl PlannerApp {
                 DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
         }
+    }
+
+    fn paint_market_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(page) = self.model.market() else {
+            return;
+        };
+        let scale = self.render_scale;
+        painter.fill(layout.table, COLOR_PANEL);
+        painter.fill(layout.table_header, COLOR_PANEL_ALT);
+        painter.fill(
+            Rect::new(
+                layout.table.x,
+                layout.table_header.bottom() - 1.0 * scale,
+                layout.table.width,
+                1.0 * scale,
+            ),
+            COLOR_LINE,
+        );
+        let columns = market_table_columns(layout.table.x, layout.table.width);
+        for (label, column, flags) in [
+            ("ITEM", columns[0], DT_LEFT),
+            ("PRICE", columns[1], DT_RIGHT),
+            ("STOCK", columns[2], DT_RIGHT),
+            ("DAILY VOLUME", columns[3], DT_RIGHT),
+            ("UPDATED", columns[4], DT_RIGHT),
+        ] {
+            painter.text(
+                label,
+                Rect::new(
+                    column.0 + 8.0 * scale,
+                    layout.table_header.y,
+                    (column.1 - 16.0 * scale).max(0.0),
+                    layout.table_header.height,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        match &page.state {
+            PageState::Loading => {
+                painter.text(
+                    "Reading the cached market rows…",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 14.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                return;
+            }
+            PageState::Unavailable(message) => {
+                painter.text(
+                    "Market cache unavailable",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 14.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    message,
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 42.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        (layout.table_rows.height - 50.0 * scale).max(0.0),
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready if page.rows.is_empty() => {
+                painter.text(
+                    &format!(
+                        "No cached {} items.",
+                        page.region.as_deref().unwrap_or("market")
+                    ),
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 16.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    "The browser writes quotes. RELOAD CACHE re-reads this SQLite cache; no network request is made here.",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 42.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        42.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready => {}
+        }
+        let visible = layout.visible_rows();
+        let first = self.model.offset.min(page.rows.len());
+        let count = visible.min(page.rows.len().saturating_sub(first));
+        for slot in 0..count {
+            let index = first + slot;
+            let row = &page.rows[index];
+            let top = layout.table_rows.y + slot as f32 * layout.row_height;
+            let row_rect = Rect::new(
+                layout.table_rows.x,
+                top,
+                layout.table_rows.width,
+                layout.row_height,
+            );
+            if self.model.selected == Some(index) {
+                painter.fill(row_rect, COLOR_SELECTED);
+                painter.fill(
+                    Rect::new(row_rect.x, row_rect.y, 2.0 * scale, row_rect.height),
+                    COLOR_ACCENT,
+                );
+            }
+            painter.fill(
+                Rect::new(row_rect.x, row_rect.bottom() - 1.0, row_rect.width, 1.0),
+                COLOR_LINE,
+            );
+            let text_top = row_rect.y + (layout.row_height - 17.0 * scale) / 2.0;
+            let price = row
+                .price
+                .map(|price| format_silver(Some(price)))
+                .unwrap_or_else(|| "UNKNOWN".to_owned());
+            let updated = row
+                .updated_at
+                .as_deref()
+                .map(format_recorded)
+                .unwrap_or_else(|| "—".to_owned());
+            let cells = [
+                (row.name.clone(), columns[0], DT_LEFT, COLOR_TEXT),
+                (
+                    price,
+                    columns[1],
+                    DT_RIGHT,
+                    if row.is_priced() {
+                        COLOR_TEAL
+                    } else {
+                        COLOR_GOLD
+                    },
+                ),
+                (
+                    format_count(row.stock),
+                    columns[2],
+                    DT_RIGHT,
+                    if row.stock.is_some() {
+                        COLOR_TEXT
+                    } else {
+                        COLOR_MUTED
+                    },
+                ),
+                (
+                    format_volume(row.daily_volume),
+                    columns[3],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+                (updated, columns[4], DT_RIGHT, COLOR_MUTED),
+            ];
+            for (text, column, flags, color) in cells {
+                painter.text(
+                    &text,
+                    Rect::new(
+                        column.0 + 8.0 * scale,
+                        text_top,
+                        (column.1 - 16.0 * scale).max(0.0),
+                        17.0 * scale,
+                    ),
+                    color,
+                    painter.fonts.small,
+                    flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        if self.has_focus && self.model.focus == FocusArea::Rows {
+            painter.frame(layout.table_rows, COLOR_FOCUS);
+        }
+        if page.rows.len() > visible {
+            let track = Rect::new(
+                layout.table.right() - 6.0 * scale,
+                layout.table_rows.y + 4.0 * scale,
+                3.0 * scale,
+                (layout.table_rows.height - 8.0 * scale).max(1.0),
+            );
+            painter.fill(track, COLOR_LINE);
+            let thumb_height = (track.height * visible as f32 / page.rows.len() as f32)
+                .max(24.0 * scale)
+                .min(track.height);
+            let max_offset = page.rows.len().saturating_sub(visible).max(1);
+            let thumb_y = track.y
+                + (track.height - thumb_height) * self.model.offset as f32 / max_offset as f32;
+            painter.fill(
+                Rect::new(track.x, thumb_y, track.width, thumb_height),
+                COLOR_ACCENT,
+            );
+        }
+    }
+
+    fn paint_market_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        painter.fill(layout.detail, COLOR_PANEL);
+        painter.fill(
+            Rect::new(
+                layout.detail.x,
+                layout.detail.y,
+                3.0 * scale,
+                layout.detail.height,
+            ),
+            COLOR_LINE,
+        );
+        painter.text(
+            "CACHED ITEM",
+            Rect::new(
+                layout.detail.x + 16.0 * scale,
+                layout.detail.y + 13.0 * scale,
+                layout.detail.width - 32.0 * scale,
+                15.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let Some(page) = self.model.market() else {
+            return;
+        };
+        let Some(row) = self.model.selected.and_then(|index| page.rows.get(index)) else {
+            painter.text(
+                match page.state {
+                    PageState::Loading => "Reading the cached market rows…",
+                    PageState::Unavailable(_) => "No market cache is available.",
+                    PageState::Ready => "Select an item to inspect its cached quote.",
+                },
+                Rect::new(
+                    layout.detail.x + 16.0 * scale,
+                    layout.detail.y + 40.0 * scale,
+                    (layout.detail.width - 32.0 * scale).max(0.0),
+                    46.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.body,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+            return;
+        };
+        let x = layout.detail.x + 16.0 * scale;
+        let width = (layout.detail.width - 32.0 * scale).max(0.0);
+        painter.text(
+            &row.name,
+            Rect::new(x, layout.detail.y + 34.0 * scale, width, 42.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.body,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
+        let meta = match (row.id, row.category) {
+            (Some(id), Some(category)) => format!("Item #{id} · category {category}"),
+            (Some(id), None) => format!("Item #{id}"),
+            (None, _) => "No exact cached item ID".to_owned(),
+        };
+        painter.text(
+            &meta,
+            Rect::new(x, layout.detail.y + 78.0 * scale, width, 15.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.fill(
+            Rect::new(x, layout.detail.y + 98.0 * scale, width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        let fields = [
+            (
+                "Price",
+                row.price
+                    .map(|price| format_silver(Some(price)))
+                    .unwrap_or_else(|| "Unknown".to_owned()),
+            ),
+            (
+                "Stock",
+                row.stock
+                    .map(|stock| format_count(Some(stock)))
+                    .unwrap_or_else(|| "Unknown".to_owned()),
+            ),
+            (
+                "Daily volume",
+                row.daily_volume
+                    .map(|volume| format_volume(Some(volume)))
+                    .unwrap_or_else(|| "Unknown".to_owned()),
+            ),
+            (
+                "Updated",
+                row.updated_at
+                    .as_deref()
+                    .map(format_recorded)
+                    .unwrap_or_else(|| "Never".to_owned()),
+            ),
+            ("Basis", row.basis.clone()),
+            (
+                "Region",
+                page.region.clone().unwrap_or_else(|| "Unknown".to_owned()),
+            ),
+        ];
+        let mut y = layout.detail.y + 108.0 * scale;
+        for (label, value) in fields {
+            painter.text(
+                label,
+                Rect::new(x, y, 88.0 * scale, 15.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            painter.text(
+                &value,
+                Rect::new(
+                    x + 88.0 * scale,
+                    y,
+                    (width - 88.0 * scale).max(0.0),
+                    15.0 * scale,
+                ),
+                if label == "Price" && row.price.is_none() {
+                    COLOR_GOLD
+                } else {
+                    COLOR_TEXT
+                },
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            y += 18.0 * scale;
+        }
+        y += 6.0 * scale;
+        painter.fill(Rect::new(x, y, width, 1.0 * scale), COLOR_LINE);
+        y += 6.0 * scale;
+        painter.text(
+            "SOURCE",
+            Rect::new(x, y, width, 13.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.text(
+            &row.source,
+            Rect::new(x, y + 17.0 * scale, width, 40.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.small,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
+        y += 64.0 * scale;
+        painter.text(
+            if row.price.is_some() {
+                "Cached quote only. This is not a promise that a large stack sells at this price."
+            } else {
+                "No cached market price for this item. It is not zero; reload after the browser writes a quote."
+            },
+            Rect::new(
+                x,
+                y,
+                width,
+                (layout.detail.bottom() - y).max(0.0),
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
     }
 
     fn paint_imperial_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
@@ -2497,6 +3024,11 @@ impl PlannerApp {
                 PageState::Unavailable(_) => "Imperial unavailable — F5 retries".to_owned(),
                 PageState::Ready => page.basis.clone(),
             },
+            PlannerPage::Market(page) => match &page.state {
+                PageState::Loading => "Reading the cached market rows…".to_owned(),
+                PageState::Unavailable(_) => "Market cache unavailable — F5 retries".to_owned(),
+                PageState::Ready => page.basis.clone(),
+            },
         };
         painter.text(
             &left,
@@ -2516,6 +3048,9 @@ impl PlannerApp {
             FocusArea::ImperialMastery => "0–9 type  ·  ←→ caret  ·  Enter apply  ·  Esc cancel",
             FocusArea::Rows if self.model.section == PlannerSection::Imperial => {
                 "C/G filters  ·  S sort  ·  ↑↓ select  ·  Tab mastery"
+            }
+            FocusArea::Rows if self.model.section == PlannerSection::Market => {
+                "N/E region  ·  R reload cache  ·  ↑↓ select  ·  F5 refresh"
             }
             FocusArea::Rows => "F5 refresh  ·  ↑↓ select  ·  Tab focus  ·  Esc close",
         };
@@ -2602,6 +3137,27 @@ impl PlannerApp {
                             trace = true;
                         }
                         on_input = true;
+                    }
+                }
+                if !on_input && self.model.section == PlannerSection::Market {
+                    let controls = layout.market_controls;
+                    let region = if controls.na.contains(x, y) {
+                        Some("NA")
+                    } else if controls.eu.contains(x, y) {
+                        Some("EU")
+                    } else {
+                        None
+                    };
+                    if let Some(region) = region {
+                        if self.model.select_market_region(region) {
+                            self.start_refresh(true);
+                        }
+                        on_input = true;
+                        self.model.focus = FocusArea::Rows;
+                    } else if controls.reload.contains(x, y) {
+                        self.start_refresh(true);
+                        on_input = true;
+                        self.model.focus = FocusArea::Rows;
                     }
                 }
                 let mut filters_changed = false;
@@ -2869,6 +3425,23 @@ impl PlannerApp {
                 let visible = layout.visible_rows();
                 let mut changed = true;
                 let navigation = self.model.focus == FocusArea::Navigation;
+                if self.model.section == PlannerSection::Market {
+                    let region = match key {
+                        k if k == 'N' as u16 => Some("NA"),
+                        k if k == 'E' as u16 => Some("EU"),
+                        _ => None,
+                    };
+                    if let Some(region) = region {
+                        if self.model.select_market_region(region) {
+                            self.start_refresh(true);
+                        }
+                        return Some(LRESULT(0));
+                    }
+                    if key == 'R' as u16 {
+                        self.start_refresh(true);
+                        return Some(LRESULT(0));
+                    }
+                }
                 if self.model.section == PlannerSection::Imperial {
                     let filtered = match key {
                         k if k == 'C' as u16 => {
@@ -2904,7 +3477,7 @@ impl PlannerApp {
                     k if k == VK_HOME.0 && navigation => {
                         self.switch_section(PlannerSection::BigDrops)
                     }
-                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Imperial),
+                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Market),
                     k if k == VK_HOME.0 => self.model.select_first(),
                     k if k == VK_END.0 => self.model.select_last(),
                     k if k == VK_PRIOR.0 => self.model.move_selection(-(visible.max(1) as isize)),
@@ -3230,6 +3803,21 @@ fn table_columns(origin_x: f32, width: f32) -> [(f32, f32); 4] {
 
 fn imperial_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 6] {
     columns_with(origin_x, width, [0.27, 0.11, 0.14, 0.16, 0.16, 0.16])
+}
+
+fn market_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 5] {
+    columns_with(origin_x, width, [0.37, 0.16, 0.14, 0.15, 0.18])
+}
+
+fn format_volume(value: Option<f64>) -> String {
+    let Some(value) = value.filter(|value| value.is_finite() && *value >= 0.0) else {
+        return "—".to_owned();
+    };
+    if value.fract() == 0.0 {
+        format_count(Some(value as i64))
+    } else {
+        format!("{value:.1}")
+    }
 }
 
 /// Items consumed for one box. The domain quantity is for the whole run, so a

@@ -318,6 +318,180 @@ impl PriceBook {
         Ok(quotes.len())
     }
 
+    /// The saved region, if the cache context exists. A missing or empty value
+    /// stays absent; it never invents NA over another saved region.
+    pub fn market_region(&self) -> Result<Option<String>> {
+        let db = self.connect()?;
+        if !Self::table_exists(&db, "market_context") {
+            return Ok(None);
+        }
+        let region: Option<String> = db
+            .query_row("SELECT region FROM market_context WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .ok();
+        Ok(region
+            .map(|region| region.trim().to_uppercase())
+            .filter(|region| !region.is_empty()))
+    }
+
+    /// One region's cached market rows for the native market view. The union is
+    /// `market_items` plus `market_quotes`: a catalog item without a quote is an
+    /// unknown price, not an absent item. NPC vendor quotes are not Central
+    /// Market rows. Details only decorate a matching identity/name; a malformed
+    /// detail JSON fails the snapshot instead of serving a partial cache.
+    pub fn market_rows(&self, region: &str) -> Result<Vec<Value>> {
+        let region = region.trim().to_uppercase();
+        if region != "NA" && region != "EU" {
+            return Err(Error::invalid("Unknown market region"));
+        }
+        let db = self.connect()?;
+        if !Self::table_exists(&db, "market_quotes") && !Self::table_exists(&db, "market_items") {
+            return Ok(Vec::new());
+        }
+        struct Row {
+            id: Option<i64>,
+            name: String,
+            category: Option<i64>,
+            price: Option<i64>,
+            stock: Option<i64>,
+            daily_volume: Option<f64>,
+            updated_at: Option<String>,
+            source: Option<String>,
+            basis: Option<String>,
+        }
+        let mut rows: BTreeMap<String, Row> = BTreeMap::new();
+        if Self::table_exists(&db, "market_items") {
+            let mut statement = db.prepare(
+                "SELECT id,name,category FROM market_items WHERE region=? ORDER BY name,id",
+            )?;
+            let entries = statement.query_map([&region], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })?;
+            for entry in entries {
+                let (id, name, category) = entry?;
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    continue;
+                }
+                rows.entry(name.clone()).or_insert(Row {
+                    id: Some(id),
+                    name,
+                    category,
+                    price: None,
+                    stock: None,
+                    daily_volume: None,
+                    updated_at: None,
+                    source: None,
+                    basis: None,
+                });
+            }
+        }
+        if Self::table_exists(&db, "market_quotes") {
+            let mut statement = db.prepare(
+                "SELECT item,unit_price,updated_at FROM market_quotes WHERE region=? ORDER BY item",
+            )?;
+            let entries = statement.query_map([&region], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for entry in entries {
+                let (name, price, stamp) = entry?;
+                let name = name.trim().to_owned();
+                if name.is_empty() || !(1..=1_000_000_000_000).contains(&price) {
+                    continue;
+                }
+                let row = rows.entry(name.clone()).or_insert(Row {
+                    id: None,
+                    name,
+                    category: None,
+                    price: None,
+                    stock: None,
+                    daily_volume: None,
+                    updated_at: None,
+                    source: None,
+                    basis: None,
+                });
+                row.price = Some(price);
+                row.updated_at = Some(stamp);
+                row.source = Some(format!("Central Market ({region})"));
+                row.basis = Some("market".to_owned());
+            }
+        }
+        if Self::table_exists(&db, "market_quote_details") {
+            let mut statement = db.prepare(
+                "SELECT id,payload FROM market_quote_details WHERE region=? ORDER BY id",
+            )?;
+            let entries = statement.query_map([&region], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for entry in entries {
+                let (id, payload) = entry?;
+                let detail: Value = serde_json::from_str(&payload)?;
+                let Some(name) = detail
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                else {
+                    continue;
+                };
+                let Some(row) = rows.get_mut(name) else {
+                    continue;
+                };
+                if row.id.is_some_and(|row_id| row_id != id) || row.price.is_none() {
+                    continue;
+                }
+                row.id.get_or_insert(id);
+                for key in ["stock", "daily_volume"] {
+                    if let Some(value) = detail.get(key)
+                        && let Some(number) = value
+                            .as_f64()
+                            .filter(|number| number.is_finite() && *number >= 0.0)
+                    {
+                        if key == "stock" {
+                            row.stock = Some(number.floor() as i64);
+                        } else {
+                            row.daily_volume = Some(number);
+                        }
+                    }
+                }
+                for key in ["source", "price_basis"] {
+                    if let Some(value) = detail.get(key).and_then(Value::as_str) {
+                        if key == "source" {
+                            row.source = Some(value.to_owned());
+                        } else {
+                            row.basis = Some(value.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(rows
+            .into_values()
+            .map(|row| {
+                json!({
+                    "id": row.id,
+                    "name": row.name,
+                    "category": row.category,
+                    "price": row.price,
+                    "stock": row.stock,
+                    "daily_volume": row.daily_volume,
+                    "updated_at": row.updated_at,
+                    "source": row.source,
+                    "basis": row.basis.unwrap_or_else(|| "unpriced".to_owned()),
+                })
+            })
+            .collect())
+    }
+
     /// Cached exact recipe-ID quotes. The shipped method refreshes Arsha when
     /// the cache misses; this implementation never does, and reports the miss
     /// instead of returning a partial list that a caller could read as complete.

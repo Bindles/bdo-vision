@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use vision_store::Profile;
 use vision_ui::planner::{
-    BigDropsPage, CpPage, CpProduct, ImperialPage, PlannerOptions,
+    BigDropsPage, CpPage, CpProduct, ImperialPage, MarketPage, PlannerOptions,
     PlannerSource,
 };
 
@@ -100,6 +100,30 @@ impl PlannerSource for ProfilePlanner {
             quote_count,
             quote_error,
         )
+    }
+
+    /// Read the cached market rows for one region. `requested` pins NA/EU;
+    /// `None` follows the saved `market_context`. A missing cache is an empty
+    /// ready view, not an invented quote. This never writes and never fetches.
+    fn market(&self, requested: Option<String>) -> std::result::Result<MarketPage, String> {
+        if !self.history.is_file() {
+            let region = requested.unwrap_or_else(|| "NA".to_owned());
+            return MarketPage::from_rows(None, region, &json!([]));
+        }
+        let book = vision_planners::price_book::PriceBook::open_readonly(&self.history)
+            .map_err(|error| format!("quote cache: {error}"))?;
+        let saved = book
+            .market_region()
+            .map_err(|error| format!("quote cache: {error}"))?;
+        let region = requested
+            .map(|region| region.trim().to_uppercase())
+            .filter(|region| region == "NA" || region == "EU")
+            .or_else(|| saved.clone())
+            .unwrap_or_else(|| "NA".to_owned());
+        let rows = book
+            .market_rows(&region)
+            .map_err(|error| format!("quote cache: {error}"))?;
+        MarketPage::from_rows(saved, region, &Value::Array(rows))
     }
 }
 
@@ -187,7 +211,7 @@ fn cp_curve() -> Vec<i64> {
 pub fn run(args: PlannerArgs) -> Result<()> {
     let history = args.profile.ledger();
     let root = args.profile.root;
-    println!("planner: read-only Big Drops, CP and Imperial views");
+    println!("planner: read-only Big Drops, CP, Imperial and Market views");
     if !history.is_file() {
         println!("planner: no ledger yet; the Big Drops view will show unavailable");
     }
@@ -396,6 +420,77 @@ mod tests {
             .unwrap()
             .to_owned();
         (id, name)
+    }
+
+    #[test]
+    fn market_reads_the_saved_region_and_keeps_unknown_prices_visible() {
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let history = profile.join("loot-history.sqlite3");
+        {
+            vision_store::Store::open(&history).unwrap();
+            let book = vision_planners::price_book::PriceBook::open(&history).unwrap();
+            book.update_market(
+                &json!([
+                    {"id": 1, "name": "Quoted Item", "price": 950},
+                    {"id": 2, "name": "Unknown Item", "price": 0}
+                ]),
+                "NA",
+                true,
+            )
+            .unwrap();
+            book.update_market(
+                &json!([{"id": 3, "name": "EU Item", "price": 1200}]),
+                "EU",
+                false,
+            )
+            .unwrap();
+        }
+        let source = ProfilePlanner::new(profile, history);
+        let page = source.market(None).unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.region.as_deref(), Some("NA"));
+        assert_eq!(page.saved_region.as_deref(), Some("NA"));
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.priced_count(), 1);
+        assert_eq!(page.unknown_count(), 1);
+        let quoted = page
+            .rows
+            .iter()
+            .find(|row| row.name == "Quoted Item")
+            .unwrap();
+        assert_eq!(quoted.id, Some(1));
+        assert_eq!(quoted.price, Some(950));
+        assert_eq!(quoted.stock, None);
+        let unknown = page
+            .rows
+            .iter()
+            .find(|row| row.name == "Unknown Item")
+            .unwrap();
+        assert_eq!(unknown.price, None);
+        assert_eq!(unknown.stock, None);
+
+        let eu = source.market(Some("eu".to_owned())).unwrap();
+        assert_eq!(eu.region.as_deref(), Some("EU"));
+        assert_eq!(eu.saved_region.as_deref(), Some("NA"));
+        assert_eq!(eu.rows.len(), 1);
+        assert_eq!(eu.rows[0].price, Some(1200));
+        assert!(eu.quote_note().contains("saved region is NA"));
+    }
+
+    #[test]
+    fn market_without_a_cache_is_ready_and_empty() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = ProfilePlanner::new(
+            folder.path().to_path_buf(),
+            folder.path().join("missing.sqlite3"),
+        );
+        let page = source.market(None).unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.region.as_deref(), Some("NA"));
+        assert!(page.rows.is_empty());
+        assert!(page.basis.contains("No cached"));
     }
 
     #[test]
