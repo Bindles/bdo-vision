@@ -1,27 +1,31 @@
-# 37 · Native planner host, Big Drops and CP views
+# 37 · Native planner host, Big Drops, CP, Imperial and Market views
 
 `vision planner` opens the first native planner surface in the Rust engine. Its
-views are **Big Drops** (read-only) and **CP Intelligence** (the imported plan
-plus local target and count inputs). It is a preview, not the production
-planner: the Python app and the browser planner remain the shipped UI, and the
-engine is not the release binary.
+views are **Big Drops** (read-only), **CP Intelligence** (the imported plan,
+cached market quotes and local target and count inputs), **Imperial** (cached
+exact prices, buy/craft rankings and potential delivery totals) and **Market**
+(region-scoped cached quotes with unknown-price states and an explicit cache
+reload). It is a preview, not the production planner: the Python app and the
+browser planner remain the shipped UI, and the engine is not the release binary.
 
 ## Ownership
 
 | Layer | Owns |
 | --- | --- |
-| `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
+| `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, and Market rows with region and unknown states), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
 | `engine/crates/vision-ui/src/planner_window.rs` | The Win32 window, GDI drawing, keyboard and mouse input, focus, scrolling and DPI changes. |
-| `engine/crates/vision-planners/src/profile.rs` | The shared read-only journal projection. |
+| `engine/crates/vision-planners/src/profile.rs` | The shared read-only journal and Big Drops snapshot projection, plus the in-memory snapshot cache. |
 | `engine/crates/vision-planners/src/browser_state.rs` | Sanitizes browser `localStorage` and the combined planner-state export. |
 | `engine/crates/vision-planners/src/native_state.rs` | The bounded, atomic `planner-state.json` reader and writer. |
-| `engine/crates/vision-cli/src/planner.rs` | Supplies both pages to the host and owns the `vision planner` command; it reads `planner-state.json` for CP. |
+| `engine/crates/vision-cli/src/planner.rs` | Supplies all four pages to the host and owns the `vision planner` command; it reads `planner-state.json` and the cached market quote tables for CP, Imperial and Market. |
 | `engine/crates/vision-cli/src/state_import.rs` | Owns `vision import-state` and its dry-run report. |
 
-The host shell is shared and has two page types today. A new native view
-needs a page type, a `PlannerSource` method, a layout region and a paint
-branch, not only a `PlannerSection` variant. The views are Big Drops and CP
-Intelligence. CP input edits are page state; they are never a profile write.
+The host shell is shared and has four page types today. A new native view needs
+a page type, a `PlannerSource` method, a layout region and a paint branch, not
+only a `PlannerSection` variant. The views are Big Drops, CP Intelligence,
+Imperial and Market. CP and Imperial input edits are page state; they are never
+a profile write. Market region browsing and cache reload are also local page
+state and read only the existing cache.
 
 ## Command
 
@@ -32,11 +36,23 @@ Intelligence. CP input edits are page state; they are never a profile write.
 
 The command reads `<profile>/loot-history.sqlite3` and
 `<profile>/planner-state.json` read-only. It does not create or migrate a
-ledger, table, quote or settings file, and a CP edit is not saved. A missing
-ledger or an unreadable quote cache shows **Journal unavailable**; it never
-shows zero. When the quote table is absent, curated treasures still show as
-Treasure and stay unpriced. Observed time and a linked session come only from an
-existing `big_drop_moments` row.
+ledger, table, quote or settings file, and a CP or Imperial edit is not saved.
+The Market view reads only cached rows; **RELOAD CACHE** and R re-read that
+SQLite cache and make no network request. Big Drops
+shows **Journal unavailable** when the ledger cannot be read; it never shows
+zero. The CP view reads cached quote tables from the same read-only database;
+its quote lookup can also read distinct recorded item names for cache aliases,
+but it does not show or change loot amounts, sessions or history. A quote read
+error leaves its prices unknown without hiding the CP plan. When the quote table
+is absent, curated treasures still show as Treasure and stay unpriced. Observed
+time and a linked session come only from an existing `big_drop_moments` row.
+The native Big Drops page also reads `insight_sessions`, `insight_members` and
+the optional `grind_details` table read-only. Those tables supply heat and the
+personal-rarity pace. It never creates or migrates them: a profile without the
+insights schema still shows the journal and a **TROPHY SECURED** state, with no
+invented pace. A snapshot is cached in memory until a fingerprint of loot,
+quotes, sessions, memberships or moments changes. The bridge route remains
+journal-only.
 
 The local window has no optional-sharing gate. The browser route
 `GET /big-drops` keeps its existing sharing gate and returns the same journal
@@ -67,38 +83,65 @@ reports without writing. `--json` prints one machine-readable report.
 
 An import with no usable key is an error and writes nothing. A file with more
 than 4 MiB is rejected before it is parsed. A missing state file is `None` for a
-view, and an unknown state schema is an error, not empty data. The CP view now
-consumes this file; the other native views remain open.
+view, and an unknown state schema is an error, not empty data. The CP view and
+the Imperial daily allowance consume this file; the other native views do not.
 
 ## CP view
 
-The **CP Intelligence** rail entry reads `<profile>/planner-state.json` on the
-same loader thread. It shows the imported current CP and progress, the target,
-CP still needed, and one row and input for each of the three catalog byproducts
-in `vision-cp-plan-v1`. Product names and batch sizes come from
-`desktop/assets/cp-data.json`. A missing count, CP or target stays unknown: a
-missing byproduct count shows `—`; its focused draft starts empty, not zero.
-An unknown imported count key keeps its read-only table row but has no input. A
-missing file, a missing CP plan or a missing `counts` object shows **CP plan
-unavailable**, not an empty scenario. An empty `counts` object is a valid plan
-with three unknown byproduct rows, ready for input.
+The **CP Intelligence** rail entry reads `<profile>/planner-state.json` and the
+local quote cache on the same loader thread. It shows the imported current CP
+and progress, the target, CP still needed, and one row and input for each of the
+three catalog byproducts in `vision-cp-plan-v1`. Product names and batch sizes
+come from `desktop/assets/cp-data.json`. A missing count, CP or target stays
+unknown: a missing byproduct count shows `—`; its focused draft starts empty,
+not zero. An unknown imported count key keeps its read-only table row but has no
+input. A missing file, a missing CP plan or a missing `counts` object shows **CP
+plan unavailable**, not an empty scenario. An empty `counts` object is a valid
+plan with three unknown byproduct rows, ready for input.
 
 The table shows the target plan beside the imported counts: **OWNED**, **NEED**,
 **BUNDLES**, **SHORT / LEFT** and **VALUE**. NEED and BUNDLES come from the
 single-product route for that row: whole 900-XP exchange bundles, rounded up from
 the exact remaining EXP. SHORT / LEFT compares the owned count with the required
-items; a shortage is negative and a leftover is positive. The exact exchange
-curve and the 900 XP per bundle come from the bundled CP asset. A missing curve,
-target, batch size or count, or a non-900-XP product, shows `—`; it is never
-zero. The summary cards still show CP, target and CP to target. A line under
-the inputs shows the exact CP position against the target and the required EXP
-and whole bundles, with a thin progress bar. The selected count's detail rail
-shows a stock-cover pie: USED, SHORT and SPARE for that product's route, with
-the covered share in the centre. The share rounds down, so 100 % appears only
-when there is no shortage. A missing count or plan shows a cause-specific hint
-instead of a pie, never a zero slice. The hint distinguishes a read-only
-imported key, a missing curve, a missing CP/percent/target plan and a missing
-count.
+items; a shortage is negative and a leftover is positive. VALUE is the cash from
+that row's owned complete batches at its best cached exchange quote, after 84.5 %
+sale retention. It is not the target route cost. A missing quote, count or batch
+shows `Unpriced` or `—`; it is never zero. The exact exchange curve and the
+900 XP per bundle come from the bundled CP asset. A missing curve, target, batch
+size or count, or a non-900-XP product, shows `—`; it is never zero. The summary
+cards still show CP, target and CP to target. A line under the inputs shows the
+exact CP position against the target and the required EXP and whole bundles, with
+a thin progress bar.
+
+The selected count's detail rail has four panels. ROUTE shows the selected
+single-product whole-bundle count, item count and exchange EXP. STOCK shows the
+USED, SHORT and SPARE split, with the covered share in the centre; the share
+rounds down, so 100 % appears only when there is no shortage. PAYBACK shows the
+**target mix** opportunity cost and break-even. MIXED PLAN shows whole-bundle
+progress, items, the modeled cash and the spent products. When every product with
+owned batches has a usable cached quote, the mixed plan spends the lowest cash
+value per 900 EXP first and the panel title says **LOWEST CASH**. Without a full
+price set it uses catalog order and says so; it never calls that order cheapest.
+A missing price withholds the plan cash and shows **Unpriced**. A missing owned
+count spends nothing for that row but makes the plan incomplete, so its shortage
+and full cost stay unknown. A reached target is a known zero-bundle plan.
+
+Quotes come only from the local quote cache (`market_quotes`,
+`market_quote_details`, `market_items` and `vendor_quotes`). The source chooses
+the highest priced material reward for
+each byproduct, rejects vendor-only prices, and applies the browser's default
+84.5 % sale retention. It does not sum alternative rewards. A missing quote or an
+unreadable quote cache leaves prices unknown; a malformed cache does not hide the
+CP plan or substitute zero. There is no network refresh, quote editor, retention
+control or income plan in this native view. Break-even stays **Needs income
+plan** for a priced positive cost, and **Needs quote + income** when the cost is
+unknown. A zero-cost plan says **No investment**.
+
+A missing count or plan shows a cause-specific hint instead of a pie or route,
+never a zero slice. The stock hint distinguishes a read-only imported key, a
+missing curve, a missing CP/percent/target plan and a missing count. The route
+hint distinguishes a read-only key, a non-900-XP product, a missing curve, a
+missing CP/percent/target plan and a missing batch.
 
 The target input sits above the table with the presets 500, 510, 525, 550,
 575 and 600. The three byproduct inputs use the same rows and batch sizes as
@@ -112,10 +155,12 @@ the window. An applied edit changes only this page: the summary cards and
 **CP to target** update, the header says **EDITED · LOCAL**, and the footer says
 the edit is not saved. F5 reloads the file and discards the edits. A value
 outside 0–600 for the target or above 1,000,000,000 for a count stays visible in
-the warning color and is not applied. These inputs update the imported target,
-count, **CP to target** view, progress line, stock-cover pie and the
-NEED/BUNDLES/SHORT/LEFT cells live; the mixed-byproduct allocation,
-market-valued economic order and route/payback panels remain open.
+the warning color and is not applied. These inputs update the imported target, count, **CP to target** view, progress
+line, stock-cover pie, route panel, mixed plan, payback and the
+NEED/BUNDLES/SHORT/LEFT cells live. Cached quotes price the owned VALUE cells
+and the mixed plan as soon as the page loads. A sampled browser parity fixture
+now covers 14 mixed plans, including partial quotes, missing counts and a
+reached target. The native view still reads only the existing local cache.
 
 The browser marks its built-in 490 CP / 750K catalyst values with
 `example: true`. The CP view keeps that flag until the first value change: the
@@ -123,50 +168,160 @@ header calls it an example scenario, and the summary cards and progress line
 say **EXAMPLE**. Editing a value clears the flag, so a real entry is not
 labelled as an example.
 
-`planner-state.json` contains no quote table. The CP view therefore never
-computes a cash value: the Value column and the selected count's Market field
-say **Unpriced**, and the footer says market prices stay unknown. It opens no
-ledger, quote cache or network connection. F5 reloads the file and discards
+`planner-state.json` contains no quote table. The CP view reads the separate
+local quote cache read-only, and only when the profile ledger exists. It creates
+no file and makes no network connection. Its price lookup may read distinct
+recorded item names for cache aliases, but it shows no loot amount, session or
+history. A missing quote leaves that value **Unpriced**. The header names the
+cached quote region or says that prices stay unknown. F5 reloads the file and the
+quote cache and discards
 local edits. A view switch drops the in-flight result and starts the selected
-page on its own loader thread; the superseded read may finish in the
-background.
+page on its own loader thread; the superseded read may finish in the background.
 
 With the diagnostic `--run-for-ms` option, the host prints one compact
 `planner: page` JSON line after each active-view load and after an applied edit.
 The CP line holds the view, state, current CP, target, remaining CP, the exact
 required EXP and whole bundles, whether the target plan is supported, the CP
-progress fraction, each count, each stock-cover split, each displayed value,
-the `unpriced` row count, the example flag, the `edited` flag and the original
-imported target and counts. This line is a test aid, not a second UI contract;
-a normal run prints no page summary.
+progress fraction, each count, each stock-cover split, each route quantity, the
+mixed allocation and its cash/order state, the target payback, each displayed
+value, the quote region and error, the `unpriced` row count, the example flag,
+the `edited` flag and the original imported target and counts. This line is a
+test aid, not a second UI contract; a normal run prints no page summary.
+
+## Imperial view
+
+The **Imperial** rail entry shows both craft types from the shared
+`vision_planners::imperial` rules. Cooking is the initial type. The source reads
+the imported total CP from `planner-state.json`, exact item IDs from the local
+quote cache, and the bundled recipe and craft catalog. It builds one cooking and
+one alchemy ranking on the loader thread. No network request, OCR pass, timer,
+ledger write or catalog mutation happens.
+
+Total CP fixes the possible daily allowance at `CP ÷ 2` boxes. The rankings use
+that whole run, and the table shows each value per box. Without an imported CP,
+the page still ranks one box but says the potential daily total is unknown; it
+never presents one box as a day. A CP below 2 gives zero daily boxes.
+
+The top row holds four recommendations: best buy and pack, best buy in stock,
+best craft and pack, and best craft in stock. Each names the meal or elixir, its
+profit per box and the whole potential daily profit. A known loss is labelled
+**least loss**. A recommendation needs a complete price for its route; unknown
+stock never qualifies as in stock. **GURU ONLY** keeps the Guru box IDs 9856
+and 9871 and applies to the table and all four recommendations.
+
+**COOKING** and **ALCHEMY** switch the catalog. **SORT · BUY** and
+**SORT · CRAFT** order known profits high to low; unknown profits stay last.
+The mastery field accepts 0–3,000. Enter applies it and reloads both rankings on
+the loader thread; Tab leaves the field, and Escape drops the draft. The host
+remembers the craft type, Guru filter, sort and applied mastery across F5 and a
+view switch. It does not save them to the profile.
+
+The table shows the item, whole-run items per box, payout per box, buy profit
+per box, craft profit per box and **BUY STOCK**. **IN STOCK** requires cached
+stock to cover the whole run. **SHORT** means a known stock is too small.
+**UNKNOWN** means no stock value; it never becomes zero. **UNPRICED** means the
+route has no complete cost. The selected-box rail shows the whole-run quantity
+and boxes, turn-in silver, buy and craft cost, buy and craft profit, buy and
+craft stock states, craft actions, expected surplus and the priced ingredient
+list with quantities, unit prices and stock. A missing price or stock stays
+labelled; it is never a zero. Unknown-price and whole-run states exist for both
+craft types.
+
+The delivery panel separates **POTENTIAL DAILY** from **ACTUAL**. Potential is
+the modeled profit at the full `CP ÷ 2` allowance. Actual deliveries are not
+recorded by this app, so the value is **Not recorded**, not zero. Delivery income
+is shown before market-sale tax, as in the shipped Imperial model. No delivery,
+packing or transaction is automated.
+
+The page needs no extra layout strip: its controls sit in the header row. A buy
+quote with no `stock` field is excluded from the in-stock picks, and a readable
+quote cache with one missing ingredient leaves only that route unpriced. If the
+whole cache cannot be read, the rankings stay visible with market costs unknown,
+and NPC purchase prices may still price a craft. A missing CP leaves daily
+totals unknown. The engine does not add a delivery ledger or infer actual
+deliveries from loot.
+
+The Imperial table, four recommendation cards and selected-box rail were
+reviewed in a 1120 × 720 disposable window with synthetic cached quotes. Other
+DPI sizes, live BDO and an actual in-game delivery count were not reviewed.
+
+## Market view
+
+The **Market** rail entry shows the cached Central Market rows without a
+network request. It reads only `market_items`, `market_quotes` and
+`market_quote_details`. The row set is their union: an item with a cached
+identity and no quote stays visible with **UNKNOWN** price and **UNKNOWN**
+stock. A price and a stock value are independent; a quote without stock does not
+become zero. NPC vendor quotes are not Central Market rows and do not appear.
+
+The NA and EU chips pin the displayed region. The page reads the saved
+`market_context` region first, so a profile saved as EU opens EU. Browsing the
+other region changes only this window; it never rewrites `market_context`. The
+header says when the displayed region differs from the saved region.
+
+**RELOAD CACHE** or R re-reads the local SQLite rows and keeps the displayed
+region. It does not fetch new provider prices; the browser's own explicit
+market refresh remains the live-quote path. The button and key are therefore
+labelled as cache actions, not as a live market update.
+
+The table shows the item, unit price, stock, cached daily volume and updated
+time. The selected-item rail shows its exact item ID when one exists, category,
+price, stock, volume, update time, basis and source. Missing price, stock,
+volume or time is named, never zero. A cache with no rows is a ready empty view
+with a Reload hint. A malformed row or unreadable detail makes the page
+unavailable instead of showing a partial cache as complete. The view writes no
+ledger, quote, settings or planner-state row.
 
 ## Host contract
 
-- **Navigation:** two rail entries, **Big Drops** and **CP Intelligence**. A
-  click or Up/Down and Home/End switch views while the rail has focus. The
-  browser planner remains the path for views that are not ported.
-- **Table:** Big Drops is newest first, with summary cards and a detail rail. A
-  row shows its item, category, quantity and value. Recorded time, time to drop,
-  session, price basis, lifetime units and source stay in the detail rail. The
+- **Navigation:** four rail entries, **Big Drops**, **CP Intelligence**,
+  **Imperial** and **Market**. A click or Up/Down and Home/End switch views while
+  the rail has focus. The browser planner remains the path for views that are
+  not ported.
+- **Table:** Big Drops is newest first, with three summary cards and a detail
+  rail. The first card is heat with its score, short note and a 0–100 bar; the
+  other two are lifetime events and units. A row shows its item, category,
+  quantity and value. Recorded time, time to drop, price basis, lifetime units
+  and source stay in the detail rail, with a personal-rarity shelf below it.
+  Every shelf row shows observed hours per event only when the 3-run / 2-hour /
+  3-event gate passes; otherwise it says **no sample** or **building sample** and
+  the footer says there are no global drop odds. The
   CP table lists each byproduct with its owned count, required single-product
-  quantity and bundles for the target, short/left and a value column that says
-  `Unpriced` because no quote is imported. The target and count inputs sit in a
-  strip above the table, with a CP progress line and bar. The detail rail shows
-  a stock-cover pie for the selected byproduct.
+  quantity and bundles for the target, short/left and owned complete-batch value.
+  The target and count inputs sit in a strip above the table, with a CP progress
+  line and bar. The detail rail shows ROUTE, STOCK, PAYBACK and MIXED PLAN. ROUTE
+  lists the selected single-product bundles, items and exchange EXP; STOCK keeps
+  the pie; PAYBACK reports the target mix opportunity cost; MIXED PLAN lists the
+  whole-batch allocation and its cash order. The Imperial table lists the item,
+  items per box, payout, buy profit, craft profit and stock state; the selected
+  box shows whole-run costs, actions, surplus and ingredients. Four cards show
+  buy, buy in stock, craft and craft in stock, with the potential daily total.
+  The Market table lists the item, price, stock, daily volume and update time;
+  the detail rail shows identity, basis and source. NA/EU chips and a Reload
+  button sit in the header.
 - **Unknown data:** a missing value shows `Unpriced`, a missing count shows `—`,
-  and a missing time shows `Not captured`. A malformed journal or a quote
-  table that cannot be read is unavailable, not a smaller journal. A missing
-  individual quote stays unpriced. In the CP view a missing CP, percent, target
-  or count shows `—`; a missing count or plan leaves the stock-cover pie out and
-  shows a hint. An empty input is unknown, not zero, and no default scenario is
-  filled in.
+  and a missing time shows `Not captured`. A malformed journal is unavailable,
+  not a smaller journal. A quote table that cannot be read leaves CP prices
+  unknown but keeps the CP plan visible. A missing individual quote stays
+  unpriced. In the CP view a missing CP, percent, target or count shows `—`; a
+  missing count or plan leaves the stock-cover pie out and shows a hint. An empty
+  input is unknown, not zero, and no default scenario is filled in. The mixed
+  plan never spends an unknown count as zero stock or turns a missing quote into
+  zero cash. The PAYBACK panel never turns a missing quote or income assumption
+  into zero cash or zero break-even. Imperial keeps unknown stock, unknown buy cost
+  and unknown craft cost distinct; actual deliveries show **Not recorded**.
+  Market keeps an unknown price and an unknown stock distinct from zero, and a
+  catalog item without a quote stays visible.
 - **Keyboard:** Up/Down, Home/End, PageUp/PageDown, F5, Tab and Esc. When the
   rail has focus, Up/Down and Home/End switch views; otherwise they move the
   row selection. The focus ring shows only while the window has keyboard focus.
-  Tab moves between the navigation rail, the CP target and count inputs, and the
-  table. In an input, 0–9 replace or insert digits, Backspace/Delete clear
-  digits, Left/Right and Home/End move the caret, Enter applies, and Escape
-  drops the draft.
+  Tab moves between the navigation rail, the CP target and count inputs, the
+  Imperial mastery field, and the table. In an input, 0–9 replace or insert
+  digits, Backspace/Delete clear digits, Left/Right and Home/End move the
+  caret, Enter applies, and Escape drops the draft. On the Imperial table, C
+  selects Cooking, A selects Alchemy, G toggles Guru-only, and S toggles the
+  buy/craft sort. On the Market table, N selects NA, E selects EU and R reloads
+  the local cache.
 - **DPI:** per-monitor v2 awareness, an arrow cursor, and a minimum size of
   1024 × 700 logical pixels. The first window and the minimum are clamped to the
   monitor work area. If the DPI-scaled design does not fit there, the whole
@@ -177,7 +332,9 @@ a normal run prints no page summary.
   One background loader runs a read-only source at a time; F5 is ignored while
   a read is in flight. Closing the window stops the host; the profile is never
   written. CP target and count edits are local page state and are lost on F5 or
-  close.
+  close. Imperial filters and mastery are local page state: they survive F5 in
+  this window but are not saved and are lost on close. Market region browsing
+  and cache reloads are also local and are not saved.
 
 ## Checks
 
@@ -186,33 +343,68 @@ cd engine
 cargo test -p vision-ui -p vision-cli -p vision-planners
 cargo test --workspace
 cd ..
+python engine/tools/cp_mixed_browser.py  # only after browser CP engine changes
 python dev.py docs
 ```
 
 The pure tests cover journal mapping, CP counts/target mapping, missing values,
+Imperial ranking filters, four recommendation picks, unknown stock and price,
+whole-run details, mastery editing, potential totals and layout fit,
 unknown count keys, unknown prices, the target plan's whole bundles, shortages,
-leftovers and missing-curve state, target progress, the stock-cover split,
-selection, scrolling, the input draft and bounds, focus order, target presets
-and layout at scaled sizes. Source tests read a real imported CP plan without
-creating a ledger. An end-to-end test
-runs `vision import-state` on a browser export, then builds the CP page and
-checks the example flag, target, counts and unknown prices. Import tests cover
-combined, gear and crafting files, malformed values, the dry run and the
-no-ledger guarantee.
+leftovers and missing-curve state, target progress, the stock-cover split, the
+route quantities, the mixed whole-batch allocation, lowest-cash order, unknown
+stock and unpriced cash, the target payback state, selection, scrolling, the
+input draft and bounds, focus order, target presets and layout at scaled sizes.
+Big Drops tests cover the heat baseline, burst fallback, unmeasured trophy,
+unknown pace, sparse runs and the full snapshot mapping. Source tests build a
+real SQLite profile with three prior runs, two current events and a saved
+session; they check the measured heat, 0.60 observed hours per event, the
+`TROPHY SECURED` fallback to zero sample, and cache reuse then invalidation
+after a new loot row.
+Source tests read a real imported CP plan without creating a ledger and a priced
+plan from cached quote tables without network access. The Imperial source tests
+build a disposable ledger with one exact cached quote and an imported CP; they
+check the 250-box daily allowance, the known buy cost, an unknown stock that is
+not in stock, and an unpriced page with no ledger. The window test switches to
+Imperial with real key messages, clicks the mastery field with a real mouse
+message, types 1500 and applies it, toggles Guru-only and Alchemy, presses F5,
+and checks that the remembered filters survive while the prices stay unknown.
+The Market source tests check the saved region, an EU browse that does not change
+it, an item with no quote that keeps a null price and a ready empty profile. The window test opens NA, clicks EU with a real mouse message, presses R, writes
+another EU row and clicks **RELOAD CACHE**; each reload keeps the region while
+the saved region stays NA and no loot row is written. Cache tests cover a
+quote-only row, vendor-price exclusion and malformed-detail failure. Sampled native tests compare route bundles, items and EXP with the CP
+domain curve, and the mixed allocation and opportunity cost with `target_plan`.
+The browser parity test reads a 14-sample fixture generated by the shipped
+`cp-engine.js`; it compares the full browser target plan, the native page's
+mixed allocation, items, required bundles and known cash. A sample with a
+missing owned count must not gain a cash total or a cheapest-order claim. An
+end-to-end test runs `vision import-state` on a browser export, then builds the
+CP page and checks the example flag, target, counts and unknown prices. Import
+tests cover combined, gear and crafting files, malformed values, the dry run and
+the no-ledger guarantee.
 
 The Windows smoke tests open the window on a disposable profile, find the
 window by the child process ID, and verify a clean stop. The Big Drops test also
 checks that its loot row is unchanged. The CP test imports a
 `vision-cp-plan-v1` example plan with no leaf count into the profile, posts Tab
-and End to switch the rail to CP Intelligence, clicks the 510 preset, then
+and Down to switch the rail to CP Intelligence, clicks the 510 preset, then
 posts the same key messages that a user types: target 600, catalyst 99, clear
 witch, leaf 20. It presses F5 after the edits and checks that the imported
 values return. It parses the diagnostic page lines and checks the initial
 example flag, the final imported values, the edited values, the cleared example
 flag, the unknown leaf and cleared witch, `unpriced: 3`, `edited: true`, the
-required whole bundles, CP progress and stock-cover splits for the edited
-target and that the profile still holds only `planner-state.json` — no ledger,
-quote cache or settings file. The input strip, progress bar, six-column table
-and stock-cover pie were not visually reviewed on a disposable window; their
-layout is covered by pure rectangle tests, not a screenshot. Visual layout at
-every DPI and with live BDO remains open.
+required whole bundles, CP progress, stock-cover splits, route quantities and
+catalog-order mixed allocation for the edited target, and that the profile still
+holds only `planner-state.json` — no ledger, quote cache or settings file. The quote-backed mixed plan has separate pure and source tests because this window
+fixture has no ledger. The input strip, progress bar, six-column table and four
+detail panels were not visually reviewed on a disposable window; their layout is
+covered by pure rectangle tests, not a screenshot. The Big Drops heat card and
+rarity shelf were reviewed in a 1120 × 720 disposable window; other DPI sizes and
+live BDO were not reviewed. The Imperial table, four recommendation cards and
+selected-box rail were reviewed in a 1120 × 720 disposable window with synthetic
+cached quotes; other DPI sizes, live BDO and an actual in-game delivery count
+remain unreviewed. The Market table, region controls and selected-item rail are not
+visually reviewed; their layout is covered by geometry tests and their actions
+by a real-window test. A live provider quote refresh and other DPI sizes were
+not reviewed.
