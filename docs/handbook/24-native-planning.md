@@ -67,7 +67,8 @@ cached IDs, write only positive quotes through the shared writer, and keep
 unknown prices unknown. Region browsing does not change `market_context`. A
 Python-generated fixture now pins the general cached Market row union, quote
 fields, unknown counts and region isolation against `PriceBook.all()` and the
-shipped browser quote parser; the common name, ID, price and stock fields agree,
+shipped browser quote parser, including quote-only rows, vendor exclusion and
+malformed-detail rejection; the common name, ID, price and stock fields agree,
 while browser-only live fields have no native row field. A detail stored under
 another ID does not decorate a row. The browser market workbench is a live
 search, so it is outside that cache comparison. The native live refresh is

@@ -36,6 +36,12 @@
         1
       ],
       [
+        "NA",
+        20,
+        "Shared Item",
+        2
+      ],
+      [
         "EU",
         3,
         "EU Item",
@@ -46,6 +52,12 @@
         4,
         "EU Catalog Only",
         1
+      ],
+      [
+        "EU",
+        20,
+        "Shared Item",
+        2
       ]
     ],
     "quotes": [
@@ -74,6 +86,12 @@
         "2026-12-10T10:00:00+00:00"
       ],
       [
+        "NA",
+        "Shared Item",
+        1111,
+        "2026-12-10T10:00:00+00:00"
+      ],
+      [
         "EU",
         "EU Item",
         300,
@@ -83,6 +101,12 @@
         "EU",
         "EU Quote Only",
         88,
+        "2026-12-10T10:00:00+00:00"
+      ],
+      [
+        "EU",
+        "Shared Item",
+        2222,
         "2026-12-10T10:00:00+00:00"
       ]
     ],
@@ -160,6 +184,14 @@
             "source": "Arsha Central Market",
             "price_basis": "market_base",
             "trades": 5
+          },
+          {
+            "id": 20,
+            "name": "Shared Item",
+            "price": 1111,
+            "marketRegion": "NA",
+            "source": "Arsha Central Market",
+            "price_basis": "market_base"
           }
         ]
       },
@@ -174,6 +206,14 @@
             "price_basis": "market_base",
             "stock": 0,
             "trades": 2
+          },
+          {
+            "id": 20,
+            "name": "Shared Item",
+            "price": 2222,
+            "marketRegion": "EU",
+            "source": "Arsha Central Market",
+            "price_basis": "market_base"
           }
         ]
       }
@@ -182,8 +222,8 @@
   "views": {
     "NA": {
       "counts": {
-        "rows": 6,
-        "priced": 4,
+        "rows": 7,
+        "priced": 5,
         "unknown": 2
       },
       "prices": {
@@ -213,6 +253,14 @@
           "market_name": "Quote Only",
           "region": "NA"
         },
+        "Shared Item": {
+          "unit_price": 1111,
+          "source": "Central Market (NA)",
+          "updated_at": "2026-12-10T10:00:00+00:00",
+          "market_name": "Shared Item",
+          "region": "NA",
+          "item_id": 20
+        },
         "Stale Detail": {
           "unit_price": 400,
           "source": "Central Market (NA)",
@@ -235,8 +283,8 @@
     },
     "EU": {
       "counts": {
-        "rows": 3,
-        "priced": 2,
+        "rows": 4,
+        "priced": 3,
         "unknown": 1
       },
       "prices": {
@@ -257,6 +305,14 @@
           "market_name": "EU Quote Only",
           "region": "EU"
         },
+        "Shared Item": {
+          "unit_price": 2222,
+          "source": "Central Market (EU)",
+          "updated_at": "2026-12-10T10:00:00+00:00",
+          "market_name": "Shared Item",
+          "region": "EU",
+          "item_id": 20
+        },
         "Vendor Only": {
           "unit_price": 999,
           "source": "NPC vendor (BDO Codex)",
@@ -269,5 +325,12 @@
         }
       }
     }
+  },
+  "malformed": {
+    "region": "NA",
+    "id": 1,
+    "payload": "not json",
+    "python_error": "JSONDecodeError",
+    "python_eu_rows": 4
   }
 }

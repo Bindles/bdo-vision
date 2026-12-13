@@ -552,10 +552,102 @@ fn general_market_view_matches_python_and_browser_quotes() {
         .find(|row| row["name"] == "EU Item")
         .expect("EU quote row");
     assert_eq!(eu_item["stock"], 0, "a known zero stock is not unknown");
-    assert!(eu.iter().all(|row| row["name"] != "Ash Timber"));
+
+    // Region isolation: unique NA/EU names do not leak, while a same-name item
+    // keeps each region's own price.
+    let na_names: BTreeSet<&str> = na.iter().filter_map(|row| row["name"].as_str()).collect();
+    let eu_names: BTreeSet<&str> = eu.iter().filter_map(|row| row["name"].as_str()).collect();
+    assert!(na_names.contains("Ash Timber") && !na_names.contains("EU Item"));
+    assert!(eu_names.contains("EU Item") && !eu_names.contains("Ash Timber"));
+    assert!(na_names.contains("Shared Item") && eu_names.contains("Shared Item"));
+    let na_shared = na.iter().find(|row| row["name"] == "Shared Item").unwrap();
+    let eu_shared = eu.iter().find(|row| row["name"] == "Shared Item").unwrap();
+    assert_eq!(na_shared["price"], 1111, "NA shared price");
+    assert_eq!(eu_shared["price"], 2222, "EU shared price");
+
+    // Quote-only rows stay priced, with no invented catalog ID or category.
+    for (region, name, price) in [
+        ("NA", "Quote Only", 777_i64),
+        ("EU", "EU Quote Only", 88_i64),
+    ] {
+        let rows = if region == "NA" { &na } else { &eu };
+        let row = rows
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("{region} quote-only row"));
+        assert_eq!(row["id"], Value::Null, "{region} {name} has no catalog id");
+        assert_eq!(
+            row["category"],
+            Value::Null,
+            "{region} {name} has no category"
+        );
+        assert_eq!(row["price"].as_i64(), Some(price), "{region} {name} price");
+        assert_eq!(row["source"], format!("Central Market ({region})"));
+        assert_eq!(row["basis"], "market");
+    }
+
+    // A vendor price is not a Central Market price. NA keeps the catalog row
+    // visible as unknown; EU has no catalog row and no vendor-only row.
+    for (region, rows) in [("NA", &na), ("EU", &eu)] {
+        let python = fixture["views"][region]["prices"].as_object().unwrap();
+        let vendor = python
+            .get("Vendor Only")
+            .expect("vendor quote in Python view");
+        assert_eq!(vendor["price_basis"], "npc_vendor");
+        match rows.iter().find(|row| row["name"] == "Vendor Only") {
+            Some(row) => {
+                assert_eq!(region, "NA");
+                assert!(row["price"].is_null(), "{region} vendor price is excluded");
+                assert!(
+                    row["source"].is_null(),
+                    "{region} vendor source is excluded"
+                );
+                assert_eq!(row["basis"], "unpriced");
+            }
+            None => assert_eq!(region, "EU", "{region} vendor-only row must be absent"),
+        }
+    }
+
     assert_eq!(
         book.market_region().unwrap().as_deref(),
         fixture["seed"]["saved_region"].as_str()
+    );
+}
+
+#[test]
+fn market_view_rejects_malformed_details_like_python() {
+    let fixture: Value = serde_json::from_str(MARKET_VIEW).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("history.sqlite3");
+    seed_market_view(&path, &fixture);
+    let malformed = &fixture["malformed"];
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE market_quote_details SET payload=? WHERE region=? AND id=?",
+        params![
+            malformed["payload"].as_str().unwrap(),
+            malformed["region"].as_str().unwrap(),
+            malformed["id"].as_i64().unwrap()
+        ],
+    )
+    .unwrap();
+    drop(db);
+    let book = PriceBook::open_readonly(&path).unwrap();
+    assert!(
+        book.market_rows("NA").is_err(),
+        "a malformed detail must fail the snapshot, as Python does"
+    );
+    assert!(
+        book.market_rows("EU").is_ok(),
+        "a malformed NA detail must not break the EU snapshot"
+    );
+    assert_eq!(
+        malformed["python_error"], "JSONDecodeError",
+        "the fixture records the shipped Python failure"
+    );
+    assert_eq!(
+        malformed["python_eu_rows"], 4,
+        "the fixture records that Python still reads the other region"
     );
 }
 

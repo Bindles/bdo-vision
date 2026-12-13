@@ -291,9 +291,16 @@ price and stock, and that browser-only live fields (trades, last sale, price
 range) do not appear in a row. It also pins these boundaries: a catalog item
 without a quote stays **UNKNOWN**, a quote without a catalog ID stays visible
 with an absent ID, an NPC vendor value is not a Central Market price, and a
-detail stored under another ID does not decorate a row. The browser's live
-listing adds trades and price change; the native row has no such fields, so
-this is a cached-row check, not a live-listing check.
+detail stored under another ID does not decorate a row. A unique NA or EU name
+does not leak into the other region, while a same-name item keeps each region's
+own price; a quote-only row keeps its price but has no invented ID or category;
+a vendor-only price stays excluded while a cataloged vendor row stays visible
+as unknown. The browser's live listing adds trades and price change; the native
+row has no such fields, so this is a cached-row check, not a live-listing check.
+A second fixture case stores a malformed detail and records the shipped Python
+`JSONDecodeError` and the rows Python still reads from the other region; the
+native reader must also fail that region's snapshot, and the other region must
+still read.
 
 **Live refresh contract:** the native view uses the same Arsha endpoint and
 cache writer as the browser/provider path. The native host owns a small HTTPS

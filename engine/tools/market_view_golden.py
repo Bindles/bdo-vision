@@ -5,7 +5,9 @@ quote is read. Expected prices come from the shipped `PriceBook.all()` view.
 The browser half runs the shipped `craftMarketBaseQuotes` parser from
 `bdo-market-intelligence.html` on synthetic provider rows, so the common price,
 ID and stock fields are checked on both sides. Browser-only live fields have no
-cache column and stay outside this row comparison.
+cache column and stay outside this row comparison. The fixture also records the
+shipped Python failure for a malformed detail and the rows Python still reads
+from the other region.
 
 Run from the repository root:
 
@@ -31,16 +33,20 @@ ITEMS = [
     ("NA", 3, "Silver Azalea", 2),
     ("NA", 4, "Stale Detail", 2),
     ("NA", 10, "Vendor Only", 1),
+    ("NA", 20, "Shared Item", 2),
     ("EU", 3, "EU Item", 1),
     ("EU", 4, "EU Catalog Only", 1),
+    ("EU", 20, "Shared Item", 2),
 ]
 QUOTES = [
     ("NA", "Ash Timber", 1250, STAMP),
     ("NA", "Iron Ore", 700, STAMP),
     ("NA", "Quote Only", 777, STAMP),
     ("NA", "Stale Detail", 400, STAMP),
+    ("NA", "Shared Item", 1111, STAMP),
     ("EU", "EU Item", 300, STAMP),
     ("EU", "EU Quote Only", 88, STAMP),
+    ("EU", "Shared Item", 2222, STAMP),
 ]
 DETAILS = [
     (
@@ -82,6 +88,7 @@ DETAILS = [
     ),
 ]
 VENDOR = (10, "Vendor Only", 999, STAMP, "https://bdocodex.com/us/item/10/")
+MALFORMED = ("NA", 1, "not json")
 BROWSER_PAYLOADS = {
     "NA": [
         {
@@ -98,6 +105,7 @@ BROWSER_PAYLOADS = {
         {"id": 1, "sid": 1, "name": "Ash Timber +1", "basePrice": 9999},
         {"id": 2, "sid": 0, "name": "Iron Ore", "basePrice": 700, "totalTrades": 5},
         {"id": 9, "sid": 0, "name": "Unrequested", "basePrice": 42},
+        {"id": 20, "sid": 0, "name": "Shared Item", "basePrice": 1111},
     ],
     "EU": [
         {
@@ -107,10 +115,11 @@ BROWSER_PAYLOADS = {
             "basePrice": 300,
             "currentStock": 0,
             "totalTrades": 2,
-        }
+        },
+        {"id": 20, "sid": 0, "name": "Shared Item", "basePrice": 2222},
     ],
 }
-BROWSER_IDS = {"NA": [1, 2], "EU": [3]}
+BROWSER_IDS = {"NA": [1, 2, 20], "EU": [3, 20]}
 
 
 def build_database(path):
@@ -187,6 +196,18 @@ def main():
             }
             for region in ("NA", "EU")
         }
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(
+                "UPDATE market_quote_details SET payload=? WHERE region=? AND id=?",
+                (MALFORMED[2], MALFORMED[0], MALFORMED[1]),
+            )
+        try:
+            PriceBook(path).all("NA")
+        except json.JSONDecodeError as error:
+            python_error = type(error).__name__
+        else:
+            raise RuntimeError("a malformed quote detail did not fail Python")
+        python_eu_rows = len(PriceBook(path).all("EU"))
     fixture = {
         "schema": 1,
         "source": "desktop/price_book.py:PriceBook.all",
@@ -208,6 +229,13 @@ def main():
         },
         "browser": browser_views(),
         "views": views,
+        "malformed": {
+            "region": MALFORMED[0],
+            "id": MALFORMED[1],
+            "payload": MALFORMED[2],
+            "python_error": python_error,
+            "python_eu_rows": python_eu_rows,
+        },
     }
     target = ROOT / "engine/crates/vision-planners/tests/fixtures/market-view-golden.json"
     target.parent.mkdir(parents=True, exist_ok=True)
