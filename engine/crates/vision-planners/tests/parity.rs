@@ -322,6 +322,103 @@ fn json_enhance_31() -> Value {
 }
 
 #[test]
+fn market_rows_keep_region_and_unknown_prices() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("history.sqlite3");
+    let book = PriceBook::open(&path).unwrap();
+    book.update_market(
+        &json!([
+            {"id": 1, "name": "Quoted Item", "price": 100},
+            {"id": 2, "name": "Unknown Item", "price": 0}
+        ]),
+        "NA",
+        true,
+    )
+    .unwrap();
+    book.update_market(
+        &json!([{"id": 3, "name": "EU Item", "price": 300}]),
+        "EU",
+        false,
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO market_quote_details VALUES ('NA',1,?)",
+        [r#"{"id":1,"name":"Quoted Item","price":100,"stock":5,"daily_volume":2.5}"#],
+    )
+    .unwrap();
+    drop(db);
+
+    assert_eq!(book.market_region().unwrap().as_deref(), Some("NA"));
+    let na = book.market_rows("na").unwrap();
+    let quoted = na.iter().find(|row| row["name"] == "Quoted Item").unwrap();
+    assert_eq!(quoted["id"], 1);
+    assert_eq!(quoted["price"], 100);
+    assert_eq!(quoted["stock"], 5);
+    assert_eq!(quoted["daily_volume"], 2.5);
+    assert_eq!(
+        book.all(Some("NA")).unwrap()["Quoted Item"]["unit_price"],
+        100
+    );
+    let unknown = na.iter().find(|row| row["name"] == "Unknown Item").unwrap();
+    assert_eq!(unknown["id"], 2);
+    assert_eq!(unknown["price"], Value::Null);
+    assert_eq!(unknown["stock"], Value::Null);
+    assert_eq!(unknown["basis"], "unpriced");
+    let eu = book.market_rows("EU").unwrap();
+    assert_eq!(eu.len(), 1);
+    assert_eq!(eu[0]["name"], "EU Item");
+    assert_eq!(book.market_region().unwrap().as_deref(), Some("NA"));
+
+    // The row union includes a quote with no catalog identity. A vendor-only
+    // price stays out of the Central Market rows even when the catalog names it.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS vendor_quotes (id INTEGER PRIMARY KEY,name TEXT NOT NULL,unit_price INTEGER NOT NULL,updated_at TEXT NOT NULL,source_url TEXT NOT NULL);
+         INSERT INTO market_quotes VALUES ('NA','Quote Only',777,'2026-12-11T09:30:00+00:00');
+         INSERT INTO market_items VALUES ('NA',10,'Vendor Only',1);
+         INSERT INTO vendor_quotes VALUES (10,'Vendor Only',999,'2026-12-11T09:30:00+00:00','synthetic');",
+    )
+    .unwrap();
+    drop(db);
+    let na = book.market_rows("NA").unwrap();
+    let quote_only = na.iter().find(|row| row["name"] == "Quote Only").unwrap();
+    assert_eq!(quote_only["id"], Value::Null);
+    assert_eq!(quote_only["price"], 777);
+    let vendor = na.iter().find(|row| row["name"] == "Vendor Only").unwrap();
+    assert_eq!(
+        vendor["price"],
+        Value::Null,
+        "vendor price is not a market quote"
+    );
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "DELETE FROM market_quotes WHERE region='NA' AND item='Quoted Item'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let na = book.market_rows("NA").unwrap();
+    let quoted = na.iter().find(|row| row["name"] == "Quoted Item").unwrap();
+    assert_eq!(quoted["id"], 1);
+    assert_eq!(quoted["price"], Value::Null);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE market_quote_details SET payload='not json' WHERE region='NA' AND id=1",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    assert!(
+        book.market_rows("NA").is_err(),
+        "malformed detail fails the snapshot rather than serving a partial cache"
+    );
+    assert!(book.market_rows("AP").is_err());
+}
+
+#[test]
 fn cached_market_writes_round_trip_without_network_or_invented_prices() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("history.sqlite3");
