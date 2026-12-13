@@ -400,8 +400,10 @@ holds only `planner-state.json` — no ledger, quote cache or settings file. The
 fixture has no ledger. The input strip, progress bar, six-column table and four
 detail panels were not visually reviewed on a disposable window; their layout is
 covered by pure rectangle tests, not a screenshot. The Big Drops heat card and
-rarity shelf were reviewed in a 1120 × 720 disposable window; other DPI sizes and
-live BDO were not reviewed. The Imperial table, four recommendation cards and
+rarity shelf were not visually reviewed; their values come from the page model,
+which has pure tests, but the painted shelf has no geometry test. Other DPI
+sizes and live BDO were not reviewed. The Imperial table, four recommendation
+cards and
 selected-box rail were reviewed in a 1120 × 720 disposable window with synthetic
 cached quotes; other DPI sizes, live BDO and an actual in-game delivery count
 remain unreviewed. The Market table, region controls and selected-item rail are not
