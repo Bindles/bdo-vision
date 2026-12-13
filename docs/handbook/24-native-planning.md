@@ -49,8 +49,9 @@ The browser has the same Guru filter and independent saved browser-origin state.
 
 The Rust `vision planner` now has a read-only Imperial page on the same rules.
 It shows both craft types, a 0–3,000 mastery field, the Guru-only filter, four
-buy/craft and in-stock recommendations, the full ranking table with unknown
-stock and price states, the whole-run selected-box detail, and potential daily
+buy/craft and in-stock recommendations, the full ranking table with explicit
+**BUY PROFIT** and **CRAFT PROFIT** headers and unknown stock and price states,
+the cached quote region, the whole-run selected-box detail, and potential daily
 totals from the imported CP. Actual deliveries stay **Not recorded**; no
 delivery ledger exists. The window lists 250 possible boxes for 500 CP and does
 not add network polling or a profile write. See [the native planner contract](37-native-planner.md).

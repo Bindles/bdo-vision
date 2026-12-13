@@ -877,6 +877,21 @@ impl ImperialPage {
         page
     }
 
+    /// Header badge for the cached quote state. The region is named only when
+    /// at least one exact cached quote priced this page.
+    pub fn quote_badge(&self) -> String {
+        if self.quote_error.is_some() {
+            "CACHE ERROR".to_owned()
+        } else if self.quote_count == 0 {
+            "NO QUOTES".to_owned()
+        } else {
+            self.quote_region
+                .as_deref()
+                .map(|region| format!("CACHED · {region}"))
+                .unwrap_or_else(|| "CACHED PRICES".to_owned())
+        }
+    }
+
     /// Build a ready page from the two exact `imperial_ranks` objects. `cp` is
     /// the imported total CP; `None` keeps daily totals unknown. The mastery is
     /// the value the caller used for both reports.
@@ -904,8 +919,12 @@ impl ImperialPage {
         } else if quote_count == 0 {
             "No cached exact market quotes; bought boxes stay unknown. NPC purchases may price some crafts. Potential daily totals are not actual deliveries.".to_owned()
         } else {
+            let region = quote_region
+                .as_deref()
+                .map(|region| format!("{region} "))
+                .unwrap_or_default();
             format!(
-                "{quote_count} cached exact item quotes · potential daily totals, not actual deliveries."
+                "{quote_count} cached {region}exact item quotes · potential daily totals, not actual deliveries."
             )
         };
         let mut page = Self {
@@ -4988,6 +5007,8 @@ mod tests {
         )
         .unwrap();
         assert!(page.state.is_ready());
+        assert_eq!(page.quote_badge(), "CACHED · NA");
+        assert!(page.basis.contains("2 cached NA exact item quotes"));
         assert_eq!(page.daily_boxes, Some(3));
         assert_eq!(page.rank_boxes, 3);
         assert_eq!(page.rows.len(), 2);
@@ -5033,6 +5054,10 @@ mod tests {
         let (cooking, alchemy) = imperial_reports();
         let mut page =
             ImperialPage::from_ranks(&cooking, &alchemy, 0, None, None, 0, None).unwrap();
+        assert_eq!(page.quote_badge(), "NO QUOTES");
+        page.quote_error = Some("quote cache unreadable".to_owned());
+        assert_eq!(page.quote_badge(), "CACHE ERROR");
+        page.quote_error = None;
         assert_eq!(page.daily_boxes, None);
         assert_eq!(page.potential_total(page.best_buy().unwrap()), None);
         assert!(page.basis.contains("not actual deliveries"));

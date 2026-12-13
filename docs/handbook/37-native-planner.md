@@ -221,16 +221,20 @@ the loader thread; Tab leaves the field, and Escape drops the draft. The host
 remembers the craft type, Guru filter, sort and applied mastery across F5 and a
 view switch. It does not save them to the profile.
 
-The table shows the item, whole-run items per box, payout per box, buy profit
-per box, craft profit per box and **BUY STOCK**. **IN STOCK** requires cached
-stock to cover the whole run. **SHORT** means a known stock is too small.
+The header badge names the cached quote region, **CACHED · NA** or
+**CACHED · EU**; it says **NO QUOTES** without a usable quote and **CACHE
+ERROR** when the cache cannot be read. The table shows the item, whole-run
+items per box, payout per box, **BUY PROFIT** per box, **CRAFT PROFIT** per box
+and **BUY STOCK**. A narrow table wraps those headers to two lines. **IN STOCK**
+requires cached stock to cover the whole run. **SHORT** means a known stock is too small.
 **UNKNOWN** means no stock value; it never becomes zero. **UNPRICED** means the
 route has no complete cost. The selected-box rail shows the whole-run quantity
 and boxes, turn-in silver, buy and craft cost, buy and craft profit, buy and
 craft stock states, craft actions, expected surplus and the priced ingredient
-list with quantities, unit prices and stock. A missing price or stock stays
-labelled; it is never a zero. Unknown-price and whole-run states exist for both
-craft types.
+list with quantities, unit prices and stock. At the minimum height the
+selected-box ingredient list scrolls with the mouse wheel; a hint shows the
+remaining inputs. A missing price or stock stays labelled; it is never a zero.
+Unknown-price and whole-run states exist for both craft types.
 
 The delivery panel separates **POTENTIAL DAILY** from **ACTUAL**. Potential is
 the modeled profit at the full `CP ÷ 2` allowance. Actual deliveries are not
@@ -247,8 +251,10 @@ totals unknown. The engine does not add a delivery ledger or infer actual
 deliveries from loot.
 
 The Imperial table, four recommendation cards and selected-box rail were
-reviewed in a 1120 × 720 disposable window with synthetic cached quotes. Other
-DPI sizes, live BDO and an actual in-game delivery count were not reviewed.
+reviewed in disposable windows at 1120 × 720, 1024 × 700 and 1920 × 1080 with
+synthetic cached quotes. Header labels, profit values and stock states stayed
+visible at both review sizes. Other DPI sizes, live BDO and an actual in-game
+delivery count were not reviewed.
 
 ## Market view
 
@@ -460,9 +466,10 @@ covered by pure rectangle tests, not a screenshot. The Big Drops heat card and
 rarity shelf were not visually reviewed; their values come from the page model,
 which has pure tests, but the painted shelf has no geometry test. Other DPI
 sizes and live BDO were not reviewed. The Imperial table, four recommendation
-cards and
-selected-box rail were reviewed in a 1120 × 720 disposable window with synthetic
-cached quotes; other DPI sizes, live BDO and an actual in-game delivery count
+cards and selected-box rail were reviewed in disposable windows at 1120 × 720,
+1024 × 700 and 1920 × 1080 with synthetic cached quotes. Header labels, profit
+values and stock states stayed visible, and the minimum-height rail scrolls its
+ingredient list. Other DPI sizes, live BDO and an actual in-game delivery count
 remain unreviewed. The Market table, region controls and selected-item rail were
 reviewed at 1120 × 720 and 1024 × 700 with a disposable cache, including an
 unknown row and a live Arsha refresh. Other DPI sizes and live BDO were not

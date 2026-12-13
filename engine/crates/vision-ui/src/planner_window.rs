@@ -29,8 +29,8 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, DrawTextW, EndPaint, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect,
     FrameRect, GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, HDC, HFONT, HGDIOBJ,
     HMONITOR, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-    MonitorFromWindow, NULL_PEN, PAINTSTRUCT, Polygon, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    MonitorFromWindow, NULL_PEN, PAINTSTRUCT, Polygon, ScreenToClient, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -136,6 +136,7 @@ pub fn run(source: Arc<dyn PlannerSource>, options: PlannerOptions) -> Result<()
         live_receiver: None,
         has_focus: false,
         wheel_remainder: 0,
+        imperial_detail_scroll: 0,
     };
     unsafe {
         SetWindowLongPtrW(window, GWLP_USERDATA, &mut app as *mut PlannerApp as isize);
@@ -176,6 +177,7 @@ struct PlannerApp {
     live_receiver: Option<Receiver<LiveRefresh>>,
     has_focus: bool,
     wheel_remainder: i16,
+    imperial_detail_scroll: usize,
 }
 
 impl PlannerApp {
@@ -231,6 +233,20 @@ impl PlannerApp {
 
     /// Load the active view. `force` drops an in-flight read when the user
     /// switches views; a plain F5 waits for the current read to finish.
+    /// The selected-box rail scrolls only its ingredient list. At the minimum
+    /// height the rail fits two ingredients; a taller window needs no scroll.
+    fn imperial_detail_max_scroll(&self, layout: &PlannerLayout) -> usize {
+        if layout.detail.height >= 700.0 * self.scale {
+            return 0;
+        }
+        self.model
+            .imperial()
+            .and_then(|page| self.model.selected.and_then(|index| page.rows.get(index)))
+            .and_then(|row| row.craft.as_ref())
+            .map(|craft| craft.ingredients.len().saturating_sub(1))
+            .unwrap_or(0)
+    }
+
     fn start_refresh(&mut self, force: bool) {
         let section = self.model.section;
         // A cache reload that lands after a live result would overwrite the
@@ -368,6 +384,7 @@ impl PlannerApp {
         }
         self.model.cancel_cp_edit();
         self.model.cancel_imperial_edit();
+        self.imperial_detail_scroll = 0;
         self.model.select_section(section);
         self.receiver = None;
         self.start_refresh(true);
@@ -698,11 +715,7 @@ impl PlannerApp {
             PlannerPage::Imperial(page) => (
                 "Imperial",
                 "Cached exact prices, whole-box rankings and potential daily totals.",
-                if page.quote_count == 0 {
-                    "NO QUOTES".to_owned()
-                } else {
-                    "CACHED PRICES".to_owned()
-                },
+                page.quote_badge(),
                 if page.quote_error.is_some() {
                     COLOR_GOLD
                 } else if page.quote_count == 0 {
@@ -869,13 +882,17 @@ impl PlannerApp {
             (layout.header.right() - form.mastery.right() - 12.0 * scale).max(0.0),
             form.mastery.height,
         );
+        let note_text = match page.daily_boxes {
+            Some(boxes) if layout.header.width < 1000.0 * scale => {
+                format!("{boxes} boxes/day possible")
+            }
+            Some(boxes) => {
+                format!("{boxes} boxes/day possible · actual deliveries not recorded")
+            }
+            None => "CP unknown · potential daily total unknown".to_owned(),
+        };
         painter.text(
-            &match page.daily_boxes {
-                Some(boxes) => {
-                    format!("{boxes} boxes/day possible · actual deliveries not recorded")
-                }
-                None => "CP unknown · potential daily total unknown".to_owned(),
-            },
+            &note_text,
             note,
             COLOR_MUTED,
             painter.fonts.small,
@@ -1185,17 +1202,26 @@ impl PlannerApp {
                 );
                 continue;
             };
+            let narrow = card.width < 260.0 * scale;
             painter.text(
                 &pick.name,
                 Rect::new(
                     card.x + 12.0 * scale,
-                    card.y + 24.0 * scale,
+                    card.y + (if narrow { 22.0 } else { 24.0 }) * scale,
                     (card.width - 22.0 * scale).max(0.0),
-                    22.0 * scale,
+                    (if narrow { 28.0 } else { 22.0 }) * scale,
                 ),
                 COLOR_TEXT,
-                painter.fonts.body,
-                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                if narrow {
+                    painter.fonts.small
+                } else {
+                    painter.fonts.body
+                },
+                if narrow {
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK
+                } else {
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS
+                },
             );
             let per_box = format_profit(pick.profit_per_box());
             let total = match page.daily_boxes {
@@ -1214,7 +1240,7 @@ impl PlannerApp {
                 },
                 Rect::new(
                     card.x + 12.0 * scale,
-                    card.y + 48.0 * scale,
+                    card.y + (if narrow { 52.0 } else { 48.0 }) * scale,
                     (card.width - 22.0 * scale).max(0.0),
                     13.0 * scale,
                 ),
@@ -1230,7 +1256,7 @@ impl PlannerApp {
                 &total,
                 Rect::new(
                     card.x + 12.0 * scale,
-                    card.y + 64.0 * scale,
+                    card.y + (if narrow { 68.0 } else { 64.0 }) * scale,
                     (card.width - 22.0 * scale).max(0.0),
                     12.0 * scale,
                 ),
@@ -2279,25 +2305,28 @@ impl PlannerApp {
             COLOR_LINE,
         );
         let columns = imperial_table_columns(layout.table.x, layout.table.width);
-        for (label, column, flags) in [
-            ("ITEM", columns[0], DT_LEFT),
-            ("QTY/BX", columns[1], DT_RIGHT),
-            ("TURN-IN", columns[2], DT_RIGHT),
-            ("BUY/BX", columns[3], DT_RIGHT),
-            ("CRAFT/BX", columns[4], DT_RIGHT),
-            ("BUY STOCK", columns[5], DT_RIGHT),
-        ] {
+        for (index, label) in imperial_table_headers(layout.table.width, scale)
+            .into_iter()
+            .enumerate()
+        {
+            let column = columns[index];
+            let flags = if index == 0 { DT_LEFT } else { DT_RIGHT };
+            let multiline = label.contains('\n');
             painter.text(
                 label,
                 Rect::new(
                     column.0 + 8.0 * scale,
-                    layout.table_header.y,
+                    layout.table_header.y + if multiline { 3.0 * scale } else { 0.0 },
                     (column.1 - 16.0 * scale).max(0.0),
-                    layout.table_header.height,
+                    layout.table_header.height - if multiline { 4.0 * scale } else { 0.0 },
                 ),
                 COLOR_MUTED,
                 painter.fonts.small,
-                flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                if multiline {
+                    flags | DT_WORDBREAK | DT_NOPREFIX
+                } else {
+                    flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS
+                },
             );
         }
         match &page.state {
@@ -2681,7 +2710,11 @@ impl PlannerApp {
             let available = ((layout.detail.bottom() - y) / (32.0 * scale))
                 .floor()
                 .max(0.0) as usize;
-            for ingredient in ingredients.iter().take(available.min(7)) {
+            let shown = available.min(7);
+            let start = self
+                .imperial_detail_scroll
+                .min(ingredients.len().saturating_sub(1));
+            for ingredient in ingredients.iter().skip(start).take(shown) {
                 painter.text(
                     &ingredient.name,
                     Rect::new(x, y, width, 14.0 * scale),
@@ -2714,13 +2747,16 @@ impl PlannerApp {
                 );
                 y += 32.0 * scale;
             }
-            if ingredients.len() > available.min(7) {
+            if ingredients.len() > start + shown {
                 painter.text(
-                    &format!("+ {} more inputs", ingredients.len() - available.min(7)),
+                    &format!(
+                        "+ {} more inputs · scroll",
+                        ingredients.len() - start - shown
+                    ),
                     Rect::new(x, y, width, 14.0 * scale),
                     COLOR_MUTED,
                     painter.fonts.small,
-                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                 );
             }
         }
@@ -3402,6 +3438,7 @@ impl PlannerApp {
                 Some(LRESULT(0))
             }
             WM_SIZE => {
+                self.imperial_detail_scroll = 0;
                 let _ = self.refit(false);
                 unsafe {
                     let _ = InvalidateRect(Some(self.window), None, false);
@@ -3500,6 +3537,7 @@ impl PlannerApp {
                         self.model.clamp_selection();
                     }
                     if filters_changed {
+                        self.imperial_detail_scroll = 0;
                         self.model.remember_imperial_filters();
                         self.model.focus = FocusArea::Rows;
                     }
@@ -3519,6 +3557,7 @@ impl PlannerApp {
                     if let Some(index) =
                         layout.row_at(x, y, self.model.offset, self.model.row_count())
                     {
+                        self.imperial_detail_scroll = 0;
                         self.model.select(index);
                         self.model.focus = FocusArea::Rows;
                         self.model.ensure_visible(layout.visible_rows());
@@ -3556,8 +3595,24 @@ impl PlannerApp {
                     if steps != 0 {
                         self.wheel_remainder -= steps * 120;
                         let layout = self.layout();
-                        self.model
-                            .scroll_by(-(steps as isize) * 3, layout.visible_rows());
+                        let mut point = POINT {
+                            x: (lparam.0 & 0xffff) as u16 as i16 as i32,
+                            y: ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32,
+                        };
+                        unsafe {
+                            let _ = ScreenToClient(self.window, &mut point);
+                        }
+                        if matches!(self.model.page(), PlannerPage::Imperial(_))
+                            && layout.detail.contains(point.x as f32, point.y as f32)
+                        {
+                            let max = self.imperial_detail_max_scroll(&layout) as isize;
+                            self.imperial_detail_scroll =
+                                (self.imperial_detail_scroll as isize - steps as isize)
+                                    .clamp(0, max) as usize;
+                        } else {
+                            self.model
+                                .scroll_by(-(steps as isize) * 3, layout.visible_rows());
+                        }
                         unsafe {
                             let _ = InvalidateRect(Some(self.window), None, false);
                         }
@@ -3567,6 +3622,7 @@ impl PlannerApp {
             }
             WM_KEYDOWN => {
                 let key = wparam.0 as u16;
+                self.imperial_detail_scroll = 0;
                 if self.model.focus == FocusArea::ImperialMastery {
                     let digit = digit_value(key);
                     let mut trace = false;
@@ -4109,7 +4165,31 @@ fn table_columns(origin_x: f32, width: f32) -> [(f32, f32); 4] {
 }
 
 fn imperial_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 6] {
-    columns_with(origin_x, width, [0.27, 0.11, 0.14, 0.16, 0.16, 0.16])
+    columns_with(origin_x, width, [0.20, 0.09, 0.13, 0.18, 0.20, 0.20])
+}
+
+/// Keep the profit labels visible at the minimum window width. A narrow table
+/// uses two-line labels; a wide table keeps one line.
+fn imperial_table_headers(width: f32, scale: f32) -> [&'static str; 6] {
+    if width < 700.0 * scale {
+        [
+            "ITEM",
+            "QTY\nBX",
+            "TURN\nIN",
+            "BUY\nPROFIT",
+            "CRAFT\nPROFIT",
+            "BUY\nSTOCK",
+        ]
+    } else {
+        [
+            "ITEM",
+            "QTY/BX",
+            "TURN-IN",
+            "BUY PROFIT",
+            "CRAFT PROFIT",
+            "BUY STOCK",
+        ]
+    }
 }
 
 fn market_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 5] {
@@ -4288,7 +4368,10 @@ unsafe extern "system" fn wnd_proc(
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_rect, market_table_columns, table_columns};
+    use super::{
+        clamp_rect, imperial_table_columns, imperial_table_headers, market_table_columns,
+        table_columns,
+    };
     use crate::planner::PlannerLayout;
     use windows::Win32::Foundation::RECT;
 
@@ -4300,6 +4383,45 @@ mod tests {
         assert_eq!(columns[2].0, 274.0 + 500.0 * 0.59);
         assert_eq!(columns[3].0, 274.0 + 500.0 * 0.70);
         assert!((columns[3].0 + columns[3].1 - (274.0 + 500.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn imperial_profit_headers_have_room_at_both_review_sizes() {
+        for (width, height) in [(1024.0, 700.0), (1920.0, 1080.0)] {
+            let layout = PlannerLayout::for_size(width, height, 1.0);
+            let columns = imperial_table_columns(layout.table.x, layout.table.width);
+            assert!(
+                columns[0].1 - 16.0 >= 64.0,
+                "item column at {width} is too narrow"
+            );
+            assert!(
+                columns[1].1 - 16.0 >= 20.0,
+                "quantity column at {width} is too narrow"
+            );
+            assert!(
+                columns[2].1 - 16.0 >= 36.0,
+                "turn-in column at {width} is too narrow"
+            );
+            assert!(
+                columns[3].1 - 16.0 >= 60.0,
+                "BUY PROFIT at {width} is too narrow"
+            );
+            assert!(
+                columns[4].1 - 16.0 >= 68.0,
+                "CRAFT PROFIT at {width} is too narrow"
+            );
+            assert!(
+                columns[5].1 - 16.0 >= 64.0,
+                "UNKNOWN and BUY STOCK at {width} are too narrow"
+            );
+            let headers = imperial_table_headers(layout.table.width, 1.0);
+            assert!(headers[3].contains("PROFIT"));
+            assert!(headers[4].contains("PROFIT"));
+            assert!(
+                (columns[5].0 + columns[5].1 - layout.table.right()).abs() < 0.001,
+                "Imperial columns must end at the table edge"
+            );
+        }
     }
 
     #[test]
