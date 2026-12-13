@@ -134,6 +134,51 @@
     ],
     "saved_region": "NA"
   },
+  "browser": {
+    "source": "bdo-market-intelligence.html:craftMarketBaseQuotes",
+    "views": {
+      "NA": {
+        "quotes": [
+          {
+            "id": 1,
+            "name": "Ash Timber",
+            "price": 1250,
+            "marketRegion": "NA",
+            "source": "Arsha Central Market",
+            "price_basis": "market_base",
+            "stock": 9,
+            "trades": 42,
+            "last_sold_price": 1260,
+            "min_price": 1200,
+            "max_price": 1300
+          },
+          {
+            "id": 2,
+            "name": "Iron Ore",
+            "price": 700,
+            "marketRegion": "NA",
+            "source": "Arsha Central Market",
+            "price_basis": "market_base",
+            "trades": 5
+          }
+        ]
+      },
+      "EU": {
+        "quotes": [
+          {
+            "id": 3,
+            "name": "EU Item",
+            "price": 300,
+            "marketRegion": "EU",
+            "source": "Arsha Central Market",
+            "price_basis": "market_base",
+            "stock": 0,
+            "trades": 2
+          }
+        ]
+      }
+    }
+  },
   "views": {
     "NA": {
       "counts": {

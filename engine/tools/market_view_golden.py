@@ -1,10 +1,11 @@
 """Generate the general market-view parity fixture.
 
 The cache is a temporary synthetic database: no profile, loot history or live
-quote is read. Expected prices come from the shipped `PriceBook.all()` view,
-which is the shared Python/browser quote-cache contract. The browser's general
-market workbench searches the live provider index instead, so it is not part of
-this cached-row comparison.
+quote is read. Expected prices come from the shipped `PriceBook.all()` view.
+The browser half runs the shipped `craftMarketBaseQuotes` parser from
+`bdo-market-intelligence.html` on synthetic provider rows, so the common price,
+ID and stock fields are checked on both sides. Browser-only live fields have no
+cache column and stay outside this row comparison.
 
 Run from the repository root:
 
@@ -12,6 +13,7 @@ Run from the repository root:
 """
 import json
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -80,6 +82,35 @@ DETAILS = [
     ),
 ]
 VENDOR = (10, "Vendor Only", 999, STAMP, "https://bdocodex.com/us/item/10/")
+BROWSER_PAYLOADS = {
+    "NA": [
+        {
+            "id": 1,
+            "sid": 0,
+            "name": "Ash Timber",
+            "basePrice": 1250,
+            "currentStock": 9,
+            "totalTrades": 42,
+            "lastSoldPrice": 1260,
+            "priceMin": 1200,
+            "priceMax": 1300,
+        },
+        {"id": 1, "sid": 1, "name": "Ash Timber +1", "basePrice": 9999},
+        {"id": 2, "sid": 0, "name": "Iron Ore", "basePrice": 700, "totalTrades": 5},
+        {"id": 9, "sid": 0, "name": "Unrequested", "basePrice": 42},
+    ],
+    "EU": [
+        {
+            "id": 3,
+            "sid": 0,
+            "name": "EU Item",
+            "basePrice": 300,
+            "currentStock": 0,
+            "totalTrades": 2,
+        }
+    ],
+}
+BROWSER_IDS = {"NA": [1, 2], "EU": [3]}
 
 
 def build_database(path):
@@ -99,6 +130,35 @@ def build_database(path):
                 (region, ident, json.dumps(payload)),
             )
         db.execute("INSERT INTO vendor_quotes VALUES (?,?,?,?,?)", VENDOR)
+
+
+def browser_views():
+    """Run the shipped browser market quote parser on synthetic provider rows."""
+    script = (
+        "const fs=require('fs'),vm=require('vm');"
+        "const html=fs.readFileSync('bdo-market-intelligence.html','utf8');"
+        "const block=html.split('/* OWNED CRAFT_MARKET_DESK_JS START */')[1]"
+        ".split('/* OWNED CRAFT_MARKET_DESK_JS END */')[0];"
+        "const context={console,AbortSignal,setTimeout,clearTimeout,"
+        "fetch:async()=>{throw Error('network disabled')}};"
+        "vm.createContext(context);vm.runInContext(block,context);"
+        "const input=JSON.parse(fs.readFileSync(0,'utf8')),out={};"
+        "for(const [region,spec] of Object.entries(input))"
+        "out[region]=context.craftMarketBaseQuotes(spec.payload,spec.ids,region);"
+        "console.log(JSON.stringify(out));"
+    )
+    request = {
+        region: {"payload": BROWSER_PAYLOADS[region], "ids": BROWSER_IDS[region]}
+        for region in ("NA", "EU")
+    }
+    output = subprocess.check_output(
+        ["node", "-e", script], input=json.dumps(request).encode(), cwd=ROOT
+    )
+    quotes = json.loads(output)
+    return {
+        "source": "bdo-market-intelligence.html:craftMarketBaseQuotes",
+        "views": {region: {"quotes": rows} for region, rows in quotes.items()},
+    }
 
 
 def counts(region):
@@ -146,6 +206,7 @@ def main():
             "vendor": list(VENDOR),
             "saved_region": "NA",
         },
+        "browser": browser_views(),
         "views": views,
     }
     target = ROOT / "engine/crates/vision-planners/tests/fixtures/market-view-golden.json"

@@ -373,17 +373,21 @@ fn seed_market_view(path: &Path, fixture: &Value) {
 }
 
 /// The general cached Market view: the NA/EU row union, quote fields, unknown
-/// states and counts must agree with the shipped `PriceBook.all()` payload that
-/// Python and the browser's cached quote path share. The browser's live market
-/// search is not a cached row view and is deliberately outside this check.
+/// states and counts must agree with the shipped `PriceBook.all()` payload.
+/// The browser's shipped `craftMarketBaseQuotes` parser must produce the same
+/// name, ID, price and stock from the matching synthetic provider rows. Its
+/// trades and price-range fields have no row field and are not invented.
 #[test]
-fn general_market_view_matches_python_cache() {
+fn general_market_view_matches_python_and_browser_quotes() {
     let fixture: Value = serde_json::from_str(MARKET_VIEW).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("history.sqlite3");
     seed_market_view(&path, &fixture);
     let book = PriceBook::open_readonly(&path).unwrap();
-    assert_eq!(book.market_region().unwrap().as_deref(), Some("NA"));
+    assert_eq!(
+        book.market_region().unwrap().as_deref(),
+        fixture["seed"]["saved_region"].as_str()
+    );
 
     for region in ["NA", "EU"] {
         let rows = book.market_rows(region).unwrap();
@@ -471,6 +475,49 @@ fn general_market_view_matches_python_cache() {
                     "{region} {name}: a catalog item without a quote is unknown"
                 );
                 assert_eq!(row["basis"], "unpriced", "{region} {name} unknown basis");
+                assert!(row["stock"].is_null() && row["daily_volume"].is_null());
+                assert_eq!(row["source"], Value::Null);
+                assert_eq!(row["updated_at"], Value::Null);
+                let seed_item = fixture["seed"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item[0].as_str() == Some(region) && item[2].as_str() == Some(name))
+                    .unwrap_or_else(|| panic!("{region} {name}: no catalog seed"));
+                assert_eq!(row["id"], seed_item[1], "{region} {name} catalog id");
+                assert_eq!(
+                    row["category"], seed_item[3],
+                    "{region} {name} catalog category"
+                );
+            }
+        }
+
+        for quote in fixture["browser"]["views"][region]["quotes"]
+            .as_array()
+            .unwrap()
+        {
+            let name = quote["name"].as_str().unwrap();
+            let row = rows
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap_or_else(|| panic!("{region} {name}: browser quote has no row"));
+            assert_eq!(row["id"], quote["id"], "{region} {name} browser id");
+            assert_eq!(
+                row["price"], quote["price"],
+                "{region} {name} browser price"
+            );
+            match quote.get("stock") {
+                Some(stock) => assert_eq!(row["stock"], *stock, "{region} {name} browser stock"),
+                None => assert!(
+                    row["stock"].is_null(),
+                    "{region} {name}: no browser stock must stay unknown"
+                ),
+            }
+            for field in ["trades", "last_sold_price", "min_price", "max_price"] {
+                assert!(
+                    row.get(field).is_none(),
+                    "{region} {name}: the row has no {field} field"
+                );
             }
         }
     }
@@ -482,6 +529,9 @@ fn general_market_view_matches_python_cache() {
         .expect("vendor-only catalog row stays visible");
     assert_eq!(vendor["price"], Value::Null);
     assert_eq!(vendor["source"], Value::Null);
+    assert_eq!(vendor["basis"], "unpriced");
+    assert_eq!(vendor["id"], 10);
+    assert_eq!(vendor["category"], 1);
     let stale = na
         .iter()
         .find(|row| row["name"] == "Stale Detail")
@@ -503,7 +553,10 @@ fn general_market_view_matches_python_cache() {
         .expect("EU quote row");
     assert_eq!(eu_item["stock"], 0, "a known zero stock is not unknown");
     assert!(eu.iter().all(|row| row["name"] != "Ash Timber"));
-    assert_eq!(book.market_region().unwrap().as_deref(), Some("NA"));
+    assert_eq!(
+        book.market_region().unwrap().as_deref(),
+        fixture["seed"]["saved_region"].as_str()
+    );
 }
 
 fn json_enhance_31() -> Value {
