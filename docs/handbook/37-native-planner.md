@@ -264,6 +264,27 @@ region. It does not fetch new provider prices; the browser's own explicit
 market refresh remains the live-quote path. The button and key are therefore
 labelled as cache actions, not as a live market update.
 
+### Parity and refresh scope
+
+`fixtures/market-view-golden.json` comes from
+`engine/tools/market_view_golden.py`. It seeds a synthetic NA/EU cache and
+records `PriceBook.all()`, the shared Python quote-cache view. The parity test
+replays that seed through `PriceBook::market_rows` and compares the row union,
+IDs, prices, stock, cached daily volume, source, timestamp, basis and the
+priced/unknown counts. It also pins these boundaries: a catalog item without a
+quote stays **UNKNOWN**, a quote without a catalog ID stays visible with an
+absent ID, an NPC vendor value is not a Central Market price, and a detail
+stored under another ID does not decorate a row. The browser's market workbench
+searches live provider data, so it is not a cached row view and this check does
+not compare its search results.
+
+**Decision:** live provider refresh is out of scope for the native Market view.
+The native planner reads the shared SQLite cache and adds no second network
+client, refresh policy or quote writer. The browser's explicit market refresh
+remains the only live path until the cutover. **RELOAD CACHE** and R stay cache
+actions. If the native app later owns the cache writer, a refresh can be ported
+together with its timeout, error and freshness surface; that is not P7-7 work.
+
 The table shows the item, unit price, stock, cached daily volume and updated
 time. The selected-item rail shows its exact item ID when one exists, category,
 price, stock, volume, update time, basis and source. Missing price, stock,
