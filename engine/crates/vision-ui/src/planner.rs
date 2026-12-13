@@ -3546,6 +3546,32 @@ pub fn format_recorded(at: &str) -> String {
     }
 }
 
+/// Compact cached-market timestamp: `MM-DD HH:MM` for an ISO value, otherwise
+/// the existing readable value. A missing timestamp is never filled in.
+pub fn format_market_time(at: &str) -> String {
+    let text = format_recorded(at);
+    let bytes = text.as_bytes();
+    if bytes.len() >= 16 && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b' ' {
+        if let Some(short) = text.get(5..16) {
+            return short.to_owned();
+        }
+    }
+    text
+}
+
+/// Detail-rail timestamp: `YYYY-MM-DD HH:MM` for an ISO value. The rail has
+/// room for the year, so it keeps the date context that the table drops.
+pub fn format_market_detail_time(at: &str) -> String {
+    let text = format_recorded(at);
+    let bytes = text.as_bytes();
+    if bytes.len() >= 16 && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b' ' {
+        if let Some(full) = text.get(0..16) {
+            return full.to_owned();
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3621,6 +3647,23 @@ mod tests {
         assert_eq!(
             format_recorded("2026-12-09T10:03:00.250Z"),
             "2026-12-09 10:03:00Z"
+        );
+    }
+
+    #[test]
+    fn market_timestamps_stay_compact() {
+        assert_eq!(
+            format_market_time("2026-12-13T12:00:00+00:00"),
+            "12-13 12:00"
+        );
+        assert_eq!(
+            format_market_detail_time("2026-12-13T12:00:00+00:00"),
+            "2026-12-13 12:00"
+        );
+        assert_eq!(format_market_time("not a timestamp"), "not a timestamp");
+        assert_eq!(
+            format_market_detail_time("not a timestamp"),
+            "not a timestamp"
         );
     }
 

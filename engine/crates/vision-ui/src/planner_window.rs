@@ -10,8 +10,9 @@ use crate::planner::{
     CP_PRESETS, CpCount, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, ImperialKind,
     ImperialOption, ImperialPage, ImperialSort, PageState, PlannerLayout, PlannerModel,
     PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count, format_cp,
-    format_heat_note, format_mixed_plan, format_money, format_observed, format_payback,
-    format_profit, format_recorded, format_route, format_silver,
+    format_heat_note, format_market_detail_time, format_market_time, format_mixed_plan,
+    format_money, format_observed, format_payback, format_profit, format_recorded, format_route,
+    format_silver,
 };
 use std::mem::size_of;
 use std::sync::Arc;
@@ -1758,7 +1759,7 @@ impl PlannerApp {
             ("ITEM", columns[0], DT_LEFT),
             ("PRICE", columns[1], DT_RIGHT),
             ("STOCK", columns[2], DT_RIGHT),
-            ("DAILY VOLUME", columns[3], DT_RIGHT),
+            ("VOLUME", columns[3], DT_RIGHT),
             ("UPDATED", columns[4], DT_RIGHT),
         ] {
             painter.text(
@@ -1881,7 +1882,7 @@ impl PlannerApp {
             let updated = row
                 .updated_at
                 .as_deref()
-                .map(format_recorded)
+                .map(format_market_time)
                 .unwrap_or_else(|| "—".to_owned());
             let cells = [
                 (row.name.clone(), columns[0], DT_LEFT, COLOR_TEXT),
@@ -2046,7 +2047,7 @@ impl PlannerApp {
                 "Updated",
                 row.updated_at
                     .as_deref()
-                    .map(format_recorded)
+                    .map(format_market_detail_time)
                     .unwrap_or_else(|| "Never".to_owned()),
             ),
             ("Basis", row.basis.clone()),
@@ -3965,7 +3966,7 @@ fn imperial_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 6] {
 }
 
 fn market_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 5] {
-    columns_with(origin_x, width, [0.37, 0.16, 0.14, 0.15, 0.18])
+    columns_with(origin_x, width, [0.34, 0.16, 0.13, 0.15, 0.22])
 }
 
 fn format_volume(value: Option<f64>) -> String {
@@ -4140,7 +4141,8 @@ unsafe extern "system" fn wnd_proc(
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_rect, table_columns};
+    use super::{clamp_rect, market_table_columns, table_columns};
+    use crate::planner::PlannerLayout;
     use windows::Win32::Foundation::RECT;
 
     #[test]
@@ -4151,6 +4153,30 @@ mod tests {
         assert_eq!(columns[2].0, 274.0 + 500.0 * 0.59);
         assert_eq!(columns[3].0, 274.0 + 500.0 * 0.70);
         assert!((columns[3].0 + columns[3].1 - (274.0 + 500.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn market_columns_keep_the_compact_text_visible() {
+        for (width, height) in [(1024.0, 700.0), (1120.0, 720.0)] {
+            let layout = PlannerLayout::for_size(width, height, 1.0);
+            let columns = market_table_columns(layout.table.x, layout.table.width);
+            assert!(
+                columns[0].1 - 16.0 >= 120.0,
+                "item column at {width} is too narrow"
+            );
+            assert!(
+                columns[3].1 - 16.0 >= 44.0,
+                "volume column at {width} is too narrow"
+            );
+            assert!(
+                columns[4].1 - 16.0 >= 76.0,
+                "updated column at {width} is too narrow"
+            );
+            assert!(
+                (columns[4].0 + columns[4].1 - layout.table.right()).abs() < 0.001,
+                "market columns must end at the table edge"
+            );
+        }
     }
 
     #[test]
