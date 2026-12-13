@@ -160,6 +160,75 @@
   },
   "browser": {
     "source": "bdo-market-intelligence.html:craftMarketBaseQuotes",
+    "payloads": {
+      "NA": {
+        "ids": [
+          1,
+          2,
+          20
+        ],
+        "rows": [
+          {
+            "id": 1,
+            "sid": 0,
+            "name": "Ash Timber",
+            "basePrice": 1250,
+            "currentStock": 9,
+            "totalTrades": 42,
+            "lastSoldPrice": 1260,
+            "priceMin": 1200,
+            "priceMax": 1300
+          },
+          {
+            "id": 1,
+            "sid": 1,
+            "name": "Ash Timber +1",
+            "basePrice": 9999
+          },
+          {
+            "id": 2,
+            "sid": 0,
+            "name": "Iron Ore",
+            "basePrice": 700,
+            "totalTrades": 5
+          },
+          {
+            "id": 9,
+            "sid": 0,
+            "name": "Unrequested",
+            "basePrice": 42
+          },
+          {
+            "id": 20,
+            "sid": 0,
+            "name": "Shared Item",
+            "basePrice": 1111
+          }
+        ]
+      },
+      "EU": {
+        "ids": [
+          3,
+          20
+        ],
+        "rows": [
+          {
+            "id": 3,
+            "sid": 0,
+            "name": "EU Item",
+            "basePrice": 300,
+            "currentStock": 0,
+            "totalTrades": 2
+          },
+          {
+            "id": 20,
+            "sid": 0,
+            "name": "Shared Item",
+            "basePrice": 2222
+          }
+        ]
+      }
+    },
     "views": {
       "NA": {
         "quotes": [

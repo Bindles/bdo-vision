@@ -179,7 +179,7 @@ pub fn store_quotes(
 #[cfg(test)]
 mod tests {
     use super::{collect_quotes, fetch_quotes};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
@@ -225,6 +225,51 @@ mod tests {
     fn an_invalid_region_is_rejected_before_any_request() {
         assert!(fetch_quotes("AP", &[4601]).is_err());
         assert!(fetch_quotes("NA", &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn native_live_parser_matches_the_browser_base_quote_parser() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../vision-planners/tests/fixtures/market-view-golden.json"
+        ))
+        .unwrap();
+        for region in ["NA", "EU"] {
+            let spec = &fixture["browser"]["payloads"][region];
+            let ids = spec["ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_i64().unwrap())
+                .collect::<BTreeSet<_>>();
+            let mut native = BTreeMap::new();
+            collect_quotes(&spec["rows"], &ids, &mut native);
+            let browser = fixture["browser"]["views"][region]["quotes"]
+                .as_array()
+                .unwrap();
+            assert_eq!(native.len(), browser.len(), "{region} quote count");
+            for expected in browser {
+                let id = expected["id"].as_i64().unwrap();
+                let quote = native
+                    .get(&id)
+                    .unwrap_or_else(|| panic!("{region} missing native quote {id}"));
+                assert_eq!(quote["name"], expected["name"], "{region} {id} name");
+                assert_eq!(quote["price"], expected["price"], "{region} {id} price");
+                for field in [
+                    "stock",
+                    "trades",
+                    "last_sold_price",
+                    "last_sold_at",
+                    "min_price",
+                    "max_price",
+                ] {
+                    assert_eq!(
+                        quote.get(field),
+                        expected.get(field),
+                        "{region} {id} {field}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

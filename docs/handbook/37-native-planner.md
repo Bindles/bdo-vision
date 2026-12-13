@@ -288,7 +288,10 @@ test replays that seed through `PriceBook::market_rows` and compares the row
 union, IDs, prices, stock, cached daily volume, source, timestamp, basis and the
 priced/unknown counts. It checks that the browser parser agrees on name, ID,
 price and stock, and that browser-only live fields (trades, last sale, price
-range) do not appear in a row. It also pins these boundaries: a catalog item
+range) do not appear in a row. The fixture also keeps the raw provider rows;
+the native live collector reads those rows and must return the same name, ID,
+price, stock, trades, last sale and price-range fields as the browser parser. It
+also pins these boundaries: a catalog item
 without a quote stays **UNKNOWN**, a quote without a catalog ID stays visible
 with an absent ID, an NPC vendor value is not a Central Market price, and a
 detail stored under another ID does not decorate a row. A unique NA or EU name
@@ -310,7 +313,9 @@ item, the base
 or non-integer price is not written, so an unknown price stays unknown. The
 cached row union is unchanged: a catalog item without a quote stays **UNKNOWN**,
 and a quote without stock keeps stock **UNKNOWN**. The refresh is never
-automatic; it runs only on the button or L. **RELOAD CACHE** and R stay local
+automatic; it runs only on the button or L. A quote-only row has no exact
+catalog ID, so the live action cannot request it; a later Reload shows a quote
+that the browser wrote for it. **RELOAD CACHE** and R stay local
 cache actions. The browser and Python live paths are unchanged.
 
 The table shows the item, unit price, stock, cached daily volume and updated

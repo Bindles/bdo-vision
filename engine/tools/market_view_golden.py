@@ -4,10 +4,11 @@ The cache is a temporary synthetic database: no profile, loot history or live
 quote is read. Expected prices come from the shipped `PriceBook.all()` view.
 The browser half runs the shipped `craftMarketBaseQuotes` parser from
 `bdo-market-intelligence.html` on synthetic provider rows, so the common price,
-ID and stock fields are checked on both sides. Browser-only live fields have no
-cache column and stay outside this row comparison. The fixture also records the
-shipped Python failure for a malformed detail and the rows Python still reads
-from the other region.
+ID and stock fields are checked on both sides. The raw provider rows are kept
+so the native live collector can be checked against the browser parser.
+Browser-only live fields have no cache column and stay outside this row
+comparison. The fixture also records the shipped Python failure for a malformed
+detail and the rows Python still reads from the other region.
 
 Run from the repository root:
 
@@ -166,6 +167,10 @@ def browser_views():
     quotes = json.loads(output)
     return {
         "source": "bdo-market-intelligence.html:craftMarketBaseQuotes",
+        "payloads": {
+            region: {"ids": BROWSER_IDS[region], "rows": BROWSER_PAYLOADS[region]}
+            for region in ("NA", "EU")
+        },
         "views": {region: {"quotes": rows} for region, rows in quotes.items()},
     }
 
