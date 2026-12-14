@@ -1,4 +1,26 @@
-# BDO Vision · current test candidate 1.13.0-rc.44
+# BDO Vision 3.0 — Command Center
+
+**3.0.1** is the hardening patch for the 3.0 Command Center: atomic settings,
+staged verified backups with retention, no profile path in the bridge health
+response, and SQLite busy timeouts. **3.0** adds the native Command Center for today, trends, goals, streaks, reader
+health and private weekly recaps, plus a **Ctrl+K** command palette. It is the
+same protected profile, capture contract and local planner; no automated
+input, no cloud upload and no new OCR loop. See [the 3.0 release notes](docs/V3-RELEASE.md)
+and [measured performance](docs/V3-PERFORMANCE.md).
+
+**Light by design.** The Command Center, command palette and session view avoid
+work the screen does not need. On a disposable 100,000-row profile, a cold
+overview measured about **13.5 ms** and a warm cache hit about **0.1 ms**. Recent
+sessions measured about **13.6 ms** instead of the 2.1 s full-summary path. A
+prepared 5,000-command palette search measured about **6.1 ms** after a 40 ms
+build. On the mapped Tk page, a realistic warm refresh took **5.8 ms** and the
+worst-case 100,000-member stress refresh took **24.6 ms** warm. The gain comes
+from smaller indexes, a revision-aware cache, a lean SQL projection, prepare-once
+palette data, bounded reader windows and an opt-in silver goal. No new OCR loop,
+cloud upload, background service or gameplay input was added. Read [how and why it
+stays light](https://bindlez.github.io/bdo-vision-project-paper.html#27-why-the-command-center-stays-light)
+or the [full measurements and limits](docs/V3-PERFORMANCE.md). These are local
+timings, not an FPS or other-PC guarantee.
 
 The dock keeps live loot, guild quest and timing in one compact window. Use
 **Craft** for recipe packing and **Grind** for sessions. **Apps** gives direct

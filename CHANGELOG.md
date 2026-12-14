@@ -1,3 +1,41 @@
+## 3.0.1 — Hardening and reliability
+
+- Settings, runtime identity and reader-status exports now use atomic replace
+  writes, so a crash cannot leave a truncated preference file.
+- Startup backups run before the window opens (about 15 ms on the real
+  19k-row profile and 748 ms at 100k rows), stage in a hidden folder, verify the
+  SQLite source and destination, and automatically retain only the newest eight
+  startup backups. An unchanged profile is skipped on repeat launch; a changed
+  history or settings file triggers a fresh copy. Manual backups are never pruned.
+- The local bridge no longer exposes the absolute profile path. `/health`
+  publishes a stable profile fingerprint, and window restoration checks that
+  fingerprint before accepting a runtime-status file.
+- Added local-only response hardening headers and SQLite busy timeouts for the
+  ledger and price book. No new capture, OCR, network or polling loop.
+- Added atomic-state, backup-retention, profile-identity and obsolete-path
+  regressions.
+
+## 3.0.0 — Command Center
+
+- Added the native Command Center: today, 14-day trend, hourly capture heat,
+  current/best streak, best day, top items, recent sessions and local goals.
+- Added Ctrl+K command palette for navigation, actions, sessions and this week's
+  recorded items, with keyboard selection and inline action errors.
+- Added weekly-unit and silver goals with persisted local progress and explicit
+  streak semantics.
+- Added rolling reader/gap performance measurements and local health guards from
+  the existing scan loop; no additional OCR pass.
+- Added private Markdown/JSON weekly recap export and clipboard copy. Reports use
+  accepted rows only, exclude paths/captures, and write atomically.
+- Added additive analytics indexes, one-pass streak aggregation, SQLite
+  aggregates and a revision-aware cache. `python dev.py bench` measures the
+  100k-row path; the local cold overview is about 13.5 ms and warm reads about
+  0.1 ms. Recent sessions use a lean projection (about 13.6 ms instead of the
+  2.1 s full summary), and prepared 5,000-command palette search takes about 6 ms
+  after a 40 ms build. See [measured performance](docs/V3-PERFORMANCE.md).
+- Preserved the existing profile schema, `/durability`, sharing, backups,
+  capture controls and all previous desktop/planner features.
+
 ## 1.13.0-rc.44 — Compact dock refresh
 
 - Refined the existing Grind and Craft dock with graphite cards, clear state

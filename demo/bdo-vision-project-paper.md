@@ -2,7 +2,7 @@
 
 ## A BDO Vision engineering field paper
 
-November 2, 2026 · Living project report · Editable Markdown source
+December 14, 2026 · Living project report · Editable Markdown source
 
 **Narrative disclosure:** The first-person narrator is a fictional learning human,
 as requested by the project's owner. This is a literary frame around actual design
@@ -428,9 +428,58 @@ The engineering habit I learned is to stop work when the evidence is sufficient,
 stop readers when the product no longer needs them, and stop the interface from
 claiming more than the data can support.
 
+## 27. Why the Command Center stays light
+
+A dashboard is dangerous when it asks for a new background loop. I wanted the
+Command Center to summarize recorded history without competing with the game.
+The promise is narrow: read accepted local rows, reuse the existing tick, and
+stop when the page is hidden. No new OCR pass, cloud upload, gameplay input or
+background service is part of it.
+
+The first 100,000-row version could still feel heavy. Opening the recent-session
+list called `GrindTracker.summaries()`, which loaded every member row and valued
+every item. One active session took about 2.3 seconds to summarize, even though
+the dashboard displayed only three small columns. The command palette rebuilt
+normalization and masks for 5,000 commands on every query; a one-shot search took
+about 53 ms. The app did not need all that work per keystroke.
+
+The correction was not a faster computer. It was refusing work the screen did
+not need:
+
+- The dashboard uses a lean SQL projection for five recent rows: spot, observed
+  time and units. At 100,000 rows it measured about 13.6 ms instead of 2.1
+  seconds for the full summary.
+- The palette prepares titles, keywords and character masks once when it opens.
+  Prepared search measured about 6 ms after a 40 ms build. A query rejects a
+  field when a query character cannot occur there. A local check without those
+  masks took about 26–65 ms instead of 5–6 ms, so the cheap rejection stayed.
+- Two SQLite indexes serve the date, top-item, hourly and lifetime queries.
+  Three narrow indexes that were unused or slower were removed. The overview runs
+  as SQL aggregates and caches by ledger revision. A cold overview measured
+  about 13.5 ms on 100,000 rows; a warm hit about 0.1 ms.
+- Reader and capture-gap timings live in fixed-size windows. Recording 100,000
+  readings stays bounded. The silver goal loads prices and scans the week only
+  when the goal is above zero.
+- The Command Center uses the existing Insights tick, refreshes only while its
+  page is visible, and keeps its two-second gate.
+
+The mapped Tk profile keeps the claim honest. On a disposable 100,000-row
+profile, a realistic 3,000-member hour had a 5.8 ms warm refresh. The worst-case
+100,000-member session had a 19.1 ms session query and a 24.6 ms warm refresh;
+both stay far below the two-second budget. These are local Python 3.14 and
+SQLite measurements, not FPS, total memory, OCR accuracy or a promise for another
+PC. The page still reads only accepted rows and keeps unknown prices unknown.
+
+Why does this matter? Because a companion should be quiet. The best optimization
+is to ask for fewer rows, copy fewer results and run the same work less often.
+Reproduce the figures with `python dev.py bench` and
+`python dev.py profile-center`; the full tables and scope are in
+[Measured performance](https://github.com/bindlez/bdo-vision/blob/vision-workspace-rc45/docs/V3-PERFORMANCE.md).
+
 ## Sources and reproducibility
 
 - [Project source and developer handbook](https://github.com/bindlez/bdo-vision/tree/gear-planner): production modules, tests, builders and editable documentation.
+- [Measured performance](https://github.com/bindlez/bdo-vision/blob/vision-workspace-rc45/docs/V3-PERFORMANCE.md): disposable 100,000-row benchmark and mapped Tk profile behind section 27.
 - [BDolytics crafting reference](https://bdolytics.com/en/crafting?category=alchemy): public calculator controls and factual recipe/model data; original Vision implementation.
 - [Public recipe data](https://bdolytics.com/api/trpc/calculator.getCraftingRecipes), [material groups](https://bdolytics.com/api/trpc/calculator.getMaterialGroups), [cooking mastery](https://bdolytics.com/api/trpc/calculator.getMasteryCooking), [alchemy mastery](https://bdolytics.com/api/trpc/calculator.getMasteryAlchemy), [processing mastery](https://bdolytics.com/api/trpc/calculator.getMasteryProcessing): checked November 2, 2026; response hashes recorded in the catalog provenance file.
 - [Arsha API](https://api.arsha.io/): public regional market quotes; exact price basis and timestamps remain part of each snapshot.

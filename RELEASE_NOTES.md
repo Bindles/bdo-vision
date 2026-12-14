@@ -1,3 +1,46 @@
+# 3.0.1 — Hardening and reliability
+
+- Atomic settings and runtime-status writes preserve the previous file if a
+  save is interrupted.
+- Startup backups stage safely before the window opens, verify both sides of the
+  SQLite copy, and keep only the newest eight automatic startup copies. At 100k
+  rows the verified copy measured 748 ms; the real 19k-row profile measured
+  about 15 ms. An unchanged profile is skipped on the next launch; a changed
+  history or settings file triggers a fresh verified copy. Manual backups remain
+  untouched.
+- `/health` no longer exposes the absolute profile path; a stable profile
+  fingerprint is used for same-profile window restoration.
+- Added response-hardening headers, SQLite busy timeouts, backup-retention tests
+  and a regression proving old runtime-status files cannot target another
+  profile.
+- No new OCR pass, capture loop, network service or gameplay input.
+- Windows package: `dist/BDO-Vision-3.0.1-Windows.zip` with an adjacent
+  `.sha256` sidecar. The extracted package self-check passes from an isolated
+  profile; live BDO acceptance remains manual.
+
+# 3.0.0 — Command Center
+
+- The new Command Center shows today, a 14-day trend, hourly capture heat,
+  current/best streaks, best day, top items and recent sessions in one workspace.
+- Press Ctrl+K for a local command palette covering pages, actions, sessions and
+  every recorded item name in accepted history. No mouse required.
+- Set daily/weekly unit and silver goals. Streaks and goals are local preferences;
+  a missed read remains unknown.
+- The existing scan loop now feeds bounded reader and capture-gap measurements to
+  a visible health panel. No extra OCR pass is added.
+- Export a private Markdown/JSON weekly recap or copy it to the clipboard. Reports
+  contain accepted aggregates only and never upload or include profile paths.
+- Indexed SQLite aggregates and a revision-aware cache keep the 100k-row
+  Command Center path near 13.5 ms cold and about 0.1 ms warm in the local
+  benchmark (`python dev.py bench`). The prepared palette search is about 6 ms
+  after its build, and the lean recent-session projection is about 13.6 ms
+  instead of the 2.1 s full-summary path. See [measured performance](docs/V3-PERFORMANCE.md).
+- This is a desktop release, not a new OCR accuracy claim. Live BDO acceptance
+  remains manual; the Rust P1 engine remains a preview.
+- Windows package: `dist/BDO-Vision-3.0.0-Windows.zip` (24 MB, SHA-256 in the
+  adjacent `.sha256` file). It was built but not launched during the release
+  check; keep the previous release folder for rollback.
+
 # 1.13.0-rc.44 — Compact dock refresh
 
 - The full Vision dock pairs a graphite surface and violet-to-teal edge with two metric cards, a readable state strip and dedicated rows for loot, guild quest and time.
