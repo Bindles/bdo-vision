@@ -32,6 +32,7 @@ Read [the architecture](02-architecture.md), then [the editing map](03-editing-m
 | `python dev.py test` | All Python regression modules, isolated per module. |
 | `python dev.py test tool_reader guild_quest` | Only those modules, still isolated. |
 | `python dev.py check` | Full Python tests, actual planner JavaScript, gear rules, rendering safety, compilation and handbook links. |
+| `python dev.py bench` | Disposable 100,000-row 3.0 analytics and command-search benchmark; no real profile access. |
 | `python dev.py docs` | Build this offline website, search index and line-linked source atlas. |
 
 No Node package installation or web server is needed for this handbook. Open `build/developer-handbook/index.html`. The launcher `DEVELOPER-HANDBOOK.bat` builds and opens it. The website is generated: edit the Markdown under `docs/handbook`, not the output HTML.

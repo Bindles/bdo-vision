@@ -1,11 +1,12 @@
-# 37 · Native planner host, Big Drops, CP, Imperial and Market views
+# 37 · Native planner host, Big Drops, CP, Imperial, Market and Fairy views
 
 `vision planner` opens the first native planner surface in the Rust engine. Its
 views are **Big Drops** (read-only), **CP Intelligence** (the imported plan,
 cached market quotes and local target and count inputs), **Imperial** (cached
-exact prices, buy/craft rankings and potential delivery totals) and **Market**
+exact prices, buy/craft rankings and potential delivery totals), **Market**
 (region-scoped cached quotes with unknown-price states and an explicit cache
-reload). It is a preview, not the production planner: the Python app and the
+reload) and **Fairy Codex** (the bundled treasure catalog plus accepted recorded
+treasure-family finds). It is a preview, not the production planner: the Python app and the
 browser planner remain the shipped UI, and the engine is not the release binary.
 
 ## Ownership
@@ -14,16 +15,17 @@ browser planner remain the shipped UI, and the engine is not the release binary.
 | --- | --- |
 | `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, and Market rows with region and unknown states), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
 | `engine/crates/vision-ui/src/planner_window.rs` | The Win32 window, GDI drawing, keyboard and mouse input, focus, scrolling and DPI changes. |
-| `engine/crates/vision-planners/src/profile.rs` | The shared read-only journal and Big Drops snapshot projection, plus the in-memory snapshot cache. |
+| `engine/crates/vision-planners/src/profile.rs` | The shared read-only journal, Big Drops snapshot projection, grouped treasure totals and the in-memory snapshot cache. |
+| `engine/crates/vision-planners/src/fairy.rs` | Fairy catalog name matching, run receipts and the recorded treasure-family filter used by the desk. |
 | `engine/crates/vision-planners/src/browser_state.rs` | Sanitizes browser `localStorage` and the combined planner-state export. |
 | `engine/crates/vision-planners/src/native_state.rs` | The bounded, atomic `planner-state.json` reader and writer. |
-| `engine/crates/vision-cli/src/planner.rs` | Supplies all four pages to the host and owns the `vision planner` command; it reads `planner-state.json` and the cached market quote tables for CP, Imperial and Market. |
+| `engine/crates/vision-cli/src/planner.rs` | Supplies all five pages to the host and owns the `vision planner` command; it reads `planner-state.json`, the cached market quote tables and grouped accepted loot for CP, Imperial, Market and Fairy. |
 | `engine/crates/vision-cli/src/state_import.rs` | Owns `vision import-state` and its dry-run report. |
 
-The host shell is shared and has four page types today. A new native view needs
+The host shell is shared and has five page types today. A new native view needs
 a page type, a `PlannerSource` method, a layout region and a paint branch, not
 only a `PlannerSection` variant. The views are Big Drops, CP Intelligence,
-Imperial and Market. CP and Imperial input edits are page state; they are never
+Imperial, Market and Fairy Codex. CP and Imperial input edits are page state; they are never
 a profile write. Market region browsing and cache reload are local page state
 and read only the existing cache. The explicit **REFRESH QUOTES** action is the
 one live path: it asks Arsha for the visible cached IDs and writes only the
@@ -333,12 +335,37 @@ unavailable instead of showing a partial cache as complete. The view writes no
 ledger, settings or planner-state row; a live refresh writes only
 `market_quotes`, `market_items` and `market_quote_details` after a profile lock.
 
+## Fairy view
+
+The **Fairy Codex** rail entry shows the 12 treasures in the bundled
+`desktop/assets/fairy-catalog.json`. It is a read-only catalog: the table lists
+the treasure, rarity and part count; the detail rail shows the tag, benefit,
+description, and each listed part with its source on a separate line. Nothing is
+written to the Fairy vault, the ledger or planner state.
+
+Below the parts, the detail list shows accepted loot grouped by exact item and
+filtered through the shared Big Drops **Treasure** catalog. It is an observation
+list, not a collection or ownership record; the detail says **Observations, not
+verified ownership** and that identical map, compass and telescope text cannot
+identify a specific piece. A missing ledger shows the catalog with
+**No profile ledger yet; recorded finds are empty.** An unreadable ledger shows
+**Recorded finds unavailable** and still shows the catalog. The two cases are
+not zero and are not hidden. The list caps at the shared 10 recorded treasure
+families and keeps the Python Fairy desk order.
+
+At the minimum window height the fixed benefit block leaves room for part and
+find rows; the lower list scrolls with the mouse wheel and shows its position.
+The eight-part ring uses two pages there; its part sources remain readable.
+The wheel does not change the selected treasure. F5 re-reads the ledger and
+catalog; the catalog itself is immutable. The source query creates no table and
+changes no row.
+
 ## Host contract
 
-- **Navigation:** four rail entries, **Big Drops**, **CP Intelligence**,
-  **Imperial** and **Market**. A click or Up/Down and Home/End switch views while
-  the rail has focus. The browser planner remains the path for views that are
-  not ported.
+- **Navigation:** five rail entries, **Big Drops**, **CP Intelligence**,
+  **Imperial**, **Market** and **Fairy Codex**. A click or Up/Down and Home/End
+  switch views while the rail has focus. The browser planner remains the path for
+  views that are not ported.
 - **Table:** Big Drops is newest first, with three summary cards and a detail
   rail. The first card is heat with its score, short note and a 0–100 bar; the
   other two are lifetime events and units. A row shows its item, category,
@@ -359,7 +386,9 @@ ledger, settings or planner-state row; a live refresh writes only
   buy, buy in stock, craft and craft in stock, with the potential daily total.
   The Market table lists the item, price, stock, daily volume and update time;
   the detail rail shows identity, basis and source. NA/EU chips, a Reload cache
-  button and a Refresh quotes button sit in the header.
+  button and a Refresh quotes button sit in the header. The Fairy table lists
+  the treasure, rarity and part count; the detail rail separates catalog parts
+  from the recorded observation list.
 - **Unknown data:** a missing value shows `Unpriced`, a missing count shows `—`,
   and a missing time shows `Not captured`. A malformed journal is unavailable,
   not a smaller journal. A quote table that cannot be read leaves CP prices
@@ -372,7 +401,9 @@ ledger, settings or planner-state row; a live refresh writes only
   into zero cash or zero break-even. Imperial keeps unknown stock, unknown buy cost
   and unknown craft cost distinct; actual deliveries show **Not recorded**.
   Market keeps an unknown price and an unknown stock distinct from zero, and a
-  catalog item without a quote stays visible.
+  catalog item without a quote stays visible. Fairy keeps a missing ledger and
+  an unreadable ledger distinct from an empty recorded-find list, and never
+  labels an observation as owned.
 - **Keyboard:** Up/Down, Home/End, PageUp/PageDown, F5, Tab and Esc. When the
   rail has focus, Up/Down and Home/End switch views; otherwise they move the
   row selection. The focus ring shows only while the window has keyboard focus.
@@ -382,12 +413,15 @@ ledger, settings or planner-state row; a live refresh writes only
   caret, Enter applies, and Escape drops the draft. On the Imperial table, C
   selects Cooking, A selects Alchemy, G toggles Guru-only, and S toggles the
   buy/craft sort. On the Market table, N selects NA, E selects EU, R reloads
-  the local cache and L refreshes live quotes.
+  the local cache and L refreshes live quotes. On the Fairy table, Home/End and
+  Up/Down select a treasure; the mouse wheel over the detail rail scrolls its
+  part and recorded-find list.
 - **DPI:** per-monitor v2 awareness, an arrow cursor, and a minimum size of
   1024 × 700 logical pixels. The first window and the minimum are clamped to the
   monitor work area. If the DPI-scaled design does not fit there, the whole
   design scales down until it fits; fonts are rebuilt when that scale changes.
-- **Wheel:** a 120-unit wheel step scrolls three rows. Fractional trackpad and
+- **Wheel:** a 120-unit wheel step scrolls three rows, or three detail lines
+  over the Imperial ingredient or Fairy part/find rail. Fractional trackpad and
   precision-wheel steps are collected until they make one full step.
 - **Work:** the message loop never reads SQLite, `planner-state.json` or OCR.
   One background loader runs a read-only source at a time; F5 is ignored while
@@ -397,7 +431,8 @@ ledger, settings or planner-state row; a live refresh writes only
   state: they survive F5 in this window but are not saved and are lost on close.
   Market region browsing and cache reloads are also local and are not saved. A
   live refresh writes only the quote cache after a profile lock and does not
-  change the saved region.
+  change the saved region. The Fairy catalog is immutable and its source only
+  reads grouped loot rows; its detail scroll is window state.
 
 ## Checks
 
@@ -418,6 +453,9 @@ leftovers and missing-curve state, target progress, the stock-cover split, the
 route quantities, the mixed whole-batch allocation, lowest-cash order, unknown
 stock and unpriced cash, the target payback state, selection, scrolling, the
 input draft and bounds, focus order, target presets and layout at scaled sizes.
+Fairy tests parse array and object parts, skip unnamed parts, reject an empty or
+nameless catalog, keep positive finds only, and check the five-entry navigation
+and its last-view clamp.
 Big Drops tests cover the heat baseline, burst fallback, unmeasured trophy,
 unknown pace, sparse runs and the full snapshot mapping. Source tests build a
 real SQLite profile with three prior runs, two current events and a saved
@@ -425,7 +463,10 @@ session; they check the measured heat, 0.60 observed hours per event, the
 `TROPHY SECURED` fallback to zero sample, and cache reuse then invalidation
 after a new loot row.
 Source tests read a real imported CP plan without creating a ledger and a priced
-plan from cached quote tables without network access. The Imperial source tests
+plan from cached quote tables without network access. Fairy source tests check a
+missing ledger, the unchanged 12-treasure catalog, an empty-find note and no
+created database. A grouped-loot test keeps only the Treasure family row and
+sums its duplicates. The Imperial source tests
 build a disposable ledger with one exact cached quote and an imported CP; they
 check the 250-box daily allowance, the known buy cost, an unknown stock that is
 not in stock, and an unpriced page with no ledger. The window test switches to
@@ -448,7 +489,11 @@ tests cover combined, gear and crafting files, malformed values, the dry run and
 the no-ledger guarantee.
 
 The Windows smoke tests open the window on a disposable profile, find the
-window by the child process ID, and verify a clean stop. The Big Drops test also
+window by the child process ID, and verify a clean stop. The window's column
+test checks the three Fairy columns and the fifth rail target at 1024 × 700 and
+1920 × 1080. The Fairy smoke test writes a disposable ledger, switches to the
+last rail view with real Tab/End messages, and checks 12 treasures, one exact
+Treasure family, three units and no ledger change. The Big Drops test also
 checks that its loot row is unchanged. The CP test imports a
 `vision-cp-plan-v1` example plan with no leaf count into the profile, posts Tab
 and Down to switch the rail to CP Intelligence, clicks the 510 preset, then
@@ -472,5 +517,7 @@ values and stock states stayed visible, and the minimum-height rail scrolls its
 ingredient list. Other DPI sizes, live BDO and an actual in-game delivery count
 remain unreviewed. The Market table, region controls and selected-item rail were
 reviewed at 1120 × 720 and 1024 × 700 with a disposable cache, including an
-unknown row and a live Arsha refresh. Other DPI sizes and live BDO were not
-reviewed.
+unknown row and a live Arsha refresh. The Fairy table and selected-treasure rail
+were reviewed at 1024 × 700 and 1920 × 1032 with 12 bundled treasures and three
+recorded families; the eight-part ring showed the detail scroll position and no
+footer overlap. Other DPI sizes and live BDO were not reviewed.

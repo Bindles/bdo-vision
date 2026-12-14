@@ -2,22 +2,38 @@
 
 - [x] One batched recognition per dirty row; a batch must decode exactly the
   same text as single-row calls, and `vision bench` fails otherwise.
-- [x] Still frames no longer resize rows: fingerprints come from the source
-  crop, so a still frame costs 0.07–0.10 ms.
+- [x] Still frames no longer resize or copy rows: fingerprints come from the
+  source pixels and a whole-scan memo returns before the parser, so a still
+  frame costs **0.013 ms** in `bench` and **0.02 ms** in `replay` (0.091/0.39 ms
+  before the 9 Dec pass).
 - [x] `vision replay` reports p50/p95/p99 frame latency, abstentions, black
   frames and peak private memory, with one-object `--json` output.
 - [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
   frames and memory before and after the first inference.
-- [x] Engine 0.2.0; 177 Rust tests, no clippy warnings; `--rows` is bounded to
+- [x] Engine 0.2.0; 262 Rust tests, no clippy warnings; `--rows` is bounded to
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
   recognizer caps each batch at three rows internally.
+- [x] Speed pass: release `opt-level=3`, a two-pass CTC argmax and table-driven
+  RGB→CHW normalization. Cold six-row frame 35.5 → 31.6 ms, one row 6.5 → 5.9
+  ms, `replay` mean 14.4 → 11.9 ms; batch/single text equality is unchanged. The
+  table, host-load caveat and binary size are in `engine/README.md`.
+- [x] Still-frame pass (9 Dec): whole-scan memo, in-place row fingerprints,
+  cached parse/catalog results, ink-band reuse and a four-wide CTC argmax cut a
+  still `replay` frame 0.39 → 0.02 ms (≈19x) and a still ink frame 0.48–0.50 →
+  0.02–0.03 ms (≈20x). Events, OCR passes
+  and decoded text are identical; the CP fixture still reads 490 CP / 88.0 %.
+  One-row and cold frames are unchanged: the ONNX graph is the floor.
+- [x] Memory option: `vision bench --no-arena` and `--low-memory` on the app
+  surfaces cut steady private memory 112 → 45 MB (−60 %) for about 40 % more
+  per-row time. Peak private falls 24 %. The fast path stays the default.
 - [x] P7 domain rules pass (9 Dec): Big Drops catalog/classify/heat/journal,
   Fairy Codex exact matching and receipts, Imperial box comparison against a
   compact Python-generated golden fixture (regenerate with
   `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
-  import. Shell hotkeys are configurable with per-action fallback. Planner
-  crate and native host tests pass.
+  import.
+  Shell hotkeys are configurable with per-action fallback. Workspace gate:
+  375 tests.
 - [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
   navigation, table, detail rail, focus/DPI handling and a bounded loader
   thread. Its first view is a read-only Big Drops journal from the shared
@@ -50,9 +66,11 @@
   A disposable-profile window smoke test starts from the browser example plan
   with no leaf count, clicks the 510 preset, edits the target and all three
   counts, checks that the example flag clears, compares the original imported
-  values with the effective values, presses F5 and checks the imported values
-  return, and confirms the profile still holds only `planner-state.json`. The
-  browser's mixed-byproduct allocation and market-valued route remain open.
+  values with the effective values, presses F5 and checks the imported   values return, and confirms the profile still holds only `planner-state.json`. The
+  browser's mixed-byproduct allocation and market-valued route were later
+  completed natively on the P7-7 market/prices card; sampled browser parity now
+  covers 14 mixed plans.
+
   Visual review of the new input strip at 1120 × 720 and other DPI sizes remains
   open.
 - [x] P7-1 required-quantity table: the CP table now shows OWNED, NEED, BUNDLES,
@@ -63,8 +81,9 @@
   count edits update the plan live. Pure tests cover the exact remainder, whole
   bundles, missing counts and curve, and a reached target; the
   disposable-profile window test checks the edited page's required bundles and
-  EXP against the CP domain. The mixed-byproduct allocation and market-valued
-  route remain open; the six-column table is not visually reviewed.
+  EXP against the CP domain. The mixed-byproduct allocation and quote-backed
+  order were later completed on the P7-7 market/prices card; the six-column table
+  is not visually reviewed.
 - [x] P7-1 target progress and stock cover: the CP form now has a CP progress
   line and thin bar with the exact current/target CP, CP left, required EXP and
   whole bundles. The selected byproduct detail has a stock-cover pie built from
@@ -77,6 +96,97 @@
   progress and stock-cover values against the CP domain.
   The form, progress bar and pie are not visually reviewed; layout is covered
   by geometry tests only.
+- [x] P7-1 route, stock and payback panels: the selected-row detail now has
+  ROUTE, STOCK and PAYBACK panels. ROUTE shows the single-product whole-bundle
+  count, item count and exchange EXP; STOCK keeps the USED / SHORT / SPARE pie.
+  PAYBACK shows cash value **Unpriced** and says break-even needs a quote table
+  and an income plan. No missing price or income becomes zero. Pure tests cover
+  the route quantities, the unpriced payback state and the panel fit at
+  1024 × 700; a sampled parity test compares route bundles, items and EXP with
+  `vision_planners::cp::to_target`. The mixed allocation and quote-backed order
+  were completed on P7-7; sampled browser parity now covers 14 mixed plans. The
+  panels are not visually reviewed.
+- [x] P7-7 mixed CP allocation and quote-backed order: the CP table now fills
+  each owned complete-batch VALUE from the local market quote cache, and a
+  MIXED PLAN panel spends whole batches from the lowest priced cash value per
+  900 EXP first. The plan reads only cached market quote tables with the shipped
+  84.5% sale retention, chooses the highest priced exact reward, and rejects
+  vendor-only prices. A missing quote shows **Unpriced** and withholds the plan
+  cash; unknown stock makes the cost and shortage unknown, not zero; an
+  unreadable cache keeps the CP plan visible with prices unknown. PAYBACK shows
+  the target-mix opportunity cost and still needs an income plan for break-even.
+  Pure tests cover the order, unpriced and unknown states, panel fit and text; a
+  source test reads a real quote cache without network access; a sampled test
+  matches the CP domain `target_plan` allocation and cost. A 14-sample fixture
+  from the shipped browser `cp-engine.js` now compares the full browser target
+  plan with the native page's mixed allocation, required bundles, items and
+  known cash; missing counts keep cash and the cheapest-order claim withheld.
+  The fourth native **Market** page reads the NA/EU cached rows, keeps a catalog
+  item with no quote visible as UNKNOWN, and pins a region without changing
+  `market_context`. **RELOAD CACHE** and R re-read the SQLite cache; they do not
+  fetch provider prices. **REFRESH QUOTES** and L fetch live Arsha base quotes
+  for the visible cached IDs, write only positive quotes and provider details,
+  and keep unknown prices unknown. A real-window test clicks EU, reloads and
+  checks that EU survives while the saved region stays NA. A Python-generated fixture now
+  pins the general cached row union, quote fields, unknown counts and region
+  isolation against `PriceBook.all()` and the shipped browser quote parser; a
+  detail under another ID does not
+  decorate a row. The browser market workbench is a live search and is outside
+  that cache comparison. The native live refresh is explicit and never
+  automatic; the Python planner and browser keep their live paths. The Market
+  table, region controls and detail rail were visually reviewed at 1120 × 720
+  with a disposable cache, including an unknown row and a live refresh. Other
+  DPI sizes remain unreviewed. The fourth CP detail panel is not visually
+  reviewed.
+- [x] P7-8 native Big Drops heat and personal rarity: the first summary card now
+  shows the retrospective heat title, 0–100 score, short note and bar. The
+  detail rail adds **PERSONAL RARITY · H / EVENT** with owned trophies first.
+  The source reads the existing `insight_sessions`, `insight_members` and
+  `grind_details` tables read-only, uses the newest saved grind as the current
+  run, and measures coverage against saved active time and wall time. It never
+  creates or migrates those tables. Prior same-spot runs need 300 observed
+  seconds and 80% coverage; the heat baseline keeps its 3-run, 2-hour and
+  5-event gates. Without a measured grind, a recorded trophy shows **TROPHY
+  SECURED**; a pace needs 3 runs, 2 hours and 3 events. No global odds or price
+  rank is shown. `BigDropsBook` caches the snapshot in memory behind a
+  fingerprint of loot, quotes, session totals, memberships and moments, so a
+  new loot row invalidates it. A synthetic SQLite profile with three prior runs
+  and two current events measured 0.60 observed hours per event and temperature
+  **INFERNO**; the cache test saw one event, then two after a new row. The same
+  synthetic database was run through the shipped Python `BigDropBook`: heat
+  title/score/ratio, baseline, lifetime totals and 0.60 hours per event matched
+  the native snapshot exactly. This is a Python fixture parity check, not a live
+  BDO or browser review. The heat card and rarity shelf were not visually
+  reviewed; their values come from the page model, which has pure tests, but the
+  painted shelf has no geometry test. Other DPI sizes and live BDO remain
+  unreviewed.
+- [x] P7-4 native Imperial page: the **Imperial** rail entry has Cooking/Alchemy,
+  a 0–3,000 mastery field, Guru-only filter, buy/craft sort and four
+  recommendations (best buy, best buy in stock, best craft, best craft in
+  stock). It reads the imported CP and exact cached item IDs, uses `CP ÷ 2`
+  possible daily boxes, and shows the full ranking table with per-box values.
+  Unknown stock, unknown price, short stock and whole-run states stay distinct;
+  the selected box shows turn-in, costs, profits, actions, surplus and priced
+  ingredients. Potential daily profit is separate from **Actual: Not recorded**;
+  no delivery ledger is invented. The page creates no table, quote, settings
+  write or network request. Pure tests cover filters, picks, unknown states,
+  potential totals, mastery editing and layout fit; two source tests cover a real cached quote and a no-ledger profile; a disposable window test clicks
+the mastery field with a real mouse message, types 1500 and applies it, toggles
+Guru-only and Alchemy with real key messages, presses F5 and checks that the
+filters survive while prices stay unknown. The table,
+  cards and selected-box rail were reviewed at 1120 × 720 with synthetic cached
+  quotes. Live BDO, other DPI sizes and an actual in-game delivery count were
+  not reviewed; the Python daily-total verification remains separate.
+- [x] Reader wall time: the two CP HUD passes and the two focused gear crops
+  run side by side; the tooltip sweep recognizes up to four frames at once,
+  bounded by core count. A synthetic CP pair measured 0.269 → 0.160 s (−40 %).
+  Inputs, pass order, agreement and merge rules are unchanged.
+- [x] One flag table now feeds every CLI family (15 families; 41 CLI unit
+  tests, 375 workspace tests).
+- [ ] A 6× row gain over this engine is not reachable with the pinned model: the
+  ONNX graph alone is 5.3–5.7 ms/row (P0). It needs a smaller or quantized model
+  and a new accuracy gate; dynamic int8 changed decoded text and failed batch
+  parity, so it stays unshipped.
 - [ ] P1's 300-drop labelled corpus and live BDO acceptance; no accuracy claim yet.
 - [x] Peak private memory is 113 MB with the shipped three-row batch (77 MB
   after one row, 43 MB after model load), inside the ≤120 MB target. Batch 4
@@ -87,16 +197,88 @@
 - [x] P2 bridge transport (`vision-bridge`, `vision bridge`): paired
   Host/Origin + CSP, `/durability`, `/health`, planner/Fairy, snapshots,
   acks/show, SSE takeover, eight-worker and framing/timeout limits;
-  23 HTTP regressions
+  40 HTTP regressions
   plus a CLI smoke test.
-- [ ] P2 is not a live planner yet: no capture producer is wired to
-  `Bridge::publish_reading`, and the Python-only routes (`/prices`,
-  `/timer-earnings`, `/grind-session`, `/market-prices`, `/craft-quotes`,
-  `/craft-market`, `/craft-model`, `/craft-panel-result`, `/gear/*`,
-  `/workerman`, `/cp-read`, `/grind-command`, `/stream`) still answer 501.
-  The missing live producer is the P5 tool-durability reader plus the app loop.
-- [ ] The P6 cutover, the remaining P7 views and live acceptance are open;
-  Python remains production.
+- [x] P4 first surface (`vision app`): compiled `/app` control center over the
+  same bridge, live `/app-state` for the verified tool row, recent loot and
+  bridge identity, compiled CSS/JS, optional browser launch. It is read-only; it
+  is not the native tray/HUD shell.
+- [x] Native session owner (`vision app`, `vision bridge`, `vision desktop`):
+  publishes a no-run/live `/stream-state` snapshot, publishes an empty-loot
+  `crafting_loot` snapshot and consumes start/pause/finish commands. It is a
+  timer only; no native loot capture or invented values.
+- [x] P4 native shell preview (`vision desktop`): Win32 notification-area icon,
+  click-through status HUD anchored to the verified BDO client, global
+  hotkeys, native settings window, bounded atomic preferences and clean
+  bridge/tool-reader shutdown. A hidden-window smoke test, a native settings
+  test and a synthetic game-window HUD check pass; paused/closed readers stay
+  visibly historical, and the settings/tray paths handle keyboard traversal
+  and Explorer restart. Full reveal/craft overlays, live panels and live BDO
+  placement/DPI acceptance remain open.
+- [x] P5 tool-durability producer (`vision bridge --tool-reader`): verified
+  visible cooking/alchemy labels through WGC + PP-OCRv6, two-frame confirmation,
+  legacy `/durability` publish and explicit unknown `/tool-reader` states. The
+  bridge holds the profile capture lock; a missed read does not advance the
+  signal or replace the last verified value.
+- [ ] P5 live BDO acceptance: UI scales, overlap, camera movement, multiple
+  nearby tools, refills and real font variation. The producer was exercised end
+  to end on a synthetic BDO-named window, not on a running client.
+- [x] P5 explicit readers behind the last six bridge routes: native `/stream`,
+  the Python-compatible `/grind-command` queue, a one-shot CP worker that
+  publishes only two-pass agreement, image/catalog-validated `/gear/ocr`, and
+  bounded sweep jobs with `review`/`cancelled`/`error`. All 37 registry routes
+  are served; a miss is `rejected`/unknown with no values.
+- [ ] The P5 app loop beyond the standalone bridge (native shell scheduling,
+  Lite Use/detailed-craft policy, guild/loot coordination) remains P4/P6 work.
+  The native session controller now consumes `/grind-command` and publishes
+  timer-only stream/loot snapshots, but it has no loot capture. The CP/equipment
+  readers still need live-BDO/Tesseract acceptance.
+- [x] P3 local domain contracts (`vision-planners` + bridge): price cache and
+  market writes, timer/grind valuation, craft model/panel validation, CP and
+  target plan, cached Workerman modeling, gear backup save/load. A Python
+  golden fixture from a synthetic temporary database pins the same numbers.
+- [ ] Native P4 shell (tray/HUD/overlays), P6 cutover and the remaining P7
+  planner views remain open. `/craft-quotes` and `/craft-market` serve cached details or
+  bridge-written base quotes and mark missing craft IDs. The new CP/equipment
+  readers have route/parser regressions but no real BDO acceptance run yet.
+
+# 3.0.1 hardening — December 6, 2026
+
+- [x] Atomic settings, runtime identity and reader-status writes.
+- [x] Staged, verified startup backups; non-fatal startup failure, eight-copy
+  automatic retention, manual backups preserved, unsafe links rejected.
+- [x] Profile-fingerprint window restoration; `/health` no longer exposes the
+  absolute profile path; exact loopback/app-ID checks and userinfo/path rejection.
+- [x] SQLite busy timeouts and controlled 503 responses for bridge database
+  failures; isolated shutdown steps and centralized atomic-write helper.
+- [x] `python dev.py check` 574 tests, 0 failed modules; 3.0.1 extracted package
+  self-check.
+
+# 3.0 Command Center — December 6, 2026
+
+- [x] Native Command Center with today, 14-day trend, hourly heat, streaks,
+  goals, top items and recent sessions.
+- [x] Ctrl+K local command palette for pages, actions, sessions and recorded items.
+- [x] Private weekly recap (Markdown/JSON/clipboard) with accepted rows only and
+  atomic local writes.
+- [x] Reader performance monitor fed by the existing scan loop; no extra OCR.
+- [x] Two used analytics indexes (day and covering date/item/quantity/kind),
+  removal of three slower or unused narrow indexes, one-pass streak aggregation,
+  SQLite aggregates, a revision-aware overview cache, a prepared palette index
+  and a lean recent-session projection. 100k cold overview 50 → 13.5 ms; 5k
+  palette search 53 → 6 ms; 100k active-session summary 2.1 s → 13.6–19.1 ms.
+- [x] 100k-row disposable benchmark and focused regressions; full `dev.py check`
+  remains the release gate.
+- [x] `python dev.py profile-center` Tk main-thread profile on a live synthetic
+  grind. Realistic one-hour session (3,010 members): warm refresh 5.8 ms, cold
+  25.0 ms, session query 1.0 ms, charts 1.3 ms, both trees 2.0 ms. Stress
+  session (100,020 members): warm 24.6 ms, session query 19.1 ms. The 2-second
+  refresh uses 0.29% of the main thread when warm and realistic, 1.23% at the
+  stress case.
+- [ ] Live BDO acceptance of the new page at the user's UI scale and mixed-DPI
+  docking. Automated construction is not live-game acceptance.
+- [ ] The long-running 300-event OCR gate remains separate; 3.0 adds no accuracy
+  claim.
 
 # rc.29 tonight test checklist — November 3, 2026
 

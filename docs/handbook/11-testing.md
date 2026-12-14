@@ -2,9 +2,11 @@
 
 ## Fast feedback
 
-Use `python dev.py test tool_reader guild_quest ocr_debug` while changing these readers. The wrapper accepts short names, full `test_` names or `.py` filenames. Unknown module names fail explicitly. Each selected module gets a temporary profile. A selected run is not a complete release qualification.
+Use `python dev.py test tool_reader guild_quest ocr_debug` while changing these readers. The wrapper accepts short names, full `test_` names or `.py` filenames. Unknown module names fail explicitly. Each selected module gets a temporary profile. A selected run is not a complete release qualification. For storage, bridge and release-hardening changes, run `python dev.py test hardening bridge_security capture_earnings` before the full check.
 
-`python dev.py check` runs the complete Python suite, planner inline syntax, gear rules, untrusted-text rendering checks, compilation and handbook generation/link validation. The isolated runner writes readable logs and a machine-readable result carrying the version, source commit, test scope and failures. Inspect the summary; do not infer success merely because a report file exists.
+For the Rust preview, run `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` from `engine`. The native shell has real-process lifecycle tests (`cargo test -p vision-cli --test desktop`): one starts and stops without a game or tray, and one opens/closes the native settings window. `vision-ui` unit tests cover settings normalization/atomic replacement and HUD text for verified, unknown, paused/historical and overlong readings. The lifecycle tests deliberately omit the tray and HUD; the visual HUD, tray interaction and multi-monitor/DPI behavior still need an interactive Windows check (or a synthetic game-named window) before claiming layout acceptance.
+
+`python dev.py check` runs the complete Python suite, planner inline syntax, gear rules, untrusted-text rendering checks, compilation and handbook generation/link validation. The isolated runner writes readable logs and a machine-readable result carrying the version, source commit, test scope and failures. Inspect the summary; do not infer success merely because a report file exists. The companion and Command Center integration modules have a larger module budget because they construct several real Tk/server fixtures; the budget is a timeout, not a reduced assertion.
 
 ## Layers of evidence
 

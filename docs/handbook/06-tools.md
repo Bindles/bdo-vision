@@ -1,5 +1,106 @@
 # 06 · Current tool and durability
 
+## Rust P5 producer preview
+
+`vision bridge --tool-reader` is the in-progress Rust producer. It is a separate
+implementation from the production Python reader and does not replace it; the
+same safety contract applies.
+
+The engine captures the verified visible BDO client with Windows.Graphics.Capture
+and runs the pinned PP-OCRv6 recognizer over bounded text bands. A frame is only
+accepted when a line contains whole-word `Alchemy Tool` or `Cooking Utensil`
+titles (a recognised prefix is allowed) and one complete literal
+`current / maximum` counter with a plausible capacity (100–100,000). Grouped
+thousands must have exactly three digits per group; ungrouped values cannot have
+leading zeros. One malformed, out-of-range or damaged counter-like token taints
+the whole label, even if another pair on the same OCR line read cleanly. A line
+with more than one tool title is unreadable rather than being assigned to the
+first family. Two independently captured frames 1.25–3.0 seconds apart must
+agree on the family, title and capacity, with a plausible non-increasing
+current value. Without an explicit `--tool-region`, an unchanged counter is
+reported as `found` rather than published: a visible tool
+is not proof of the active tool. A decrease within the pair confirms use; the
+first verified pair starts a session and later use keeps it. An established tool
+can refresh later agreed values; a different title, capacity or family needs
+fresh use, and an increase resets the session.
+
+Only a verified reading calls `Bridge::publish_reading`, so `/durability` keeps
+its legacy shape (`source: "ocr"`, capture-time `observed_at`, signal,
+session id, `bridge_version: 12` on a send). `crafting_loot` and `guild_quest`
+stay absent rather than being fabricated. `/tool-reader` receives the status on
+every attempt. Damaged digits, missing separators, several distinct counters, an
+unreadable neighbouring label, two titles on one line, a safety-limit scan, a
+blank frame, lost focus or a closed window update that status to `unreadable`,
+`ambiguous`, `absent`, `paused`, `waiting` or `error` and never publish. The
+status `unreadable` count covers damage in either frame of the pair. The last verified row remains
+visible as `Last verified · awaiting refresh`; `/durability` and `signal` stay
+unchanged. A stale value is not an estimate and does not imply the tool is still
+active.
+
+The producer takes the profile's single-instance capture lock before the bridge
+listener starts, so an early domain request cannot take the profile first. Its
+own P3 domain writes use that ownership instead of trying to take the same lock
+again. Python cannot own capture at the same time. `--tool-background` is an
+explicit unsafe opt-in for a covered client; normal use requires BDO in front.
+The reader runs at below-normal process priority, caps each frame's OCR work at a
+time budget as well as a line count, sends no input and persists no screenshots.
+A scan that reaches a bound is truncated and therefore unknown, never partially
+trusted.
+
+Live BDO acceptance for this preview is still open. The synthetic
+`window-stage --tool` test verifies the real capture/OCR/publish path, not the
+real HUD, UI scales, overlap or camera behavior. Keep 3.0.1/Python as the
+fallback until the P5 live checklist passes.
+
+## Rust app preview
+
+`vision app` is the short path through the Rust preview. It starts the same
+loopback bridge, enables the verified tool reader by default when the model
+assets exist, and opens `/app` in the default browser. The page is a compiled,
+read-only control center: it polls `/app-state` once a second for the active
+tool row, recent loot from the profile ledger and bridge identity. It has no
+settings editor, tray, overlay or native planner surface, and it never sends
+input. `--no-tool-reader` keeps the dashboard and local domain routes available
+without live capture; `--no-open` prints the URL without launching a browser.
+
+The control center is not a replacement for the production Command Center and
+does not change the P1/P5 acceptance rules. A missing tool read is shown as
+idle/stale, never as a zero; only `/durability` published by the verified
+producer is authoritative.
+
+## Native desktop shell preview
+
+`vision desktop` starts the same bridge and verified tool reader as `vision
+app`, then owns a native Win32 message loop instead of opening `/app`. It creates
+a notification-area icon, a click-through status HUD anchored over the verified
+BDO client, a settings window and these global hotkeys:
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+Alt+H | Show or hide the status HUD |
+| Ctrl+Alt+S | Open settings |
+| Ctrl+Alt+B | Open the browser dashboard |
+| Ctrl+Alt+Q | Quit the shell and stop the reader/bridge cleanly |
+
+The HUD is presentation only: it polls a bridge snapshot twice a second and
+never captures, recognizes or writes on the UI thread. Only a row marked active
+by the producer is displayed as current durability; a paused, closed or
+unreadable reader replaces the counts with its stage and reason, so the last
+verified row stays visibly historical. Settings contain only HUD visibility,
+hotkey enablement and HUD opacity; they are written atomically to
+`<profile>/shell-settings.json` unless `--settings FILE` is supplied. The
+settings controls support Tab traversal. The tray menu exposes the same
+controls, the dashboard/planner and a graceful Exit, and re-adds its icon after
+an Explorer restart. A browser `POST /show` opens the dashboard through the
+shell. `--no-tool-reader` keeps the shell offline, `--no-tray`/`--no-hud` are
+diagnostic omissions, and `--run-for-ms N` is only for the lifecycle smoke
+test.
+
+This is a P4 preview, not the full Command Center: reveal/craft overlays, live
+panels, native planners, configurable shortcuts, full settings DPI reflow and
+live BDO multi-monitor validation are still open. Python remains the production
+app.
+
 ## Discovery and first selection
 
 The current fast path reads Place Mode, then at most three nearby gold-bar label crops before a wide OCR band. A damaged title may identify only a generic tool family through `anchored_title_family`; this fallback is limited to anchored bar candidates and never edits numbers. Both literal numeric passes, capacity checks and fresh bar evidence still apply. If the fast candidate cannot verify and budget remains, discovery falls back to the broader existing path.

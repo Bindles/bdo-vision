@@ -1,7 +1,9 @@
 # BDO Vision 2.0 — rewrite plan
 
-Status: **decided**, 2026-12-06. The P0–P2 code lives in `engine/`. The Python
-app remains the production reader until the P1 gate passes.
+Status: **decided**, 2026-12-06. P0–P3 and the P5 tool-durability producer live
+in `engine/`; P4 has a working native tray/HUD/settings shell preview. P6
+cutover and the remaining P7 planner views remain open. The Python app remains the
+production reader until the P1 gate passes.
 
 ## 1. Decisions
 
@@ -214,6 +216,15 @@ six 480×48 rows, including fingerprinting, catalog resolution and evidence:
 The warm figure assumes byte-identical crops; animation or subpixel changes
 reduce cache hits, so 0.07 ms is an upper bound, not a guarantee.
 
+> **P1 update (9 Dec 2026).** The shipped still path now returns from a
+> whole-scan memo before parsing, fingerprints equal rows in place and reuses
+> ink bands: **0.013 ms** in `bench`, **0.02 ms** in `replay` (0.39 ms before),
+> and **0.02–0.03 ms** for a still `--bands ink` frame (0.48–0.50 ms before).
+> One-row and cold-frame costs are unchanged because the ONNX graph is 5.6–6.1 ms
+> of a 6.1 ms row; batch 4
+> (5.84 ms/row) peaks at 180 MB, so the three-row cap stays. Method and the
+> full before/after table are in `engine/README.md`.
+
 A 60 fps frame budget is 16.7 ms, so a typical frame with one new drop fits with
 room to spare, and a scroll costs one row because the five moved rows are reused
 by fingerprint. A cold six-row read does not fit and must be spread across frames
@@ -310,6 +321,18 @@ One run under heavier host load measured 27 ms/row and a 382 ms cold-frame p95,
 so the table describes a lightly loaded desktop, not a guarantee. The Python +
 Tesseract peak is recorded separately.
 
+**Re-measured 8 Dec 2026** after a code-generation and decode/normalization
+pass: cold six-row frame p50 **31.6 ms**, one row **5.9 ms**, still frame
+**0.09 ms**, peak private **114 MB**. `engine/README.md` owns the table and the
+host-load caveat. The batch cap stays at three. The P0 spike measured the ONNX
+graph alone at 5.3–5.7 ms per row, so a 6× row gain needs a different model,
+not different Rust. Dynamic int8 cut the file to 5.4 MB but changed decoded
+text (`x` → `×`, one lost separator) and failed the batch/single equality
+guard, so it is rejected. Against Python's 0.65–0.98 s chat frame, the Rust
+path is already 20–30× faster. `--no-arena` / `--low-memory` trades 39 % per-row
+time for 60 % lower steady private memory (112 → 45 MB); peak private falls
+24 %.
+
 ### 4.7 Supply chain (real risk)
 
 - `github.com/microsoft/onnxruntime` was reported returning 404 from 17 Nov 2026,
@@ -362,7 +385,7 @@ decision and lands first.
 has a working Windows capture path, saved-layout geometry, ink bands, batched
 row recognition, a profile lock with verified backups, and a CLI (`doctor`,
 `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `backup`, `export`). The
-workspace holds **177 passing Rust tests** plus an ignored real-model batch
+workspace holds **286 passing Rust tests** plus an ignored real-model batch
 regression (`cargo test -p vision-cli --test model_batch -- --ignored`) —
 `vision-core`, `vision-catalog`, `vision-ocr`, `vision-receipt`, `vision-frame`,
 `vision-store`, `vision-pipeline`, `vision-evidence`, `vision-capture` and
@@ -388,23 +411,92 @@ and `vision replay --labels --gate` now produce and score `labels.json`.
 `vision bridge`: paired Host/Origin rules, CSP and the shipped protective
 headers, `/durability` and `/health`, the planner/Fairy pages, read-only
 snapshots, `/ack`, `/show`, SSE and the eight-worker/framing/timeout limits.
-Twenty-three real-loopback HTTP regressions plus a CLI smoke test pass. The
+Forty real-loopback HTTP regressions plus a CLI smoke test pass. The
 route inventory lives in one registry (`route_specs()`), and the suite walks
-both the served and 501 routes, so a registry entry cannot silently become a
-404 or an unlisted 501. The SSE test also proves a newer stream closes the old
-one, matching Python's takeover instead of leaking worker slots on reconnect. Routes whose
-answer depends on Python domain code (price book, timer/grind queries, craft
-economy, gear catalog/OCR/store, Workerman, CP OCR, live-grind command and the
-craft-panel contract) are registered but answer **501 with
-`python_dependency`**; they belong to P3/P5 and are not faked. The standalone
-bridge has no capture producer yet, so a future app must call
-`Bridge::publish_reading` to make `/durability` live. The native shell (P4) and
-planners (P7) are not ported, and Python remains the production reader until P6.
+all 37 served routes, so a registry entry cannot silently become a 404 or an
+unlisted 501. The SSE test also proves a newer stream closes the old one,
+matching Python's takeover instead of leaking worker slots on reconnect.
 
-P7 includes importing the planner state that lives in the browser today
-(`vision-gear-v1`, `vision.craft.studio.v1`, legacy build keys). P2 is
-transport-only and does not add an export button; exporting that state remains
-P7 work, so "open in place" will cover browser state and not only SQLite.
+**P3 status:** `vision-planners` ports the local domain contracts and the
+bridge serves them: the price-book cache and validated market writes, timer
+earnings, retained grind detail, craft model/panel validation, the CP report
+and inverse target plan, Workerman discrete-job modeling from the cached
+reference, and gear backup validation/save/load. A Python-generated golden
+fixture from a synthetic temporary database pins prices, activity, craft, CP,
+Workerman and gear outputs; the Rust test replays the same seed and compares
+full JSON with integer-field type checks. The P3 exit gate covers these local
+contracts; the live readers are a P5 preview, not part of that parity gate.
+`/stream`, `/grind-command`, `/cp-read`, `/gear/ocr` and `/gear/sweep` are now
+native as well; no bridge route answers 501. The live readers keep the Python
+status/JSON contracts. `/stream` serves the existing OBS asset. `/grind-command`
+validates and queues for the native session owner, which publishes local
+no-run/live stream snapshots and an empty-loot `crafting_loot` snapshot. `/cp-read` queues one
+snapshot and a single background worker captures the small default HUD strip
+only after three seconds, publishes values only when two Tesseract passes agree,
+and otherwise publishes `rejected` with no values. `/gear/ocr` validates the
+catalog and 6-megapixel image bound before OCR and requires review of every
+candidate; `/gear/sweep` is a bounded, user-started job with `review`,
+`cancelled` and `error` terminal states. Lite Use rejects new OCR and cancels a
+sweep. `/craft-quotes` and `/craft-market` read cached provider
+details or bridge-written base quotes and answer 503 when neither exists; they
+never invent a price. A cached detail must match the bundled craft item name,
+keeps its original timestamp, and `/craft-market` returns `complete` plus
+`missing` instead of presenting a partial cache as the whole market. Read
+routes open SQLite read-only and never create the price schema. `workerman.normalize`
+is ported, while the GitHub refresh download stays Python-only. P7's rule ports
+now include Big Drops classification/heat/journal, Fairy Codex observations,
+Imperial box comparisons with a Python golden fixture, and browser-state import.
+The shared native planner host and its Big Drops, CP, Imperial and Market views
+are `vision planner`; the remaining native views and the cutover remain open.
+Market region browsing and cache reload do not fetch provider prices. The
+explicit **REFRESH QUOTES** action uses the existing Arsha provider path and
+writes only positive quotes and provider details; unknown prices stay unknown.
+A Python-generated fixture pins the general cached Market rows and unknown
+counts against `PriceBook.all()` and the shipped browser quote parser. The
+Python planner and browser keep their live-quote paths.
+
+Domain writes take the advisory profile lock, so a concurrent Python owner gets 503 instead
+of a racing write. The standalone bridge now owns the explicit CP/equipment
+reader worker, but it still has no tool capture producer unless started with
+`--tool-reader`; a native app must call `Bridge::publish_reading` to make
+`/durability` live. The native session owner is timer-only: it applies start, pause and finish and
+publishes no invented loot. The native shell (P4) is a working preview, the native planner host (P7) has four views, and Python remains the production reader
+until P6.
+
+P7 now has a browser-state handoff. CP Intelligence exports the saved
+`vision-gear-v1`, `vision.craft.studio.v1`, `vision.craft.roadmap.v1`,
+`vision.craft.workspace.v1`, `vision.craft.simulator.v1` and
+`vision-cp-plan-v1` values as one
+`bdo-vision-planner-state/v1` file. `vision import-state` also accepts a raw key
+map, the gear **Export builds** file and the crafting **Export plans** file. It
+sanitizes the values with the existing browser-state rules and writes only a
+bounded, atomic `<profile>/planner-state.json`; it never opens or creates the
+ledger. A malformed value stays absent, an empty import writes nothing, and a
+native view must treat a missing state as unknown. The CP view reads this file
+today; the other native views remain open, so "open in place" covers browser
+state and not only
+SQLite.
+
+**P4 status (working preview):** `vision desktop` starts the same bridge and
+verified tool reader as `vision app`, then owns a native Win32 message loop with
+a tray icon, a click-through status HUD anchored to the verified game window,
+global hotkeys and a settings window. Settings are bounded, atomically saved and
+contain only HUD/hotkey/opacity preferences. The HUD reads a host snapshot; it
+never captures or recognizes on the UI thread, and shows counts only for a
+producer row marked active; paused or closed readers stay visibly historical.
+Settings support keyboard traversal, the tray survives Explorer restarts, hotkey
+bindings are configurable in `shell-settings.json` with per-action fallback, and a
+browser `/show` request opens the dashboard through the native host. `vision
+app` remains the browser-dashboard path. Both paths start the native session
+owner, so `/stream-state` and `/grind-command` work outside bridge tests. Its
+loot snapshot is explicitly empty because the native app has no loot producer.
+
+The full P4 surface is not complete: the Python app's reveal/craft overlays,
+live panels, native planners and configurable shortcuts, plus complete
+settings-DPI parity, are still open. The shell has been exercised against a
+synthetic BDO-named window and a disposable profile; live BDO placement,
+multi-monitor movement and full overlay behavior still need game testing.
+`/planner` continues to serve the legacy browser planner.
 
 Rollback: Python stays runnable while the new binary is gated. `vision.exe` never
 mutates a profile it has not backed up. A failed gate means no release.

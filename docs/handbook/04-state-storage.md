@@ -8,8 +8,8 @@ The default profile is `%USERPROFILE%/.bdo-vision`, resolved by [storage.data_ro
 | --- | --- | --- |
 | Loot and related tables | `loot-history.sqlite3` in profile | Authoritative accepted event history; never replace it to switch app versions |
 | Native preferences | `settings.json` | Preserve unrelated keys when modifying one setting |
-| Runtime identity | `runtime-status.json`, `instance.lock` | Transient instance coordination, not a durable session receipt |
-| Profile backups | `backups/` | SQLite-consistent backups with integrity verification |
+| Runtime identity | `runtime-status.json`, `instance.lock` | Transient instance coordination; stores a stable profile fingerprint, never the absolute profile path |
+| Profile backups | `backups/` | Staged, SQLite-consistent backups with integrity verification; newest eight automatic startup copies retained, manual copies kept |
 | Market item index/cache | Profile files and quote tables | Rebuildable knowledge, not a replacement for the event ledger |
 | Equipment backups | `gear-builds.json`, `gear-builds.previous.json` | Validated JSON backups; browser state also exists |
 | Planner and gear state | Browser localStorage | Scoped to the browser origin; another port, browser or file URL may show different state |
@@ -24,7 +24,9 @@ SQL statements use parameters for values. Do not concatenate item names into SQL
 
 First write a test that constructs the old schema with representative rows. Apply your migration using a temporary profile, verify every old row and count, then open the profile again to prove the migration is idempotent. Prefer additive columns and new tables. Keep interpretation of older rows explicit. Record whether older versions can open the new schema before offering a downgrade.
 
-Back up a live database through SQLite's backup API. Copying an actively changing database file with an ordinary filesystem copy is not a reliable substitute. `copy_database` runs an integrity check on the saved database. A release upgrade should acquire `InstanceLock`, back up, install, verify the resulting profile and release the lock before reopening.
+Back up a live database through SQLite's backup API. Copying an actively changing database file with an ordinary filesystem copy is not a reliable substitute. `copy_database` checks the source, runs an integrity check on the saved database, and the backup directory is published only after the copy succeeds. An unchanged profile is skipped on repeat launch; any changed history or settings file triggers a fresh copy. Startup backup failure is non-fatal and leaves the live profile untouched. A release upgrade should acquire `InstanceLock`, back up, install, verify the resulting profile and release the lock before reopening.
+
+User state writes use `atomic_write_text`: a temporary file is flushed, then replaced over the destination. The live ledger and price book set a five-second SQLite busy timeout so a short competing writer cannot turn into an immediate `database is locked` failure.
 
 ## Recovery rules
 

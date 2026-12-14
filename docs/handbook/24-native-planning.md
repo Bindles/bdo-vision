@@ -79,6 +79,14 @@ shipped `cp-engine.js`
 now checks native mixed-plan allocation against the browser, including partial
 quotes, missing counts and a reached target.
 
+The native **Fairy Codex** page reads the bundled 12-treasure catalog and groups
+accepted loot through the shared Treasure catalog. The table shows each
+treasure's rarity and part count; the detail rail separates the source parts
+from the recorded findings. A missing ledger still shows the catalog and says
+that finds are empty; an unreadable ledger keeps the catalog and names the read
+failure. The lower detail list scrolls at the minimum height. It never writes
+the Fairy vault or claims ownership. See [the native planner contract](37-native-planner.md).
+
 Buy stock must cover all required meals/elixirs. Craft stock reconsiders recipe
 variants/substitutions and verifies each aggregated input quantity. An actual
 catalogued NPC purchase can substitute for unavailable market stock, at its NPC
