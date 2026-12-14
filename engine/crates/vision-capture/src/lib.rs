@@ -51,12 +51,47 @@ pub mod windows {
     #[error("BDO capture requires Windows")]
     pub struct CaptureError;
 
+    #[derive(Debug)]
+    pub struct CapturedFrame {
+        pub image: image::RgbImage,
+        pub quality: crate::quality::FrameQuality,
+        pub captured_at: std::time::SystemTime,
+        pub copy_ms: f64,
+    }
+
+    pub struct WindowCapture;
+
+    impl WindowCapture {
+        pub fn open(_: &GameWindow) -> Result<Self, CaptureError> {
+            Err(CaptureError)
+        }
+
+        pub fn size(&self) -> (u32, u32) {
+            (0, 0)
+        }
+
+        pub fn next_frame(
+            &mut self,
+            _: std::time::Duration,
+        ) -> Result<Option<CapturedFrame>, CaptureError> {
+            Err(CaptureError)
+        }
+    }
+
     pub fn find_game_windows() -> Vec<GameWindow> {
         Vec::new()
     }
 
     pub fn select_game_window(_: &[GameWindow]) -> Option<&GameWindow> {
         None
+    }
+
+    pub fn cursor_position() -> Option<(i32, i32)> {
+        None
+    }
+
+    pub fn region_uncovered(_: &GameWindow, _: Rect) -> bool {
+        false
     }
 
     pub fn readiness(_: &GameWindow, _: Rect, _: bool) -> Readiness {

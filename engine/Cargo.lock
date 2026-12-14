@@ -1217,11 +1217,15 @@ name = "vision-bridge"
 version = "0.2.0"
 dependencies = [
  "httparse",
+ "rusqlite",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
  "unicode-casefold",
+ "vision-planners",
+ "vision-readers",
+ "vision-store",
 ]
 
 [[package]]
@@ -1267,6 +1271,7 @@ dependencies = [
  "vision-pipeline",
  "vision-planners",
  "vision-store",
+ "vision-tools",
  "vision-ui",
  "windows",
 ]
@@ -1320,6 +1325,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vision-readers"
+version = "0.2.0"
+dependencies = [
+ "base64",
+ "image",
+ "regex",
+ "serde_json",
+ "thiserror",
+ "vision-capture",
+]
+
+[[package]]
 name = "vision-receipt"
 version = "0.2.0"
 dependencies = [
@@ -1337,6 +1354,13 @@ dependencies = [
  "rusqlite",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "vision-tools"
+version = "0.2.0"
+dependencies = [
+ "image",
 ]
 
 [[package]]

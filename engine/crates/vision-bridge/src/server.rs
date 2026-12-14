@@ -4,6 +4,8 @@
 //! request framing unambiguous: an ambiguous length, a transfer encoding or a
 //! duplicated framing header is refused before a body is read.
 
+use crate::app::{CSS as APP_CSS, HTML as APP_HTML, JS as APP_JS, state as app_state};
+use crate::live;
 use crate::routes::lookup;
 use crate::{MAX_WORKERS, Shared};
 use httparse::Status;
@@ -14,6 +16,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
+use vision_planners::{
+    Error as PlannerError, activity, cp, craft, gear, price_book::PriceBook, profile, workerman,
+};
+use vision_store::ProfileLock;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 const HEADER_LIMIT: usize = 64 * 1024;
@@ -349,6 +356,31 @@ fn handle_get(
                 cors,
             ),
         },
+        "/app" => send_response(
+            stream,
+            200,
+            "text/html; charset=utf-8",
+            APP_HTML.as_bytes(),
+            cors,
+            &[("X-Robots-Tag", "noindex")],
+        ),
+        "/app.css" => send_response(
+            stream,
+            200,
+            "text/css; charset=utf-8",
+            APP_CSS.as_bytes(),
+            cors,
+            &[("X-Robots-Tag", "noindex")],
+        ),
+        "/app.js" => send_response(
+            stream,
+            200,
+            "text/javascript; charset=utf-8",
+            APP_JS.as_bytes(),
+            cors,
+            &[("X-Robots-Tag", "noindex")],
+        ),
+        "/app-state" => send_json(stream, 200, &app_state(shared), cors),
         "/fairy" => {
             let path = shared.config.planner.with_file_name("fairycodex.html");
             match std::fs::read(path) {
@@ -372,10 +404,34 @@ fn handle_get(
         "/guild-quest" => send_json(stream, 200, &shared.guild_status(), cors),
         "/cp-reading" => send_json(stream, 200, &shared.cp_reading(), cors),
         "/cp-plan" => send_json(stream, 200, &shared.cp_plan(), cors),
+        "/stream" => {
+            let page = live::stream_page();
+            send_response(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                page.as_bytes(),
+                cors,
+                &[],
+            )
+        }
         "/stream-state" => match shared.stream_state() {
             Some(snapshot) => send_json(stream, 200, &snapshot, cors),
             None => send_json(stream, 403, &json!({"error": "OBS sharing is off"}), cors),
         },
+        "/gear/sweep" => {
+            let id = query_param(&head.target, "id");
+            match live::gear_job(shared, id.as_deref()) {
+                Some(job) => send_json(stream, 200, &job, cors),
+                None => send_json(stream, 404, &json!({"error": "Import not found"}), cors),
+            }
+        }
+        "/prices" => send_prices(stream, shared, cors),
+        "/timer-earnings" => send_timer_earnings(stream, &head.target, shared, cors),
+        "/grind-session" => send_grind_session(stream, &head.target, shared, cors),
+        "/big-drops" => send_big_drops(stream, shared, cors),
+        "/gear/extras" => send_gear_extras(stream, shared, cors),
+        "/gear/builds" => send_gear_builds(stream, shared, cors),
         "/craft-panel-events" => serve_sse(stream, shared, cors),
         "/favicon.ico" => send_response(
             stream,
@@ -385,14 +441,7 @@ fn handle_get(
             cors,
             &[],
         ),
-        _ => {
-            if let Some(spec) = lookup("GET", route)
-                && let Some(dependency) = spec.python_dependency
-            {
-                return send_python_only(stream, route, dependency, cors);
-            }
-            send_json(stream, 404, &json!({"error": "Unknown endpoint"}), cors)
-        }
+        _ => send_json(stream, 404, &json!({"error": "Unknown endpoint"}), cors),
     }
 }
 
@@ -470,13 +519,26 @@ fn handle_post(
         return send_json(stream, 400, &json!({"error": "JSON object required"}), cors);
     };
 
-    if let Some(dependency) = spec.python_dependency {
-        return send_python_only(stream, route, dependency, cors);
-    }
-
     match route {
         "/ack" => handle_ack(stream, object, shared, cors),
         "/show" => handle_show(stream, object, shared, cors),
+        "/market-prices" => handle_market_prices(stream, object, shared, cors),
+        "/craft-quotes" => handle_craft_quotes(stream, object, shared, cors),
+        "/craft-market" => handle_craft_market(stream, object, shared, cors),
+        "/craft-model" => handle_craft_model(stream, object, shared, cors),
+        "/craft-panel-result" => handle_craft_panel_result(stream, object, shared, cors),
+        "/workerman" => handle_workerman(stream, object, shared, cors),
+        "/gear/builds" => handle_gear_save(stream, object, shared, cors),
+        "/grind-command" => match crate::live::queue_grind(shared, object) {
+            Ok(value) => send_json(stream, 202, &value, cors),
+            Err((status, error)) => send_json(stream, status, &json!({"error": error}), cors),
+        },
+        "/cp-read" => match crate::live::queue_cp(shared, object) {
+            Ok(value) => send_json(stream, 202, &value, cors),
+            Err((status, error)) => send_json(stream, status, &json!({"error": error}), cors),
+        },
+        "/gear/ocr" => handle_gear_ocr(stream, object, shared, cors),
+        "/gear/sweep" => handle_gear_sweep(stream, object, shared, cors),
         _ => send_json(stream, 404, &json!({"error": "Unknown endpoint"}), cors),
     }
 }
@@ -534,22 +596,807 @@ fn handle_show(
     send_json(stream, 200, &json!({"ok": true}), cors)
 }
 
-fn send_python_only(
+fn handle_gear_ocr(
     stream: &mut TcpStream,
-    route: &str,
-    dependency: &str,
+    body: &Map<String, Value>,
+    shared: &Shared,
     cors: Option<&str>,
 ) -> std::io::Result<()> {
+    if live::ocr_paused(shared) {
+        return send_json(
+            stream,
+            403,
+            &json!({"error": "Lite Use is enabled; equipment OCR is paused"}),
+            cors,
+        );
+    }
+    let Some(profile) = shared.profile() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Open the paired Windows app for equipment OCR"}),
+            cors,
+        );
+    };
+    if !live::begin_gear(shared) {
+        return send_json(
+            stream,
+            429,
+            &json!({"error": "Equipment reader is busy"}),
+            cors,
+        );
+    }
+    let executable = vision_readers::default_tesseract(Some(profile));
+    let result = vision_readers::gear::read_equipment(body, &executable);
+    live::finish_gear(shared);
+    match result {
+        Ok(report) => send_json(stream, 200, &report, cors),
+        Err(vision_readers::Error::Invalid(_)) => send_json(
+            stream,
+            400,
+            &json!({"error": "Use a valid cropped equipment image and loaded gear catalog"}),
+            cors,
+        ),
+        Err(_) => send_json(
+            stream,
+            503,
+            &json!({"error": "Equipment OCR unavailable. Check the reader in Windows settings or try a clearer tooltip capture."}),
+            cors,
+        ),
+    }
+}
+
+fn handle_gear_sweep(
+    stream: &mut TcpStream,
+    body: &Map<String, Value>,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    if live::ocr_paused(shared) {
+        return send_json(
+            stream,
+            403,
+            &json!({"error": "Lite Use is enabled; equipment OCR is paused"}),
+            cors,
+        );
+    }
+    if shared.profile().is_none() {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Open the paired Windows app for equipment OCR"}),
+            cors,
+        );
+    }
+    if !live::begin_gear(shared) {
+        return send_json(
+            stream,
+            429,
+            &json!({"error": "Equipment reader is busy"}),
+            cors,
+        );
+    }
+    let catalog = body.get("catalog").and_then(Value::as_array);
+    let valid = catalog.is_some_and(|catalog| {
+        !catalog.is_empty() && vision_readers::gear::validate_catalog(catalog).is_ok()
+    });
+    if !valid {
+        live::finish_gear(shared);
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Use a valid cropped equipment image and loaded gear catalog"}),
+            cors,
+        );
+    }
+    let id = live::queue_sweep(shared, catalog.cloned().unwrap_or_default());
+    send_json(stream, 202, &json!({"id": id, "stage": "waiting"}), cors)
+}
+
+fn send_prices(stream: &mut TcpStream, shared: &Shared, cors: Option<&str>) -> std::io::Result<()> {
+    let Some(path) = shared.history_path() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Price book unavailable"}),
+            cors,
+        );
+    };
+    match PriceBook::open_readonly(path).and_then(|book| book.all(None)) {
+        Ok(prices) => send_json(stream, 200, &json!({"prices": prices}), cors),
+        Err(_) => send_history_unavailable(stream, cors),
+    }
+}
+
+fn send_timer_earnings(
+    stream: &mut TcpStream,
+    target: &str,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    let Some(shared_loot) = shared.crafting_loot() else {
+        return send_json(
+            stream,
+            403,
+            &json!({"error": "Optional loot sharing is off"}),
+            cors,
+        );
+    };
+    let Some(path) = shared.history_path() else {
+        return send_json(
+            stream,
+            403,
+            &json!({"error": "Optional loot sharing is off"}),
+            cors,
+        );
+    };
+    let history = query_param(target, "history").unwrap_or_default();
+    if shared_loot.get("history_id").and_then(Value::as_str) != Some(history.as_str()) {
+        return send_json(
+            stream,
+            409,
+            &json!({"error": "History changed; reattach this timer"}),
+            cors,
+        );
+    }
+    let after = match query_param(target, "after") {
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(value) => value,
+            Err(_) => return invalid_timer_range(stream, cors),
+        },
+        None => 0,
+    };
+    let before = match finite_query(target, "before") {
+        Ok(value) => value,
+        Err(()) => return invalid_timer_range(stream, cors),
+    };
+    let since = match finite_query(target, "since") {
+        Ok(value) => value,
+        Err(()) => return invalid_timer_range(stream, cors),
+    };
+    let region = query_param(target, "region")
+        .unwrap_or_else(|| "NA".to_owned())
+        .to_uppercase();
+    if region != "NA" && region != "EU" {
+        return invalid_timer_range(stream, cors);
+    }
+    let kind = query_param(target, "kind");
+    let result = PriceBook::open_readonly(&path).and_then(|book| {
+        let prices = book.all(Some(&region))?;
+        activity::timer_earnings(
+            &path,
+            &prices,
+            after,
+            before,
+            since,
+            kind.as_deref(),
+            unix_now(),
+        )
+    });
+    match result {
+        Ok(mut value) => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("history_id".to_owned(), json!(history));
+            }
+            send_json(stream, 200, &value, cors)
+        }
+        Err(PlannerError::Invalid(_)) => invalid_timer_range(stream, cors),
+        Err(_) => send_history_unavailable(stream, cors),
+    }
+}
+
+fn invalid_timer_range(stream: &mut TcpStream, cors: Option<&str>) -> std::io::Result<()> {
+    send_json(stream, 400, &json!({"error": "Invalid timer range"}), cors)
+}
+
+fn finite_query(target: &str, name: &str) -> Result<Option<f64>, ()> {
+    match query_param(target, name) {
+        Some(raw) => raw
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(Some)
+            .ok_or(()),
+        None => Ok(None),
+    }
+}
+
+fn send_grind_session(
+    stream: &mut TcpStream,
+    target: &str,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    if shared.crafting_loot().is_none() {
+        return send_json(
+            stream,
+            403,
+            &json!({"error": "Optional loot sharing is off"}),
+            cors,
+        );
+    }
+    let Some(path) = shared.history_path() else {
+        return send_json(
+            stream,
+            403,
+            &json!({"error": "Optional loot sharing is off"}),
+            cors,
+        );
+    };
+    let session = query_param(target, "id").unwrap_or_default();
+    if session.chars().count() > 64 {
+        return send_json(stream, 400, &json!({"error": "Invalid session"}), cors);
+    }
+    let result = PriceBook::open_readonly(&path).and_then(|book| {
+        let prices = book.all(None)?;
+        activity::grind_session_detail(&path, &prices, &session, unix_now())
+    });
+    match result {
+        Ok(Some(value)) => send_json(stream, 200, &value, cors),
+        Ok(None) => send_json(stream, 404, &json!({"error": "Session not found"}), cors),
+        Err(PlannerError::Invalid(_)) => {
+            send_json(stream, 400, &json!({"error": "Invalid session"}), cors)
+        }
+        Err(_) => send_history_unavailable(stream, cors),
+    }
+}
+
+/// Read-only accepted-drop journal. Optional loot sharing gates it, like the
+/// grind detail. An absent quote table leaves prices unknown; curated
+/// treasures still keep their meaning, while an unreadable cache is
+/// unavailable. Time and session links come only from a recorded
+/// `big_drop_moments` row, never from the loot row's own label.
+fn send_big_drops(
+    stream: &mut TcpStream,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    if shared.crafting_loot().is_none() {
+        return send_json(
+            stream,
+            403,
+            &json!({"error": "Optional loot sharing is off"}),
+            cors,
+        );
+    }
+    let Some(path) = shared.history_path() else {
+        return send_json(
+            stream,
+            403,
+            &json!({"error": "Optional loot sharing is off"}),
+            cors,
+        );
+    };
+    match profile::big_drops_journal(&path) {
+        Ok(view) => send_json(stream, 200, &view, cors),
+        Err(_) => send_history_unavailable(stream, cors),
+    }
+}
+
+fn send_gear_extras(
+    stream: &mut TcpStream,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    let (Some(profile), Some(_)) = (shared.profile(), shared.history_path()) else {
+        return send_json(stream, 200, &json!({"items": []}), cors);
+    };
     send_json(
         stream,
-        501,
-        &json!({
-            "error": format!("{route} is not available in the Rust bridge yet"),
-            "python_dependency": dependency,
-            "rust_status": "not_ported",
-        }),
+        200,
+        &json!({"items": gear::equipment_extras(profile)}),
         cors,
     )
+}
+
+fn send_gear_builds(
+    stream: &mut TcpStream,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    let Some(_) = shared.history_path() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Windows profile unavailable"}),
+            cors,
+        );
+    };
+    let Some(profile) = shared.profile() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Windows profile unavailable"}),
+            cors,
+        );
+    };
+    let _guard = shared
+        .gear_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match gear::load_backup(profile) {
+        Ok(Some(payload)) => send_json(stream, 200, &payload, cors),
+        Ok(None) => send_json(
+            stream,
+            404,
+            &json!({"error": "No Windows gear backup yet"}),
+            cors,
+        ),
+        Err(_) => send_json(
+            stream,
+            503,
+            &json!({"error": "Gear backup could not be read; current browser builds are safe"}),
+            cors,
+        ),
+    }
+}
+
+/// Advisory profile ownership for a write. It is released at the end of the
+/// request, so reads stay available while Python owns the profile and every
+/// writer is serialized with it. When this bridge's own tool reader is the
+/// capture owner, the process already holds that lock and does not try to take
+/// it a second time.
+fn write_lock(shared: &Shared) -> Result<Option<ProfileLock>, vision_store::StoreError> {
+    if shared.owns_capture() {
+        return Ok(None);
+    }
+    ProfileLock::acquire(shared.profile().ok_or_else(|| {
+        vision_store::StoreError::AlreadyRunning(std::path::PathBuf::from("profile"))
+    })?)
+    .map(Some)
+}
+
+fn handle_market_prices(
+    stream: &mut TcpStream,
+    body: &Map<String, Value>,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    let Some(path) = shared.history_path() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Price book unavailable"}),
+            cors,
+        );
+    };
+    let (Some(items), Some(region)) = (body.get("items"), body.get("region")) else {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    };
+    let Some(region) = region.as_str() else {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    };
+    // The Python app holds the profile lock while it owns capture. Refuse a
+    // concurrent writer instead of racing its SQLite connection.
+    let Ok(_profile_lock) = write_lock(shared) else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Profile is in use by another app; retry when it closes"}),
+            cors,
+        );
+    };
+    match PriceBook::open(path).and_then(|book| book.update_market(items, region, true)) {
+        Ok(count) => send_json(
+            stream,
+            200,
+            &json!({"ok": true, "quotes_received": count}),
+            cors,
+        ),
+        Err(PlannerError::Invalid(_)) => send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        ),
+        Err(_) => send_history_unavailable(stream, cors),
+    }
+}
+
+fn handle_craft_quotes(
+    stream: &mut TcpStream,
+    body: &Map<String, Value>,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    let Some(path) = shared.history_path() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Price book unavailable"}),
+            cors,
+        );
+    };
+    let Some(region) = body.get("region").and_then(Value::as_str) else {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    };
+    let region = region.to_uppercase();
+    let result = PriceBook::open_readonly(path).and_then(|book| {
+        if let Some(ids) = body.get("ids") {
+            let Some(ids) = ids.as_array() else {
+                return Err(PlannerError::invalid("Invalid recipe item ID"));
+            };
+            let ids = ids
+                .iter()
+                .map(|id| id.as_i64())
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| PlannerError::invalid("Invalid recipe item ID"))?;
+            book.cached_recipe_quotes(&ids, &region)
+        } else if let Some(names) = body.get("names") {
+            let Some(names) = names.as_array() else {
+                return Err(PlannerError::invalid("Invalid item names"));
+            };
+            let names = names
+                .iter()
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| PlannerError::invalid("Invalid item names"))?;
+            book.cached_names(&names, &region)
+        } else {
+            Err(PlannerError::invalid("Invalid recipe lookup"))
+        }
+    });
+    match result {
+        Ok(items) => send_json(
+            stream,
+            200,
+            &json!({"items": items, "region": region}),
+            cors,
+        ),
+        Err(PlannerError::Invalid(_)) => send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        ),
+        Err(_) => send_json(
+            stream,
+            503,
+            &json!({"error": "Market lookup unavailable; cached values retained"}),
+            cors,
+        ),
+    }
+}
+
+fn handle_craft_market(
+    stream: &mut TcpStream,
+    body: &Map<String, Value>,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    let Some(path) = shared.history_path() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Price book unavailable"}),
+            cors,
+        );
+    };
+    let Some(region) = body.get("region").and_then(Value::as_str) else {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    };
+    let region = region.to_uppercase();
+    match PriceBook::open_readonly(path).and_then(|book| book.cached_recipe_snapshot(&region)) {
+        Ok(snapshot) => send_json(
+            stream,
+            200,
+            &json!({
+                "items": snapshot.items,
+                "region": region,
+                "complete": snapshot.missing.is_empty(),
+                "missing": snapshot.missing,
+            }),
+            cors,
+        ),
+        Err(PlannerError::Invalid(_)) => send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        ),
+        Err(_) => send_json(
+            stream,
+            503,
+            &json!({"error": "Market lookup unavailable; cached values retained"}),
+            cors,
+        ),
+    }
+}
+
+fn handle_craft_model(
+    stream: &mut TcpStream,
+    body: &Map<String, Value>,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    if body.get("instance_id").and_then(Value::as_str) != Some(shared.instance_id.as_str()) {
+        return send_json(stream, 409, &json!({"error": "Unknown instance"}), cors);
+    }
+    let Some(path) = shared.history_path() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Price book unavailable"}),
+            cors,
+        );
+    };
+    let Ok(_profile_lock) = write_lock(shared) else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Profile is in use by another app; retry when it closes"}),
+            cors,
+        );
+    };
+    match craft::save_model(&path, &Value::Object(body.clone())) {
+        Ok(model) => send_json(stream, 200, &json!({"ok": true, "model": model}), cors),
+        Err(PlannerError::Invalid(_)) => {
+            send_json(stream, 400, &json!({"error": "Invalid price model"}), cors)
+        }
+        Err(_) => send_history_unavailable(stream, cors),
+    }
+}
+
+fn handle_craft_panel_result(
+    stream: &mut TcpStream,
+    body: &Map<String, Value>,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    if body.get("instance_id").and_then(Value::as_str) != Some(shared.instance_id.as_str()) {
+        return send_json(stream, 409, &json!({"error": "Unknown instance"}), cors);
+    }
+    let Some(request) = shared.craft_panel_request() else {
+        return send_json(stream, 409, &json!({"error": "Stale request"}), cors);
+    };
+    if body.get("id").and_then(Value::as_str) != request.get("id").and_then(Value::as_str) {
+        return send_json(stream, 409, &json!({"error": "Stale request"}), cors);
+    }
+    let Some(result) = body.get("result").filter(|result| result.is_object()) else {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    };
+    if serde_json::to_vec(result).map_or(true, |payload| payload.len() > 14_000) {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    }
+    let Some(recipe) = request.get("recipe").and_then(Value::as_str) else {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    };
+    match craft::validate_reply(result, recipe) {
+        Ok(validated) => {
+            let accepted =
+                shared.accept_craft_panel_result(request["id"].as_str().unwrap_or(""), validated);
+            if accepted {
+                send_json(stream, 200, &json!({"ok": true}), cors)
+            } else {
+                send_json(stream, 409, &json!({"error": "Stale request"}), cors)
+            }
+        }
+        Err(_) => send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        ),
+    }
+}
+
+fn handle_workerman(
+    stream: &mut TcpStream,
+    body: &Map<String, Value>,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    let Some(_) = shared.history_path() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Open the paired Windows app for Workerman modeling"}),
+            cors,
+        );
+    };
+    let Some(profile) = shared.profile() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Open the paired Windows app for Workerman modeling"}),
+            cors,
+        );
+    };
+    let action = body.get("action").and_then(Value::as_str);
+    let reference = workerman::cached_reference(profile);
+    if action == Some("reference") {
+        return match reference {
+            Ok(reference) => {
+                let fresh = reference
+                    .get("fetchedAt")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|stamp| unix_now() - stamp < 7.0 * 86_400.0);
+                if fresh {
+                    send_json(stream, 200, &reference, cors)
+                } else {
+                    send_json(
+                        stream,
+                        503,
+                        &json!({"error": "Workerman reference refresh is Python-only; cached reference preserved"}),
+                        cors,
+                    )
+                }
+            }
+            Err(_) => send_json(
+                stream,
+                503,
+                &json!({"error": "Workerman reference refresh is Python-only; cached reference preserved"}),
+                cors,
+            ),
+        };
+    }
+    if action != Some("model") {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    }
+    let Ok(reference) = reference else {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    };
+    let node = body.get("node").map(|node| match node {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    });
+    let job = reference["jobs"]
+        .as_array()
+        .and_then(|jobs| {
+            jobs.iter().find(|job| {
+                job.get("id").is_some_and(|id| {
+                    Some(id.to_string()) == node || id.as_str() == node.as_deref()
+                })
+            })
+        })
+        .cloned();
+    let empty_assumptions = json!({});
+    let (Some(job), Some(state), Some(assumptions)) = (
+        job,
+        body.get("state").filter(|state| state.is_object()),
+        Some(body.get("assumptions").unwrap_or(&empty_assumptions))
+            .filter(|value| value.is_object()),
+    ) else {
+        return send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        );
+    };
+    let Some(path) = shared.history_path() else {
+        return send_history_unavailable(stream, cors);
+    };
+    let result = PriceBook::open_readonly(path).and_then(|book| {
+        let prices = book.all(body.get("region").and_then(Value::as_str))?;
+        let report = cp::calculate(state, &prices)?;
+        workerman::model_job(&job, &report, &prices, Some(assumptions))
+    });
+    match result {
+        Ok(model) => send_json(stream, 200, &model, cors),
+        Err(PlannerError::Invalid(_)) => send_json(
+            stream,
+            400,
+            &json!({"error": "Invalid price or acknowledgment"}),
+            cors,
+        ),
+        Err(_) => send_history_unavailable(stream, cors),
+    }
+}
+
+fn handle_gear_save(
+    stream: &mut TcpStream,
+    body: &Map<String, Value>,
+    shared: &Shared,
+    cors: Option<&str>,
+) -> std::io::Result<()> {
+    let Some(_) = shared.history_path() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Windows profile unavailable"}),
+            cors,
+        );
+    };
+    let Some(profile) = shared.profile() else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Windows profile unavailable"}),
+            cors,
+        );
+    };
+    let Ok(_profile_lock) = write_lock(shared) else {
+        return send_json(
+            stream,
+            503,
+            &json!({"error": "Profile is in use by another app; retry when it closes"}),
+            cors,
+        );
+    };
+    let _guard = shared
+        .gear_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match gear::save_backup(profile, &Value::Object(body.clone())) {
+        Ok(result) => send_json(stream, 200, &result, cors),
+        Err(PlannerError::Invalid(_)) => {
+            send_json(stream, 400, &json!({"error": "Invalid gear backup"}), cors)
+        }
+        Err(PlannerError::Io(_)) => send_json(
+            stream,
+            503,
+            &json!({"error": "Could not save Windows backup; export a JSON backup instead"}),
+            cors,
+        ),
+        Err(_) => send_json(
+            stream,
+            503,
+            &json!({"error": "Could not save Windows backup; export a JSON backup instead"}),
+            cors,
+        ),
+    }
+}
+
+fn send_history_unavailable(stream: &mut TcpStream, cors: Option<&str>) -> std::io::Result<()> {
+    send_json(
+        stream,
+        503,
+        &json!({"error": "Local history is busy or unavailable; retained values are unchanged"}),
+        cors,
+    )
+}
+
+fn unix_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 enum BodyError {
@@ -707,7 +1554,6 @@ fn reason(status: u16) -> &'static str {
         415 => "Unsupported Media Type",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
-        501 => "Not Implemented",
         503 => "Service Unavailable",
         _ => "Response",
     }

@@ -222,7 +222,7 @@ fn planner_opens_a_big_drops_window_and_stops() {
         "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("planner: local Big Drops, CP, Imperial and Market views"),
+        stdout.contains("planner: local Big Drops, CP, Imperial, Market and Fairy views"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("planner: stopped"), "stdout: {stdout}");
@@ -242,6 +242,69 @@ fn planner_opens_a_big_drops_window_and_stops() {
         store.count().unwrap(),
         1,
         "the planner must not add or remove a loot row"
+    );
+}
+
+/// Open the real host on a disposable profile, switch the rail to the last
+/// view, and check the diagnostic Fairy page. The ledger has one Treasure row
+/// and one non-Treasure row; only the exact Treasure family may appear.
+#[cfg(windows)]
+#[test]
+fn planner_reads_the_fairy_catalog_and_recorded_treasure_finds() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB};
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let history = profile.join("loot-history.sqlite3");
+    {
+        let mut store = vision_store::Store::open(&history).unwrap();
+        for (item, quantity) in [
+            ("Archaeologist's Map Piece", 2),
+            ("Archaeologist's Map Piece", 1),
+            ("Black Stone", 9),
+        ] {
+            store
+                .add(
+                    item,
+                    quantity,
+                    "OCR",
+                    "s1",
+                    "Drop",
+                    Some("2026-12-09T10:00:00+00:00"),
+                )
+                .unwrap();
+        }
+    }
+    let child = spawn_planner(&profile, 6_000);
+    let window = wait_for_planner_window(child.id());
+    post_key(window, VK_TAB.0);
+    post_key(window, VK_END.0);
+    let output = child.wait_with_output().expect("wait for vision planner");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let pages = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("planner: page "))
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("parse a page summary"))
+        .collect::<Vec<_>>();
+    let trace = pages
+        .iter()
+        .find(|page| page["view"] == "fairy")
+        .expect("the Fairy page must trace after loading");
+    assert_eq!(trace["state"], "ready");
+    assert_eq!(trace["treasures"], 12);
+    assert_eq!(trace["recorded"], 1);
+    assert_eq!(trace["recorded_units"], 3);
+    assert!(trace["recorded_note"].is_null());
+    let store = vision_store::Store::open_read_only(&history).unwrap();
+    assert_eq!(
+        store.count().unwrap(),
+        3,
+        "the Fairy view must not change loot"
     );
 }
 
@@ -714,7 +777,7 @@ fn planner_loads_imperial_with_unknown_prices_and_local_filters() {
 #[cfg(windows)]
 #[test]
 fn planner_reads_market_regions_and_reloads_the_cache() {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB, VK_UP};
 
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("profile");
@@ -744,6 +807,7 @@ fn planner_reads_market_regions_and_reloads_the_cache() {
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
     post_key(window, VK_END.0);
+    post_key(window, VK_UP.0); // End is Fairy; one step back is Market.
     std::thread::sleep(std::time::Duration::from_millis(1_200));
     click_market_control(window, "EU");
     std::thread::sleep(std::time::Duration::from_millis(900));

@@ -28,9 +28,9 @@ use windows::Win32::Graphics::Gdi::{
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
     DeleteObject, DrawTextW, EndPaint, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect,
     FrameRect, GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, HDC, HFONT, HGDIOBJ,
-    HMONITOR, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-    MonitorFromWindow, NULL_PEN, PAINTSTRUCT, Polygon, ScreenToClient, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    HMONITOR, IntersectClipRect, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromRect, MonitorFromWindow, NULL_PEN, PAINTSTRUCT, Polygon, RestoreDC, SaveDC,
+    ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -137,6 +137,7 @@ pub fn run(source: Arc<dyn PlannerSource>, options: PlannerOptions) -> Result<()
         has_focus: false,
         wheel_remainder: 0,
         imperial_detail_scroll: 0,
+        fairy_detail_scroll: 0,
     };
     unsafe {
         SetWindowLongPtrW(window, GWLP_USERDATA, &mut app as *mut PlannerApp as isize);
@@ -178,6 +179,7 @@ struct PlannerApp {
     has_focus: bool,
     wheel_remainder: i16,
     imperial_detail_scroll: usize,
+    fairy_detail_scroll: usize,
 }
 
 impl PlannerApp {
@@ -278,6 +280,9 @@ impl PlannerApp {
                     PlannerSection::Market => source
                         .market(market_region)
                         .map(|page| PlannerPage::Market(Box::new(page))),
+                    PlannerSection::Fairy => source
+                        .fairy()
+                        .map(|page| PlannerPage::Fairy(Box::new(page))),
                 };
                 let _ = sender.send((section, page));
             }) {
@@ -385,6 +390,7 @@ impl PlannerApp {
         self.model.cancel_cp_edit();
         self.model.cancel_imperial_edit();
         self.imperial_detail_scroll = 0;
+        self.fairy_detail_scroll = 0;
         self.model.select_section(section);
         self.receiver = None;
         self.start_refresh(true);
@@ -424,6 +430,9 @@ impl PlannerApp {
                 let (section, result) = *result;
                 self.model.apply(section, result);
                 if section == self.model.section {
+                    if section == PlannerSection::Fairy {
+                        self.fairy_detail_scroll = 0;
+                    }
                     if section == PlannerSection::Imperial
                         && self.model.focus == FocusArea::ImperialMastery
                         && let Some(page) = self.model.imperial_page_mut()
@@ -650,7 +659,7 @@ impl PlannerApp {
                 painter.frame(item, COLOR_FOCUS);
             }
         }
-        let last_item = layout.nav_item(PlannerSection::Market);
+        let last_item = layout.nav_item(PlannerSection::Fairy);
         let hint_top = (layout.nav.bottom() - 112.0 * scale).max(last_item.bottom());
         painter.text(
             "LOCAL PREVIEW",
@@ -665,7 +674,7 @@ impl PlannerApp {
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         painter.text(
-            "Big Drops reads the ledger.\nCP and Imperial edits stay in\nthis window. Market reads\nthe cached quotes. The browser\nplanner remains available.",
+            "Big Drops reads the ledger.\nCP, Imperial and Market stay\nlocal. Fairy reads the catalog\nand recorded treasure finds.",
             Rect::new(
                 layout.nav.x + 20.0 * scale,
                 hint_top + 22.0 * scale,
@@ -734,6 +743,19 @@ impl PlannerApp {
                     COLOR_TEAL
                 } else {
                     COLOR_MUTED
+                },
+            ),
+            PlannerPage::Fairy(page) => (
+                "Fairy Codex",
+                "Bundled catalog and recorded observations. Not ownership; no vault write.",
+                match page.state {
+                    PageState::Unavailable(_) => "CATALOG UNAVAILABLE".to_owned(),
+                    _ => "READ-ONLY CATALOG".to_owned(),
+                },
+                if page.state.is_ready() {
+                    COLOR_TEAL
+                } else {
+                    COLOR_GOLD
                 },
             ),
         };
@@ -1065,6 +1087,24 @@ impl PlannerApp {
                     (labels[2].to_owned(), format_count(page.remaining())),
                 ]
             }
+            PlannerPage::Fairy(page) => [
+                (
+                    "TREASURES".to_owned(),
+                    format_count(Some(page.treasures.len() as i64)),
+                ),
+                (
+                    "CATALOG PARTS".to_owned(),
+                    format_count(Some(page.parts_count() as i64)),
+                ),
+                (
+                    "RECORDED UNITS".to_owned(),
+                    if page.recorded.is_empty() {
+                        "—".to_owned()
+                    } else {
+                        format_count(Some(page.recorded_units()))
+                    },
+                ),
+            ],
             PlannerPage::Imperial(_) | PlannerPage::Market(_) => {
                 unreachable!("handled above")
             }
@@ -1485,6 +1525,10 @@ impl PlannerApp {
             self.paint_market_table(painter, layout);
             return;
         }
+        if matches!(self.model.page(), PlannerPage::Fairy(_)) {
+            self.paint_fairy_table(painter, layout);
+            return;
+        }
         let Some(page) = self.model.big_drops() else {
             return;
         };
@@ -1684,6 +1728,10 @@ impl PlannerApp {
         }
         if matches!(self.model.page(), PlannerPage::Market(_)) {
             self.paint_market_detail(painter, layout);
+            return;
+        }
+        if matches!(self.model.page(), PlannerPage::Fairy(_)) {
+            self.paint_fairy_detail(painter, layout);
             return;
         }
         let scale = self.render_scale;
@@ -1903,6 +1951,360 @@ impl PlannerApp {
                 COLOR_MUTED,
                 painter.fonts.small,
                 DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
+    /// The bundled treasure shelf. It is a catalog, not a collection: every row
+    /// comes from the immutable asset, and the detail rail separates catalog
+    /// parts from observed loot.
+    fn paint_fairy_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(page) = self.model.fairy() else {
+            return;
+        };
+        let scale = self.render_scale;
+        painter.fill(layout.table, COLOR_PANEL);
+        painter.fill(layout.table_header, COLOR_PANEL_ALT);
+        painter.fill(
+            Rect::new(
+                layout.table.x,
+                layout.table_header.bottom() - 1.0 * scale,
+                layout.table.width,
+                1.0 * scale,
+            ),
+            COLOR_LINE,
+        );
+        let columns = fairy_table_columns(layout.table.x, layout.table.width);
+        for (label, column, flags) in [
+            ("TREASURE", columns[0], DT_LEFT),
+            ("RARITY", columns[1], DT_LEFT),
+            ("PARTS", columns[2], DT_RIGHT),
+        ] {
+            painter.text(
+                label,
+                Rect::new(
+                    column.0 + 8.0 * scale,
+                    layout.table_header.y,
+                    (column.1 - 16.0 * scale).max(0.0),
+                    layout.table_header.height,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        match &page.state {
+            PageState::Loading => {
+                painter.text(
+                    "Reading the bundled Fairy catalog…",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 14.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                return;
+            }
+            PageState::Unavailable(message) => {
+                painter.text(
+                    "Fairy catalog unavailable",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 14.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    message,
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 42.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        (layout.table_rows.height - 50.0 * scale).max(0.0),
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready if page.treasures.is_empty() => {
+                painter.text(
+                    "The bundled Fairy catalog has no treasures.",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 16.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                return;
+            }
+            PageState::Ready => {}
+        }
+        let visible = layout.visible_rows();
+        let first = self.model.offset.min(page.treasures.len());
+        let count = visible.min(page.treasures.len().saturating_sub(first));
+        let clip = painter.clip(layout.table_rows);
+        for slot in 0..count {
+            let index = first + slot;
+            let row = &page.treasures[index];
+            let top = layout.table_rows.y + slot as f32 * layout.row_height;
+            let row_rect = Rect::new(
+                layout.table_rows.x,
+                top,
+                layout.table_rows.width,
+                layout.row_height,
+            );
+            if self.model.selected == Some(index) {
+                painter.fill(row_rect, COLOR_SELECTED);
+                painter.fill(
+                    Rect::new(row_rect.x, row_rect.y, 2.0 * scale, row_rect.height),
+                    COLOR_ACCENT,
+                );
+            }
+            painter.fill(
+                Rect::new(row_rect.x, row_rect.bottom() - 1.0, row_rect.width, 1.0),
+                COLOR_LINE,
+            );
+            let text_top = row_rect.y + (layout.row_height - 17.0 * scale) / 2.0;
+            let cells = [
+                (row.name.clone(), columns[0], DT_LEFT, COLOR_TEXT),
+                (
+                    if row.rarity.is_empty() {
+                        "—".to_owned()
+                    } else {
+                        row.rarity.clone()
+                    },
+                    columns[1],
+                    DT_LEFT,
+                    if row.rarity.is_empty() {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEAL
+                    },
+                ),
+                (
+                    format_count(Some(row.parts.len() as i64)),
+                    columns[2],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+            ];
+            for (text, column, flags, color) in cells {
+                painter.text(
+                    &text,
+                    Rect::new(
+                        column.0 + 8.0 * scale,
+                        text_top,
+                        (column.1 - 16.0 * scale).max(0.0),
+                        17.0 * scale,
+                    ),
+                    color,
+                    painter.fonts.small,
+                    flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        painter.restore(clip);
+        if self.has_focus && self.model.focus == FocusArea::Rows {
+            painter.frame(layout.table_rows, COLOR_FOCUS);
+        }
+        if page.treasures.len() > visible {
+            let track = Rect::new(
+                layout.table.right() - 6.0 * scale,
+                layout.table_rows.y + 4.0 * scale,
+                3.0 * scale,
+                (layout.table_rows.height - 8.0 * scale).max(1.0),
+            );
+            painter.fill(track, COLOR_LINE);
+            let thumb_height = (track.height * visible as f32 / page.treasures.len() as f32)
+                .max(24.0 * scale)
+                .min(track.height);
+            let max_offset = page.treasures.len().saturating_sub(visible).max(1);
+            let thumb_y = track.y
+                + (track.height - thumb_height) * self.model.offset as f32 / max_offset as f32;
+            painter.fill(
+                Rect::new(track.x, thumb_y, track.width, thumb_height),
+                COLOR_ACCENT,
+            );
+        }
+    }
+
+    /// The catalog detail and its scrollable part/find list. The fixed upper
+    /// block states what the catalog claims; the body separates source parts
+    /// from recorded observations so one can never look like the other.
+    fn paint_fairy_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        painter.fill(layout.detail, COLOR_PANEL);
+        painter.fill(
+            Rect::new(
+                layout.detail.x,
+                layout.detail.y,
+                3.0 * scale,
+                layout.detail.height,
+            ),
+            COLOR_LINE,
+        );
+        painter.text(
+            "SELECTED TREASURE",
+            Rect::new(
+                layout.detail.x + 16.0 * scale,
+                layout.detail.y + 13.0 * scale,
+                layout.detail.width - 32.0 * scale,
+                15.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let Some(page) = self.model.fairy() else {
+            return;
+        };
+        let Some(row) = self
+            .model
+            .selected
+            .and_then(|index| page.treasures.get(index))
+        else {
+            painter.text(
+                match page.state {
+                    PageState::Loading => "Reading the bundled Fairy catalog…",
+                    PageState::Unavailable(_) => "No Fairy catalog is available.",
+                    PageState::Ready => "Select a treasure to inspect its parts.",
+                },
+                Rect::new(
+                    layout.detail.x + 16.0 * scale,
+                    layout.detail.y + 40.0 * scale,
+                    (layout.detail.width - 32.0 * scale).max(0.0),
+                    46.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.body,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+            return;
+        };
+        let x = layout.detail.x + 16.0 * scale;
+        let width = (layout.detail.width - 32.0 * scale).max(0.0);
+        painter.text(
+            &row.name,
+            Rect::new(x, layout.detail.y + 32.0 * scale, width, 38.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.body,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
+        let meta = match (row.rarity.is_empty(), row.tag.is_empty()) {
+            (false, false) => format!("{} · {}", row.rarity, row.tag),
+            (false, true) => row.rarity.clone(),
+            (true, false) => row.tag.clone(),
+            (true, true) => "Rarity and source tags unknown".to_owned(),
+        };
+        painter.text(
+            &meta,
+            Rect::new(x, layout.detail.y + 72.0 * scale, width, 15.0 * scale),
+            COLOR_TEAL,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.text(
+            "BENEFIT",
+            Rect::new(x, layout.detail.y + 92.0 * scale, width, 12.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        painter.text(
+            &row.benefit,
+            Rect::new(x, layout.detail.y + 106.0 * scale, width, 32.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.small,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
+        painter.text(
+            &row.description,
+            Rect::new(x, layout.detail.y + 140.0 * scale, width, 44.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
+        let body_y = layout.detail.y + 190.0 * scale;
+        painter.fill(
+            Rect::new(x, body_y - 5.0 * scale, width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        let mut rows: Vec<(String, COLORREF)> =
+            vec![(format!("PARTS · {}", row.parts.len()), COLOR_MUTED)];
+        if row.parts.is_empty() {
+            rows.push(("The catalog names no parts.".to_owned(), COLOR_MUTED));
+        }
+        for part in &row.parts {
+            rows.push((format!("• {}", part.name), COLOR_TEXT));
+            if !part.place.is_empty() {
+                rows.push((format!("   {}", part.place), COLOR_MUTED));
+            }
+        }
+        rows.push((
+            "RECORDED TREASURE FINDS · OBSERVATIONS".to_owned(),
+            COLOR_MUTED,
+        ));
+        rows.push((
+            "Observations, not verified ownership.".to_owned(),
+            COLOR_MUTED,
+        ));
+        rows.push((
+            "Identical text cannot identify a piece.".to_owned(),
+            COLOR_MUTED,
+        ));
+        if page.recorded.is_empty() {
+            rows.push((
+                page.recorded_note
+                    .clone()
+                    .unwrap_or_else(|| "No treasure-family finds recorded yet.".to_owned()),
+                COLOR_MUTED,
+            ));
+        }
+        for find in &page.recorded {
+            rows.push((
+                format!("• {} × {}", find.item, format_count(Some(find.quantity))),
+                COLOR_TEAL,
+            ));
+        }
+        let line_height = 17.0 * scale;
+        let visible = (((layout.detail.bottom() - body_y).max(0.0)) / line_height).floor() as usize;
+        let max_scroll = rows.len().saturating_sub(visible.max(1));
+        let scroll = self.fairy_detail_scroll.min(max_scroll);
+        for (index, (text, color)) in rows.iter().skip(scroll).take(visible).enumerate() {
+            painter.text(
+                text,
+                Rect::new(x, body_y + index as f32 * line_height, width, line_height),
+                *color,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        if max_scroll > 0 && visible > 0 {
+            painter.text(
+                &format!("SCROLL {}/{} · wheel", scroll + 1, max_scroll + 1),
+                Rect::new(
+                    x,
+                    layout.detail.bottom() - 16.0 * scale,
+                    width,
+                    13.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
         }
     }
@@ -3368,6 +3770,14 @@ impl PlannerApp {
                 PageState::Unavailable(_) => "Market cache unavailable — F5 retries".to_owned(),
                 PageState::Ready => page.live_note.clone().unwrap_or_else(|| page.basis.clone()),
             },
+            PlannerPage::Fairy(page) => match &page.state {
+                PageState::Loading => "Reading the bundled Fairy catalog…".to_owned(),
+                PageState::Unavailable(_) => "Fairy catalog unavailable — F5 retries".to_owned(),
+                PageState::Ready => page
+                    .recorded_note
+                    .clone()
+                    .unwrap_or_else(|| page.basis.clone()),
+            },
         };
         painter.text(
             &left,
@@ -3390,6 +3800,9 @@ impl PlannerApp {
             }
             FocusArea::Rows if self.model.section == PlannerSection::Market => {
                 "N/E region  ·  R cache  ·  L live  ·  ↑↓ select"
+            }
+            FocusArea::Rows if self.model.section == PlannerSection::Fairy => {
+                "↑↓ select  ·  wheel detail  ·  F5 refresh  ·  Esc close"
             }
             FocusArea::Rows => "F5 refresh  ·  ↑↓ select  ·  Tab focus  ·  Esc close",
         };
@@ -3439,6 +3852,7 @@ impl PlannerApp {
             }
             WM_SIZE => {
                 self.imperial_detail_scroll = 0;
+                self.fairy_detail_scroll = 0;
                 let _ = self.refit(false);
                 unsafe {
                     let _ = InvalidateRect(Some(self.window), None, false);
@@ -3538,6 +3952,7 @@ impl PlannerApp {
                     }
                     if filters_changed {
                         self.imperial_detail_scroll = 0;
+                        self.fairy_detail_scroll = 0;
                         self.model.remember_imperial_filters();
                         self.model.focus = FocusArea::Rows;
                     }
@@ -3558,6 +3973,7 @@ impl PlannerApp {
                         layout.row_at(x, y, self.model.offset, self.model.row_count())
                     {
                         self.imperial_detail_scroll = 0;
+                        self.fairy_detail_scroll = 0;
                         self.model.select(index);
                         self.model.focus = FocusArea::Rows;
                         self.model.ensure_visible(layout.visible_rows());
@@ -3609,6 +4025,12 @@ impl PlannerApp {
                             self.imperial_detail_scroll =
                                 (self.imperial_detail_scroll as isize - steps as isize)
                                     .clamp(0, max) as usize;
+                        } else if matches!(self.model.page(), PlannerPage::Fairy(_))
+                            && layout.detail.contains(point.x as f32, point.y as f32)
+                        {
+                            self.fairy_detail_scroll =
+                                (self.fairy_detail_scroll as isize - steps as isize).clamp(0, 128)
+                                    as usize;
                         } else {
                             self.model
                                 .scroll_by(-(steps as isize) * 3, layout.visible_rows());
@@ -3623,6 +4045,7 @@ impl PlannerApp {
             WM_KEYDOWN => {
                 let key = wparam.0 as u16;
                 self.imperial_detail_scroll = 0;
+                self.fairy_detail_scroll = 0;
                 if self.model.focus == FocusArea::ImperialMastery {
                     let digit = digit_value(key);
                     let mut trace = false;
@@ -3840,7 +4263,7 @@ impl PlannerApp {
                     k if k == VK_HOME.0 && navigation => {
                         self.switch_section(PlannerSection::BigDrops)
                     }
-                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Market),
+                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Fairy),
                     k if k == VK_HOME.0 => self.model.select_first(),
                     k if k == VK_END.0 => self.model.select_last(),
                     k if k == VK_PRIOR.0 => self.model.move_selection(-(visible.max(1) as isize)),
@@ -4054,6 +4477,23 @@ impl Painter<'_> {
         }
     }
 
+    /// Clip text and fills to the table body so a partially visible last row
+    /// cannot paint through the footer. The returned state must be restored.
+    fn clip(&self, area: Rect) -> i32 {
+        unsafe {
+            let saved = SaveDC(self.dc);
+            let rect = to_rect(area);
+            let _ = IntersectClipRect(self.dc, rect.left, rect.top, rect.right, rect.bottom);
+            saved
+        }
+    }
+
+    fn restore(&self, saved: i32) {
+        unsafe {
+            let _ = RestoreDC(self.dc, saved);
+        }
+    }
+
     fn frame(&self, area: Rect, color: COLORREF) {
         unsafe {
             let brush = CreateSolidBrush(color);
@@ -4190,6 +4630,10 @@ fn imperial_table_headers(width: f32, scale: f32) -> [&'static str; 6] {
             "BUY STOCK",
         ]
     }
+}
+
+fn fairy_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 3] {
+    columns_with(origin_x, width, [0.54, 0.25, 0.21])
 }
 
 fn market_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 5] {
@@ -4369,10 +4813,10 @@ unsafe extern "system" fn wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_rect, imperial_table_columns, imperial_table_headers, market_table_columns,
-        table_columns,
+        clamp_rect, fairy_table_columns, imperial_table_columns, imperial_table_headers,
+        market_table_columns, table_columns,
     };
-    use crate::planner::PlannerLayout;
+    use crate::planner::{PlannerLayout, PlannerSection};
     use windows::Win32::Foundation::RECT;
 
     #[test]
@@ -4449,6 +4893,34 @@ mod tests {
                 (columns[4].0 + columns[4].1 - layout.table.right()).abs() < 0.001,
                 "market columns must end at the table edge"
             );
+        }
+    }
+
+    #[test]
+    fn fairy_columns_and_the_fifth_nav_item_fit_at_the_minimum() {
+        for (width, height) in [(1024.0, 700.0), (1920.0, 1080.0)] {
+            let layout = PlannerLayout::for_size(width, height, 1.0);
+            let columns = fairy_table_columns(layout.table.x, layout.table.width);
+            assert!(
+                columns[0].1 - 16.0 >= 140.0,
+                "treasure name at {width} is too narrow"
+            );
+            assert!(
+                columns[1].1 - 16.0 >= 60.0,
+                "rarity at {width} is too narrow"
+            );
+            assert!(
+                columns[2].1 - 16.0 >= 44.0,
+                "part count at {width} is too narrow"
+            );
+            assert!(
+                (columns[2].0 + columns[2].1 - layout.table.right()).abs() < 0.001,
+                "Fairy columns must end at the table edge"
+            );
+            let last = layout.nav_item(PlannerSection::Fairy);
+            assert!(last.height > 0.0);
+            assert!(last.bottom() < layout.nav.bottom());
+            assert!(last.right() <= layout.nav.right());
         }
     }
 

@@ -9,24 +9,58 @@ use std::sync::Arc;
 
 /// Fast, stable 64-bit fingerprint of a row crop.
 ///
-/// Word-at-a-time FNV-style mixing: much faster than byte-at-a-time and stable
-/// across builds (unlike `DefaultHasher`).
+/// Four independent lanes consume 32 bytes per step, so the multiply chains
+/// overlap instead of forming one serial dependency chain. The final splitmix64
+/// avalanche keeps a one-byte edit visible. Stable across builds (unlike
+/// `DefaultHasher`).
 pub fn fingerprint(bytes: &[u8]) -> u64 {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut hash = OFFSET;
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        let word = u64::from_le_bytes(chunk.try_into().expect("8-byte chunk"));
-        hash ^= word;
-        hash = hash.wrapping_mul(PRIME);
-        hash ^= hash >> 29;
+    const LANE: [u64; 4] = [
+        0x9e37_79b9_7f4a_7c15,
+        0xc2b2_ae3d_27d4_eb4f,
+        0x1656_67b1_9e37_79f9,
+        0x85eb_ca6b_38d0_13dd,
+    ];
+    let mut hash = [
+        0x243f_6a88_85a3_08d3 ^ bytes.len() as u64,
+        0x1319_8a2e_0370_7344,
+        0xa409_3822_299f_31d0,
+        0x082e_fa98_ec4e_6c89,
+    ];
+    let (chunks, mut rest) = bytes.as_chunks::<32>();
+    for chunk in chunks {
+        let words = [
+            u64::from_le_bytes(chunk[0..8].try_into().expect("8-byte lane")),
+            u64::from_le_bytes(chunk[8..16].try_into().expect("8-byte lane")),
+            u64::from_le_bytes(chunk[16..24].try_into().expect("8-byte lane")),
+            u64::from_le_bytes(chunk[24..32].try_into().expect("8-byte lane")),
+        ];
+        // Four independent multiply chains; the rotate is deferred to the
+        // final fold so it is not on each lane's critical path.
+        for index in 0..4 {
+            hash[index] = (hash[index] ^ words[index]).wrapping_mul(LANE[index]);
+        }
     }
-    for &byte in chunks.remainder() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(PRIME);
+    while rest.len() >= 8 {
+        let (word, tail) = rest.split_at(8);
+        let word = u64::from_le_bytes(word.try_into().expect("8-byte chunk"));
+        hash[0] = (hash[0] ^ word).wrapping_mul(LANE[0]);
+        rest = tail;
     }
-    hash
+    let mut tail = 0u64;
+    for (index, byte) in rest.iter().enumerate() {
+        tail |= u64::from(*byte) << (index * 8);
+    }
+    hash[1] = (hash[1] ^ tail).wrapping_mul(LANE[1]);
+    let mut mixed = hash[0]
+        .rotate_left(7)
+        .wrapping_add(hash[1].rotate_left(13))
+        .wrapping_add(hash[2].rotate_left(29))
+        .wrapping_add(hash[3].rotate_left(47));
+    mixed ^= mixed >> 30;
+    mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed ^= mixed >> 27;
+    mixed = mixed.wrapping_mul(0x94d0_49bb_1331_11eb);
+    mixed ^ (mixed >> 31)
 }
 
 #[derive(Debug, Clone)]
@@ -150,9 +184,7 @@ impl RowCache {
     }
 
     pub fn clear(&mut self) {
-        for slot in &mut self.slots {
-            *slot = None;
-        }
+        self.slots.fill(None);
         self.seen.clear();
     }
 }

@@ -29,6 +29,11 @@ Thumbs.db
 
 # Binary assets and real capture fixtures stay local; CI generates safe fixtures.
 *.png
+# These two synthetic OCR fixtures contain no game capture and are required by
+# the ignored real-model tool-reader regression.
+!engine/crates/vision-cli/tests/fixtures/tool-label-a.png
+!engine/crates/vision-cli/tests/fixtures/tool-label-b.png
+!engine/crates/vision-readers/tests/fixtures/cp-strip.png
 *.ico
 
 # Rust engine build output

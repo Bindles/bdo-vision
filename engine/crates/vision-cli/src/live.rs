@@ -27,6 +27,7 @@ pub struct LiveSetup {
     pub layout: Option<FoundLayout>,
     pub area: FeedArea,
     auto_region: bool,
+    full_client: bool,
     require_foreground: bool,
     last_window_check: Instant,
     last_layout_check: Instant,
@@ -95,6 +96,44 @@ impl LiveSetup {
             layout,
             area,
             auto_region: explicit_region.is_none(),
+            full_client: false,
+            require_foreground,
+            last_window_check: Instant::now(),
+            last_layout_check: Instant::now(),
+            last_layout_notice: None,
+        })
+    }
+
+    /// A capture of the whole verified client viewport. Tool labels are not a
+    /// saved feed panel, so the caller either reads this whole frame or passes
+    /// an explicit `--tool-region`; no feed layout is consulted.
+    pub fn open_viewport(require_foreground: bool) -> Result<Self> {
+        let windows = find_game_windows();
+        let window = select_game_window(&windows)
+            .cloned()
+            .context(
+                "BDO is not running (no verified Black Desert client window). Start the game in borderless or windowed mode and enter the world.",
+            )?;
+        if !window.visible || window.minimized {
+            bail!(
+                "the BDO window is {}. Restore it, keep it visible, and try again.",
+                if window.minimized {
+                    "minimized"
+                } else {
+                    "hidden"
+                }
+            );
+        }
+        let region = window.viewport();
+        let capture = WindowCapture::open(&window)?;
+        Ok(Self {
+            window,
+            capture,
+            region,
+            layout: None,
+            area: FeedArea::ItemLog,
+            auto_region: false,
+            full_client: true,
             require_foreground,
             last_window_check: Instant::now(),
             last_layout_check: Instant::now(),
@@ -104,6 +143,9 @@ impl LiveSetup {
 
     /// A short, user-facing description of where pixels come from.
     pub fn area_description(&self) -> String {
+        if self.full_client {
+            return format!("{} · full BDO client", self.region);
+        }
         match &self.layout {
             Some(found) => format!(
                 "{} · saved UI layout · scale {}",
@@ -125,7 +167,9 @@ impl LiveSetup {
                 || current.client.height != self.window.client.height;
             self.window = current;
             if resized {
-                if self.auto_region {
+                if self.full_client {
+                    self.region = self.window.viewport();
+                } else if self.auto_region {
                     self.last_layout_check = Instant::now() - Duration::from_secs(10);
                 } else if self
                     .region
@@ -154,7 +198,10 @@ impl LiveSetup {
     /// Follow the saved layout when the panel moves. Returns a message only
     /// when something the user should know changed.
     pub fn maybe_refresh_region(&mut self) -> Option<String> {
-        if !self.auto_region || self.last_layout_check.elapsed() < Duration::from_secs(2) {
+        if self.full_client
+            || !self.auto_region
+            || self.last_layout_check.elapsed() < Duration::from_secs(2)
+        {
             return None;
         }
         self.last_layout_check = Instant::now();

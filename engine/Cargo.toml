@@ -12,6 +12,8 @@ members = [
     "crates/vision-store",
     "crates/vision-pipeline",
     "crates/vision-planners",
+    "crates/vision-readers",
+    "crates/vision-tools",
     "crates/vision-ui",
     "crates/vision-cli",
 ]
@@ -23,7 +25,10 @@ edition = "2024"
 rust-version = "1.92"
 
 [profile.release]
-opt-level = "z"
+# Speed is the release budget: the recognizer and the per-row preprocessing
+# run on every dirty row. The shrink-only `z` setting is not used here; the
+# stripped release binary is about 6.3 MB.
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"

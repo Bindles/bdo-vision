@@ -1,10 +1,10 @@
 //! Shared native planner host and its views.
 //!
 //! The host owns navigation, focus, selection and scrolling. A [`PlannerSource`]
-//! supplies a [`BigDropsPage`] or a [`CpPage`]; the window never opens SQLite or
-//! reads a profile. A view displays only values that its source supplies. The
-//! CP view also holds local target and count inputs: they change only the loaded
-//! page and never write a profile. A missing value, time, count or price stays
+//! supplies one [`PlannerPage`] per view; the window never opens SQLite or reads
+//! a profile. A view displays only values that its source supplies. The CP view
+//! also holds local target and count inputs: they change only the loaded page and
+//! never write a profile. A missing value, time, count, price or ledger stays
 //! visibly unknown and never becomes a zero.
 
 use crate::UiError;
@@ -21,10 +21,17 @@ pub enum PlannerSection {
     Cp,
     Imperial,
     Market,
+    Fairy,
 }
 
 impl PlannerSection {
-    pub const ALL: [Self; 4] = [Self::BigDrops, Self::Cp, Self::Imperial, Self::Market];
+    pub const ALL: [Self; 5] = [
+        Self::BigDrops,
+        Self::Cp,
+        Self::Imperial,
+        Self::Market,
+        Self::Fairy,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -32,6 +39,7 @@ impl PlannerSection {
             Self::Cp => "CP Intelligence",
             Self::Imperial => "Imperial",
             Self::Market => "Market",
+            Self::Fairy => "Fairy Codex",
         }
     }
 
@@ -41,6 +49,7 @@ impl PlannerSection {
             Self::Cp => 1,
             Self::Imperial => 2,
             Self::Market => 3,
+            Self::Fairy => 4,
         }
     }
 
@@ -569,6 +578,218 @@ impl MarketPage {
             (Some(region), _) => format!("{region} CACHE"),
             (None, _) => "NO CACHE".to_owned(),
         }
+    }
+}
+
+/// One component of a Fairy Codex treasure. `place` is the exact source text
+/// from the bundled catalog; an empty string means the catalog did not name one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FairyPart {
+    pub name: String,
+    pub place: String,
+    pub rarity: String,
+    pub kind: String,
+}
+
+/// One bundled Fairy Codex treasure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FairyTreasure {
+    pub id: String,
+    pub name: String,
+    pub rarity: String,
+    pub tag: String,
+    pub benefit: String,
+    pub description: String,
+    pub parts: Vec<FairyPart>,
+}
+
+/// One recorded treasure-family find. This is an observation from accepted
+/// loot, never a verified collection or ownership claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FairyFind {
+    pub item: String,
+    pub quantity: i64,
+}
+
+/// The read-only Fairy Codex desk. The catalog is bundled and always shown;
+/// `recorded` comes only from the profile's accepted loot. A missing or
+/// unreadable ledger leaves the finds empty with a visible note, not zeros that
+/// look like measured history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FairyPage {
+    pub state: PageState,
+    pub treasures: Vec<FairyTreasure>,
+    pub recorded: Vec<FairyFind>,
+    pub recorded_note: Option<String>,
+    pub basis: String,
+}
+
+impl Default for FairyPage {
+    fn default() -> Self {
+        Self::loading()
+    }
+}
+
+impl FairyPage {
+    pub fn loading() -> Self {
+        Self {
+            state: PageState::Loading,
+            treasures: Vec::new(),
+            recorded: Vec::new(),
+            recorded_note: None,
+            basis: String::new(),
+        }
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            state: PageState::Unavailable(message.into()),
+            treasures: Vec::new(),
+            recorded: Vec::new(),
+            recorded_note: None,
+            basis: String::new(),
+        }
+    }
+
+    /// Parse the bundled catalog and the already-filtered recorded finds. A
+    /// malformed treasure is an error, so the desk never presents a partial
+    /// catalog as complete. Malformed individual parts are skipped because they
+    /// cannot carry a name; every accepted treasure keeps its own row.
+    pub fn from_catalog(
+        catalog: &Value,
+        recorded: Vec<FairyFind>,
+        recorded_note: Option<String>,
+    ) -> Result<Self, String> {
+        let rows = catalog
+            .as_array()
+            .ok_or_else(|| "Fairy catalog is not an array".to_owned())?;
+        let mut treasures = Vec::with_capacity(rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            let object = row
+                .as_object()
+                .ok_or_else(|| format!("treasure {index} is not an object"))?;
+            let id = object
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| format!("treasure {index} has no id"))?;
+            let name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| format!("treasure {index} has no name"))?;
+            let mut parts = Vec::new();
+            for part in object
+                .get("parts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let (name, place, rarity, kind) = match part {
+                    Value::Array(values) => (
+                        values.get(1).and_then(Value::as_str).unwrap_or_default(),
+                        values.get(2).and_then(Value::as_str).unwrap_or_default(),
+                        values.get(3).and_then(Value::as_str).unwrap_or_default(),
+                        values.get(4).and_then(Value::as_str).unwrap_or_default(),
+                    ),
+                    Value::Object(object) => (
+                        object
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                        object
+                            .get("place")
+                            .or_else(|| object.get("source"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                        object
+                            .get("rarity")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                        object
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                    ),
+                    _ => continue,
+                };
+                if name.trim().is_empty() {
+                    continue;
+                }
+                parts.push(FairyPart {
+                    name: name.trim().to_owned(),
+                    place: place.trim().to_owned(),
+                    rarity: rarity.trim().to_owned(),
+                    kind: kind.trim().to_owned(),
+                });
+            }
+            treasures.push(FairyTreasure {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                rarity: object
+                    .get("rarity")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                tag: object
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                benefit: object
+                    .get("benefit")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                description: object
+                    .get("desc")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                parts,
+            });
+        }
+        if treasures.is_empty() {
+            return Err("Fairy catalog has no treasures".to_owned());
+        }
+        let mut clean = Vec::with_capacity(recorded.len());
+        for find in recorded {
+            if find.quantity <= 0 || find.item.trim().is_empty() {
+                continue;
+            }
+            clean.push(FairyFind {
+                item: find.item.trim().to_owned(),
+                quantity: find.quantity,
+            });
+        }
+        let basis = format!(
+            "{} bundled treasures · {} recorded treasure families.",
+            treasures.len(),
+            clean.len()
+        );
+        Ok(Self {
+            state: PageState::Ready,
+            treasures,
+            recorded: clean,
+            recorded_note,
+            basis,
+        })
+    }
+
+    pub fn parts_count(&self) -> usize {
+        self.treasures.iter().map(|row| row.parts.len()).sum()
+    }
+
+    pub fn recorded_units(&self) -> i64 {
+        self.recorded
+            .iter()
+            .fold(0i64, |total, find| total.saturating_add(find.quantity))
     }
 }
 
@@ -2243,6 +2464,7 @@ pub enum PlannerPage {
     Cp(Box<CpPage>),
     Imperial(Box<ImperialPage>),
     Market(Box<MarketPage>),
+    Fairy(Box<FairyPage>),
 }
 
 impl PlannerPage {
@@ -2252,6 +2474,7 @@ impl PlannerPage {
             PlannerSection::Cp => Self::Cp(Box::default()),
             PlannerSection::Imperial => Self::Imperial(Box::default()),
             PlannerSection::Market => Self::Market(Box::default()),
+            PlannerSection::Fairy => Self::Fairy(Box::default()),
         }
     }
 
@@ -2265,6 +2488,7 @@ impl PlannerPage {
                 Self::Imperial(Box::new(ImperialPage::unavailable(message)))
             }
             PlannerSection::Market => Self::Market(Box::new(MarketPage::unavailable(message))),
+            PlannerSection::Fairy => Self::Fairy(Box::new(FairyPage::unavailable(message))),
         }
     }
 
@@ -2274,6 +2498,7 @@ impl PlannerPage {
             Self::Cp(page) => &page.state,
             Self::Imperial(page) => &page.state,
             Self::Market(page) => &page.state,
+            Self::Fairy(page) => &page.state,
         }
     }
 
@@ -2287,6 +2512,7 @@ impl PlannerPage {
             Self::Cp(page) => page.counts.len(),
             Self::Imperial(page) => page.rows.len(),
             Self::Market(page) => page.rows.len(),
+            Self::Fairy(page) => page.treasures.len(),
         }
     }
 
@@ -2493,40 +2719,50 @@ impl PlannerPage {
                     },
                 })
             }
+            Self::Fairy(page) => json!({
+                "view": "fairy",
+                "state": state,
+                "treasures": page.treasures.len(),
+                "parts": page.parts_count(),
+                "recorded": page.recorded.len(),
+                "recorded_units": page.recorded_units(),
+                "recorded_note": page.recorded_note,
+                "basis": page.basis,
+            }),
         }
     }
 
     pub fn as_big_drops(&self) -> Option<&BigDropsPage> {
         match self {
             Self::BigDrops(page) => Some(page.as_ref()),
-            Self::Cp(_) | Self::Imperial(_) | Self::Market(_) => None,
+            Self::Cp(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
         }
     }
 
     pub fn as_cp(&self) -> Option<&CpPage> {
         match self {
-            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) => None,
+            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
             Self::Cp(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_cp_mut(&mut self) -> Option<&mut CpPage> {
         match self {
-            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) => None,
+            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
             Self::Cp(page) => Some(page.as_mut()),
         }
     }
 
     pub fn as_imperial(&self) -> Option<&ImperialPage> {
         match self {
-            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) | Self::Fairy(_) => None,
             Self::Imperial(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_imperial_mut(&mut self) -> Option<&mut ImperialPage> {
         match self {
-            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) | Self::Fairy(_) => None,
             Self::Imperial(page) => Some(page.as_mut()),
         }
     }
@@ -2534,14 +2770,21 @@ impl PlannerPage {
     pub fn as_market(&self) -> Option<&MarketPage> {
         match self {
             Self::Market(page) => Some(page.as_ref()),
-            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Fairy(_) => None,
         }
     }
 
     pub fn as_market_mut(&mut self) -> Option<&mut MarketPage> {
         match self {
             Self::Market(page) => Some(page.as_mut()),
-            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Fairy(_) => None,
+        }
+    }
+
+    pub fn as_fairy(&self) -> Option<&FairyPage> {
+        match self {
+            Self::Fairy(page) => Some(page.as_ref()),
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Market(_) => None,
         }
     }
 }
@@ -2603,7 +2846,7 @@ pub struct PlannerModel {
     pub section: PlannerSection,
     /// Every page slot exists; a load replaces its slot and `section` selects
     /// the active one.
-    pub pages: [PlannerPage; 4],
+    pub pages: [PlannerPage; 5],
     pub selected: Option<usize>,
     pub offset: usize,
     pub focus: FocusArea,
@@ -2629,6 +2872,7 @@ impl Default for PlannerModel {
                 PlannerPage::Cp(Box::default()),
                 PlannerPage::Imperial(Box::default()),
                 PlannerPage::Market(Box::default()),
+                PlannerPage::Fairy(Box::default()),
             ],
             selected: None,
             offset: 0,
@@ -2707,6 +2951,10 @@ impl PlannerModel {
 
     pub fn market(&self) -> Option<&MarketPage> {
         self.page().as_market()
+    }
+
+    pub fn fairy(&self) -> Option<&FairyPage> {
+        self.page().as_fairy()
     }
 
     pub fn row_count(&self) -> usize {
@@ -2949,6 +3197,10 @@ pub trait PlannerSource: Send + Sync {
     /// Read one cached region. `None` follows the saved region. This is a
     /// cache read; a live provider refresh is a separate explicit call.
     fn market(&self, region: Option<String>) -> Result<MarketPage, String>;
+    /// Read the bundled Fairy catalog and the accepted recorded treasure finds.
+    /// Every source must supply this page explicitly, so a missing wiring step
+    /// cannot silently become an unavailable view.
+    fn fairy(&self) -> Result<FairyPage, String>;
     /// Fetch live provider quotes for exact cached IDs and write them through
     /// the shared cache. The default keeps test sources and older hosts local.
     fn refresh_market(&self, _region: String, _ids: Vec<i64>) -> Result<usize, String> {
@@ -3181,7 +3433,7 @@ impl MarketControls {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannerLayout {
     pub nav: Rect,
-    pub nav_items: [Rect; 4],
+    pub nav_items: [Rect; 5],
     pub header: Rect,
     pub imperial_controls: ImperialControls,
     pub market_controls: MarketControls,
@@ -3268,7 +3520,7 @@ impl PlannerLayout {
             main_width,
             footer_height,
         );
-        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 4];
+        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 5];
         for (index, item) in nav_items.iter_mut().enumerate() {
             *item = Rect::new(
                 nav.x + 12.0 * scale,
@@ -3595,10 +3847,13 @@ pub fn format_recorded(at: &str) -> String {
 pub fn format_market_time(at: &str) -> String {
     let text = format_recorded(at);
     let bytes = text.as_bytes();
-    if bytes.len() >= 16 && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b' ' {
-        if let Some(short) = text.get(5..16) {
-            return short.to_owned();
-        }
+    if bytes.len() >= 16
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b' '
+        && let Some(short) = text.get(5..16)
+    {
+        return short.to_owned();
     }
     text
 }
@@ -3608,10 +3863,13 @@ pub fn format_market_time(at: &str) -> String {
 pub fn format_market_detail_time(at: &str) -> String {
     let text = format_recorded(at);
     let bytes = text.as_bytes();
-    if bytes.len() >= 16 && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b' ' {
-        if let Some(full) = text.get(0..16) {
-            return full.to_owned();
-        }
+    if bytes.len() >= 16
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b' '
+        && let Some(full) = text.get(0..16)
+    {
+        return full.to_owned();
     }
     text
 }
@@ -5067,5 +5325,85 @@ mod tests {
         }
         assert_eq!(page.commit_edit(), Some(true));
         assert_eq!(page.mastery, 1500);
+    }
+
+    #[test]
+    fn fairy_page_parses_the_catalog_and_keeps_observations_separate() {
+        let catalog = json!([
+            {
+                "id": "telescope",
+                "name": "Upgraded Telescope",
+                "rarity": "Mythic",
+                "tag": "Ulukita",
+                "benefit": "Teleport to a party member",
+                "desc": "Three unique parts.",
+                "parts": [
+                    ["tp1", "Telescope Part I", "Tungrad Ruins", "rare", "drop"],
+                    ["bad"],
+                    {"name": "Star Diamond", "source": "Processing", "rarity": "material"}
+                ]
+            },
+            {
+                "id": "ring",
+                "name": "Rich Merchant’s Ring",
+                "parts": []
+            }
+        ]);
+        let page = FairyPage::from_catalog(
+            &catalog,
+            vec![
+                FairyFind {
+                    item: "Archaeologist’s Map Piece".to_owned(),
+                    quantity: 3,
+                },
+                FairyFind {
+                    item: "Ignored".to_owned(),
+                    quantity: 0,
+                },
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.treasures.len(), 2);
+        assert_eq!(page.treasures[0].parts.len(), 2);
+        assert_eq!(page.treasures[0].parts[0].place, "Tungrad Ruins");
+        assert_eq!(page.treasures[0].parts[1].place, "Processing");
+        assert_eq!(page.parts_count(), 2);
+        assert_eq!(page.recorded.len(), 1);
+        assert_eq!(page.recorded_units(), 3);
+        assert!(page.basis.contains("2 bundled treasures"));
+
+        assert!(FairyPage::from_catalog(&json!([]), Vec::new(), None).is_err());
+        assert!(FairyPage::from_catalog(&json!([{"id": "x"}]), Vec::new(), None).is_err());
+    }
+
+    #[test]
+    fn fairy_is_the_last_section_and_keeps_its_own_selection() {
+        assert_eq!(PlannerSection::ALL.len(), 5);
+        assert_eq!(PlannerSection::Market.next(1), PlannerSection::Fairy);
+        assert_eq!(PlannerSection::Fairy.next(1), PlannerSection::Fairy);
+        assert_eq!(PlannerSection::Fairy.next(-1), PlannerSection::Market);
+        let mut model = PlannerModel::default();
+        model.select_section(PlannerSection::Fairy);
+        let page = FairyPage::from_catalog(
+            &json!([
+                {"id": "a", "name": "A", "parts": []},
+                {"id": "b", "name": "B", "parts": []}
+            ]),
+            Vec::new(),
+            Some("No profile ledger yet; recorded finds are empty.".to_owned()),
+        )
+        .unwrap();
+        model.apply(
+            PlannerSection::Fairy,
+            Ok(PlannerPage::Fairy(Box::new(page))),
+        );
+        assert_eq!(model.row_count(), 2);
+        assert_eq!(model.selected, Some(0));
+        model.select_last();
+        assert_eq!(model.selected, Some(1));
+        assert!(model.fairy().is_some());
+        assert!(model.big_drops().is_none());
     }
 }

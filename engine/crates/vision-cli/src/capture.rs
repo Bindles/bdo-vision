@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use vision_core::EventKind;
 use vision_ocr::Dictionary;
-use vision_pipeline::{FeedKind, FeedPipeline, detect_bands, split_rows, timed};
+use vision_pipeline::{FeedKind, FeedPipeline, detect_bands, timed};
 use vision_store::{Profile, ProfileLock, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,10 +259,6 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
                 if args.bands == Bands::Equal {
                     vision_pipeline::validate_rows(crop.height(), args.rows.max(1))?;
                 }
-                let bands = match args.bands {
-                    Bands::Ink => detect_bands(&crop, 24),
-                    Bands::Equal => split_rows(&crop, args.rows.max(1)),
-                };
                 if let Some(recorder) = recorder.as_mut() {
                     if baseline.is_ready() {
                         recorder.observe(&crop, frame.captured_at)?;
@@ -276,7 +272,12 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
                         );
                     }
                 }
-                let (outcome, ms) = timed(|| pipeline.process_bands(&mut session, &dict, &bands));
+                let (outcome, ms) = timed(|| match args.bands {
+                    // Equal rows are fingerprinted in place; only dirty rows are
+                    // cropped for the recognizer. Ink bands are already crops.
+                    Bands::Equal => pipeline.process_frame(&mut session, &dict, &crop),
+                    Bands::Ink => pipeline.process_ink(&mut session, &dict, &crop, 24),
+                });
                 let outcome = outcome.context("read the loot panel")?;
                 timings.push(ms);
                 ocr_passes += outcome.recognized;

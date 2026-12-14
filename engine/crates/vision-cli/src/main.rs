@@ -9,6 +9,7 @@ mod baseline;
 mod bench;
 mod bridge;
 mod capture;
+mod desktop;
 mod doctor;
 mod label;
 mod labels;
@@ -17,11 +18,13 @@ mod planner;
 mod record;
 mod recording;
 mod replay;
+mod session;
 mod state_import;
 mod stats;
+mod tool_reader;
 
 use anyhow::{Context, Result, bail};
-use args::Args;
+use args::{Args, Family};
 use chrono::Local;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -52,7 +55,7 @@ fn run() -> Result<()> {
     }
     match command.as_deref() {
         Some("doctor") | Some("status") => {
-            args.reject_unknown(&["--profile", "--json", "--check", "--help", "-h"])?;
+            args.reject_unknown_for(Family::Doctor)?;
             let ready = doctor::run(&doctor::DoctorArgs {
                 profile: profile(&args),
                 json: args.has("--json"),
@@ -64,30 +67,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("capture") => {
-            args.reject_unknown(&[
-                "--profile",
-                "--feed",
-                "--region",
-                "--bands",
-                "--rows",
-                "--seconds",
-                "--scan-ms",
-                "--background",
-                "--record",
-                "--record-ms",
-                "--allow-nonempty",
-                "--session",
-                "--dry-run",
-                "--models",
-                "--model",
-                "--dict",
-                "--runtime",
-                "--catalog",
-                "--verbose",
-                "--json",
-                "--help",
-                "-h",
-            ])?;
+            args.reject_unknown_for(Family::Capture)?;
             let feed = feed(&args, FeedKind::ItemLog)?;
             let summary = capture::run(capture::CaptureArgs {
                 profile: profile(&args),
@@ -115,19 +95,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("record") => {
-            args.reject_unknown(&[
-                "--profile",
-                "--feed",
-                "--region",
-                "--out",
-                "--seconds",
-                "--scan-ms",
-                "--interval-ms",
-                "--background",
-                "--allow-nonempty",
-                "--help",
-                "-h",
-            ])?;
+            args.reject_unknown_for(Family::Record)?;
             let profile = profile(&args);
             let feed = feed(&args, FeedKind::ItemLog)?;
             let out = args.flag("--out").map(PathBuf::from).unwrap_or_else(|| {
@@ -152,24 +120,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("replay") => {
-            args.reject_unknown(&[
-                "--frames",
-                "--model",
-                "--dict",
-                "--runtime",
-                "--rows",
-                "--feed",
-                "--bands",
-                "--catalog",
-                "--db",
-                "--session",
-                "--labels",
-                "--gate",
-                "--verbose",
-                "--json",
-                "--help",
-                "-h",
-            ])?;
+            args.reject_unknown_for(Family::Replay)?;
             let labels = args.flag("--labels").map(PathBuf::from);
             if args.has("--gate") && labels.is_none() {
                 bail!("--gate needs --labels FILE (a reviewed labels.json)");
@@ -195,21 +146,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("bench") => {
-            args.reject_unknown(&[
-                "--frames",
-                "--model",
-                "--dict",
-                "--runtime",
-                "--catalog",
-                "--rows",
-                "--bands",
-                "--batch",
-                "--runs",
-                "--uncapped",
-                "--json",
-                "--help",
-                "-h",
-            ])?;
+            args.reject_unknown_for(Family::Bench)?;
             bench::run(bench::BenchArgs {
                 frames: PathBuf::from(
                     args.required("--frames", "a folder of feed PNG/JPEG frames")?,
@@ -222,23 +159,15 @@ fn run() -> Result<()> {
                 bands: bands(&args, replay::Bands::Equal)?,
                 batch: args.parse("--batch", 3)?,
                 runs: args.parse("--runs", 20)?,
+                arena: !args.has("--no-arena"),
                 uncapped: args.has("--uncapped"),
+                text: args.has("--text"),
                 json: args.has("--json"),
             })?;
             Ok(())
         }
         Some("label") => {
-            args.reject_unknown(&[
-                "--recording",
-                "--frame",
-                "--events",
-                "--empty",
-                "--clear",
-                "--list",
-                "--json",
-                "--help",
-                "-h",
-            ])?;
+            args.reject_unknown_for(Family::Label)?;
             label::run(label::LabelArgs {
                 recording: PathBuf::from(
                     args.required("--recording", "a folder written by vision record")?,
@@ -259,37 +188,17 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("bridge") => {
-            args.reject_unknown(&[
-                "--planner",
-                "--profile",
-                "--current",
-                "--maximum",
-                "--seconds",
-                "--port",
-                "--help",
-                "-h",
-            ])?;
-            bridge::run(bridge::BridgeArgs {
-                planner: args
-                    .flag("--planner")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("bdo-market-intelligence.html")),
-                profile: profile(&args).root,
-                current: args.parse("--current", 1000)?,
-                maximum: args.parse("--maximum", 3000)?,
-                seconds: args.parse("--seconds", 1.0)?,
-                port: args
-                    .flag("--port")
-                    .map(|raw| {
-                        raw.parse::<u16>()
-                            .map_err(|_| anyhow::anyhow!("--port must be between 0 and 65535"))
-                    })
-                    .transpose()?,
-            })?;
+            args.reject_unknown_for(Family::Bridge)?;
+            bridge::run(bridge_args(&args, false, false)?)?;
+            Ok(())
+        }
+        Some("app") => {
+            args.reject_unknown_for(Family::App)?;
+            bridge::run(bridge_args(&args, true, true)?)?;
             Ok(())
         }
         Some("import-state") => {
-            args.reject_unknown(&["--file", "--profile", "--dry-run", "--json", "--help", "-h"])?;
+            args.reject_unknown_for(Family::ImportState)?;
             state_import::run(state_import::ImportArgs {
                 file: PathBuf::from(
                     args.required("--file", "a browser planner-state export (JSON)")?,
@@ -301,7 +210,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("planner") => {
-            args.reject_unknown(&["--profile", "--run-for-ms", "--help", "-h"])?;
+            args.reject_unknown_for(Family::Planner)?;
             planner::run(planner::PlannerArgs {
                 profile: profile(&args),
                 run_for: args
@@ -317,8 +226,32 @@ fn run() -> Result<()> {
             })?;
             Ok(())
         }
+        Some("desktop") => {
+            args.reject_unknown_for(Family::Desktop)?;
+            desktop::run(desktop::DesktopArgs {
+                bridge: bridge_args(&args, true, false)?,
+                settings: args
+                    .flag("--settings")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| profile(&args).root.join(vision_ui::SETTINGS_FILE)),
+                tray: !args.has("--no-tray"),
+                hud: !args.has("--no-hud"),
+                open_settings: args.has("--open-settings"),
+                run_for: args
+                    .flag("--run-for-ms")
+                    .map(|raw| {
+                        raw.parse::<u64>()
+                            .ok()
+                            .filter(|value| (100..=86_400_000).contains(value))
+                            .map(Duration::from_millis)
+                            .ok_or_else(|| anyhow::anyhow!("--run-for-ms must be 100–86400000"))
+                    })
+                    .transpose()?,
+            })?;
+            Ok(())
+        }
         Some("backup") => {
-            args.reject_unknown(&["--profile", "--help", "-h"])?;
+            args.reject_unknown_for(Family::Backup)?;
             let profile = profile(&args);
             match profile.backup_before_write("manual")? {
                 Some(folder) => println!("backup: verified copy at {}", folder.display()),
@@ -330,7 +263,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("export") => {
-            args.reject_unknown(&["--profile", "--out", "--help", "-h"])?;
+            args.reject_unknown_for(Family::Export)?;
             let profile = profile(&args);
             if !profile.ledger().is_file() {
                 bail!(
@@ -348,7 +281,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("selftest") => {
-            args.reject_unknown(&["--help", "-h"])?;
+            args.reject_unknown_for(Family::Selftest)?;
             selftest();
             Ok(())
         }
@@ -365,6 +298,87 @@ fn run() -> Result<()> {
         }
         Some(other) => bail!("unknown command: {other}\n\nrun: vision help"),
     }
+}
+
+/// Shared option parsing for `vision bridge` and `vision app`. The app starts
+/// the tool reader by default, but a missing model set is not fatal: the
+/// dashboard and local domain routes still have a coherent offline surface.
+fn bridge_args(args: &Args, app: bool, open_app: bool) -> Result<bridge::BridgeArgs> {
+    let profile = profile(args);
+    let explicit_tool = args.has("--tool-reader");
+    if app && explicit_tool && args.has("--no-tool-reader") {
+        bail!("--tool-reader and --no-tool-reader cannot be combined");
+    }
+    let tool_enabled = if app {
+        !args.has("--no-tool-reader")
+    } else {
+        explicit_tool
+    };
+    // `--tool-reader` is also in this set, but it can only be present when the
+    // reader is enabled, so the guard below still rejects the other tool flags.
+    let tool_options = Family::ToolReader.flags();
+    if !tool_enabled && tool_options.iter().any(|flag| args.has(flag)) {
+        bail!("tool-reader options require a live reader");
+    }
+
+    let mut tool = if tool_enabled {
+        Some(tool_reader::ToolReaderArgs {
+            profile: Profile::at(profile.root.clone()),
+            region: named_region(args, "--tool-region")?,
+            interval: millis(args, "--tool-interval-ms", 10_000, 2_000, 120_000)?,
+            confirm: millis(args, "--tool-confirm-ms", 1_500, 1_250, 3_000)?,
+            require_foreground: !args.has("--tool-background"),
+            models_dir: args.flag("--models"),
+            model: args.flag("--model"),
+            dict: args.flag("--dict"),
+            runtime: args.flag("--runtime"),
+            low_memory: args.has("--low-memory"),
+        })
+    } else {
+        None
+    };
+
+    if app
+        && !explicit_tool
+        && let Some(candidate) = tool.as_ref()
+        && let Err(error) = assets::find_models(
+            &candidate.profile,
+            candidate.models_dir.as_deref(),
+            candidate.model.as_deref(),
+            candidate.dict.as_deref(),
+            candidate.runtime.as_deref(),
+        )
+    {
+        eprintln!("app: live tool reader unavailable ({error:#}); starting the dashboard only");
+        tool = None;
+    }
+
+    let planner = match bridge::find_planner(args.flag("--planner").map(PathBuf::from)) {
+        Ok(planner) => planner,
+        Err(error) if app => {
+            eprintln!("app: {error}; the control center will run without the legacy planner");
+            PathBuf::from("bdo-market-intelligence.html")
+        }
+        Err(error) => return Err(error),
+    };
+
+    Ok(bridge::BridgeArgs {
+        planner,
+        profile: profile.root,
+        current: args.parse("--current", 1000)?,
+        maximum: args.parse("--maximum", 3000)?,
+        seconds: args.parse("--seconds", 1.0)?,
+        port: args
+            .flag("--port")
+            .map(|raw| {
+                raw.parse::<u16>()
+                    .map_err(|_| anyhow::anyhow!("--port must be between 0 and 65535"))
+            })
+            .transpose()?,
+        tool,
+        open_app: open_app && !args.has("--no-open"),
+        allow_missing_planner: app,
+    })
 }
 
 fn profile(args: &Args) -> Profile {
@@ -385,8 +399,12 @@ fn feed(args: &Args, default: FeedKind) -> Result<FeedKind> {
 }
 
 fn region(args: &Args) -> Result<Option<Rect>> {
-    args.flag("--region")
-        .map(|raw| Rect::parse(&raw).with_context(|| format!("--region {raw}")))
+    named_region(args, "--region")
+}
+
+fn named_region(args: &Args, name: &str) -> Result<Option<Rect>> {
+    args.flag(name)
+        .map(|raw| Rect::parse(&raw).with_context(|| format!("{name} {raw}")))
         .transpose()
 }
 
@@ -471,6 +489,8 @@ fn usage() {
     println!("  replay     process recorded feed frames (no game needed)");
     println!("  bench      measure row, batch, frame and memory cost on real frames");
     println!("  bridge     serve the legacy planner and /durability on loopback");
+    println!("  app        same bridge, plus the compiled control center in your browser");
+    println!("  desktop    native tray, HUD, hotkeys and settings around the bridge");
     println!("  planner    native planner host (Big Drops, CP Intelligence)");
     println!("  import-state  validate a browser export and save planner-state.json");
     println!("  backup     verified SQLite copy of the profile ledger");
@@ -513,9 +533,30 @@ fn usage() {
     println!(
         "  --uncapped          research only: allow larger batches to reproduce the memory cliff"
     );
+    println!("  --no-arena          research only: measure without the ONNX CPU arena");
+    println!("  --text              add each row's decoded text (model parity)");
     println!();
     println!("bridge options: [--planner FILE] [--profile DIR] [--current N] [--maximum N]");
     println!("  [--seconds N] [--port N (0 = ephemeral)] · Ctrl+C stops the bridge");
+    println!("  --tool-reader       live visible tool durability → /durability (legacy payload)");
+    println!("  --low-memory        tool reader only: ~60 % less steady memory, ~39 % slower rows");
+    println!("  [--tool-region x,y,w,h] [--tool-interval-ms N] [--tool-confirm-ms N]");
+    println!("  [--tool-background]  explicit opt-in; a covered client is not safe to read");
+    println!("  [--models DIR | --model FILE --dict FILE --runtime DLL]");
+    println!(
+        "  The tool reader takes the profile capture lock and only publishes two-frame verified reads."
+    );
+    println!();
+    println!("app options: same as bridge, plus:");
+    println!("  --no-tool-reader    dashboard only; live tool capture stays off");
+    println!("  --no-open           print the control-center URL without opening a browser");
+    println!();
+    println!("desktop options: same as app, plus:");
+    println!("  --settings FILE     shell settings (default <profile>/shell-settings.json)");
+    println!("  --no-tray           no tray icon (useful for the smoke test)");
+    println!("  --no-hud            do not create the overlay at startup");
+    println!("  --open-settings     open the native settings window at startup");
+    println!("  --run-for-ms N      quit after N ms (diagnostic lifecycle test)");
     println!();
     println!("planner options: [--profile DIR] [--run-for-ms N]");
     println!("  --run-for-ms N      quit after N ms and print each active view (diagnostic test)");
@@ -524,7 +565,8 @@ fn usage() {
     println!("  No market price is invented; a missing count or price stays unknown.");
     println!();
     println!("import-state options: --file FILE [--profile DIR] [--dry-run] [--json]");
-    println!("  Writes only <profile>/planner-state.json, never the ledger.");
+    println!("  Accepts a combined planner-state export, a localStorage key map, gear builds");
+    println!("  or crafting plans. Writes only <profile>/planner-state.json, never the ledger.");
     println!();
     println!("label options: --recording DIR [--list] [--frame N --events \"Item xN; ...\"]");
     println!("  [--frame N --empty] [--frame N --clear] [--json]");
@@ -561,4 +603,38 @@ fn selftest() {
     let (again, _) = tracker.ingest_slots(feed);
     assert!(again.is_empty(), "a retained row must not count twice");
     println!("selftest: exactly-once evidence rules hold");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_can_start_without_a_legacy_planner_or_browser() {
+        let temp = tempfile::tempdir().unwrap();
+        let args = Args::new(vec![
+            "--planner".to_owned(),
+            temp.path().join("missing.html").display().to_string(),
+            "--profile".to_owned(),
+            temp.path().join("profile").display().to_string(),
+            "--no-tool-reader".to_owned(),
+            "--no-open".to_owned(),
+        ]);
+        let parsed = bridge_args(&args, true, true).unwrap();
+        assert!(parsed.allow_missing_planner);
+        assert!(!parsed.open_app);
+        assert!(parsed.tool.is_none());
+    }
+
+    #[test]
+    fn the_app_rejects_contradictory_reader_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let args = Args::new(vec![
+            "--profile".to_owned(),
+            temp.path().display().to_string(),
+            "--tool-reader".to_owned(),
+            "--no-tool-reader".to_owned(),
+        ]);
+        assert!(bridge_args(&args, true, true).is_err());
+    }
 }

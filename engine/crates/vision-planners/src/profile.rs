@@ -27,6 +27,27 @@ pub fn big_drops_journal(path: &Path) -> Result<Value> {
     Ok(big_drops::journal(&rows, &quotes))
 }
 
+/// Group accepted loot by exact item for the Fairy desk. A missing ledger is
+/// `None`, so the caller can show the catalog and say that no history exists;
+/// an existing ledger without a `loot` table is an empty observation set. This
+/// query never creates a table and never changes a row.
+pub fn treasure_totals(path: &Path) -> Result<Option<Vec<(String, i64)>>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_secs(3))?;
+    if !table_exists(&db, "loot")? {
+        return Ok(Some(Vec::new()));
+    }
+    let mut statement =
+        db.prepare("SELECT item,COALESCE(SUM(quantity),0) FROM loot GROUP BY item ORDER BY item")?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(Some(rows))
+}
+
 /// Read the accepted rows and the active cached quote set. A missing cache
 /// table is an empty quote set; a present cache that cannot be read is an
 /// error, so a partial market never looks complete.
@@ -389,6 +410,30 @@ mod tests {
         assert_eq!(kabua["sample_runs"], json!(3));
         assert_eq!(kabua["sample_events"], json!(5));
         assert!(kabua["global_odds"].is_null());
+    }
+
+    #[test]
+    fn treasure_totals_are_grouped_and_a_missing_ledger_is_not_zero() {
+        let (_folder, path) = profile();
+        assert_eq!(treasure_totals(&path).unwrap(), None);
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL);
+                 INSERT INTO loot VALUES (1,'2026-12-09T10:00:00+00:00','Archaeologist''s Map Piece',1,'OCR','s1','Drop');
+                 INSERT INTO loot VALUES (2,'2026-12-09T10:01:00+00:00','Archaeologist''s Map Piece',2,'OCR','s1','Drop');
+                 INSERT INTO loot VALUES (3,'2026-12-09T10:02:00+00:00','Black Stone',4,'OCR','s1','Drop');",
+            )
+            .unwrap();
+        }
+        let totals = treasure_totals(&path).unwrap().unwrap();
+        assert_eq!(
+            totals,
+            vec![
+                ("Archaeologist's Map Piece".to_owned(), 3),
+                ("Black Stone".to_owned(), 4),
+            ]
+        );
     }
 
     #[test]

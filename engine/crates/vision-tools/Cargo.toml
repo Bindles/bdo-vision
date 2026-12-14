@@ -1,0 +1,9 @@
+[package]
+name = "vision-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Visible tool-label parsing and two-frame durability verification"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

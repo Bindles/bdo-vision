@@ -16,7 +16,7 @@ use std::time::Instant;
 use vision_catalog::Catalog;
 use vision_ocr::Dictionary;
 use vision_pipeline::{
-    FeedKind, FeedPipeline, LINE_WIDTH, MAX_BATCH_ROWS, detect_bands, recognize_lines,
+    FeedKind, FeedPipeline, LINE_HEIGHT, LINE_WIDTH, MAX_BATCH_ROWS, detect_bands, recognize_lines,
     recognize_lines_with_cap, resize_line, split_rows, timed,
 };
 
@@ -30,9 +30,14 @@ pub struct BenchArgs {
     pub bands: Bands,
     pub batch: usize,
     pub runs: usize,
+    /// Research override: keep or drop ONNX Runtime's CPU arena so the memory
+    /// and speed trade-off is measured, not assumed.
+    pub arena: bool,
     /// Research override: let `--batch` exceed the shipped cap so the memory
     /// cliff can be reproduced. Never used by capture or replay.
     pub uncapped: bool,
+    /// Print the text each row decodes to, for a model-parity diff.
+    pub text: bool,
     pub json: bool,
 }
 
@@ -71,8 +76,11 @@ pub fn run(args: BenchArgs) -> Result<()> {
     };
     let catalog_len = catalog.len();
     let environment = environment_from(args.runtime.as_deref())?;
+    let tuning = crate::assets::SessionTuning {
+        cpu_arena: args.arena,
+    };
     let load_start = Instant::now();
-    let mut session = crate::assets::session(&environment, &args.model)?;
+    let mut session = crate::assets::session_with(&environment, &args.model, tuning)?;
     let load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
     let memory_after_load = vision_capture::windows::memory_snapshot();
     let dict = Dictionary::from_lines(
@@ -80,10 +88,19 @@ pub fn run(args: BenchArgs) -> Result<()> {
             .with_context(|| format!("read dictionary {}", args.dict.display()))?,
     );
 
-    let lines: Vec<image::RgbImage> = bands
-        .iter()
-        .map(|band| resize_line(band, LINE_WIDTH))
-        .collect();
+    // Resize is paid once per dirty band and is invisible in a single-row
+    // number. Measure it over the whole frame so a resize change is provable.
+    let mut resize_samples = Vec::with_capacity(runs);
+    let mut lines: Vec<image::RgbImage> = Vec::with_capacity(bands.len());
+    for _ in 0..runs {
+        let start = Instant::now();
+        lines = bands
+            .iter()
+            .map(|band| resize_line(band, LINE_WIDTH))
+            .collect();
+        resize_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    let resize_all = Latency::from(&resize_samples);
     let batch_rows = batch.min(lines.len());
 
     // The first single-row call pays lazy kernel/allocator costs. Timing enough
@@ -122,6 +139,18 @@ pub fn run(args: BenchArgs) -> Result<()> {
         );
     }
     let batch_probe = recognize_rows(&mut session, &dict, &lines[..batch_rows], research_cap)?;
+    // `--json` promises exactly one object, so row text becomes a field there
+    // instead of loose lines before the report.
+    let row_texts = if args.text {
+        Some(recognize_rows(&mut session, &dict, &lines, research_cap)?)
+    } else {
+        None
+    };
+    if let Some(texts) = row_texts.as_deref().filter(|_| !args.json) {
+        for (index, text) in texts.iter().enumerate() {
+            println!("row {index}: {text:?}");
+        }
+    }
     anyhow::ensure!(
         batch_probe == single_texts,
         "batched recognition differs from single-row recognition: {batch_probe:?} != {single_texts:?}"
@@ -207,6 +236,7 @@ pub fn run(args: BenchArgs) -> Result<()> {
                     "catalog": catalog_len,
                     "batch_agrees_with_single": true,
                     "uncapped": args.uncapped,
+                    "cpu_arena": args.arena,
                 },
                 "single_row_ms": single,
                 "batch_ms": { "rows": batch_rows, "total": batch_total, "per_row": batch_total.p50 / batch_rows as f64 },
@@ -215,6 +245,8 @@ pub fn run(args: BenchArgs) -> Result<()> {
                     "warm": warm,
                     "one_new": one_new,
                 },
+                "resize_ms": resize_all,
+                "row_text": row_texts,
                 "memory": memory.map(|value| json!({
                     "after_model_load_private_bytes": memory_after_load.map(|m| m.private_bytes),
                     "after_single_row_private_bytes": memory_after_single.map(|m| m.private_bytes),
@@ -253,6 +285,11 @@ pub fn run(args: BenchArgs) -> Result<()> {
         bands.len()
     );
     println!("frame warm   p50 {:.3} ms (nothing changed)", warm.p50);
+    println!(
+        "resize       p50 {:.2} ms · {} bands → {LINE_WIDTH}×{LINE_HEIGHT}",
+        resize_all.p50,
+        bands.len()
+    );
     println!(
         "one new row  p50 {:.2} ms · p95 {:.2} ms",
         one_new.p50, one_new.p95

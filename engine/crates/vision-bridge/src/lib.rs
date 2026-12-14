@@ -6,16 +6,21 @@
 //! Fairy pages, the read-only snapshots, `POST /ack`, `POST /show` and the
 //! craft-panel event stream.
 //!
-//! Routes whose answer needs Python's price book, equipment OCR, Workerman or
-//! live-grind code are still registered, but answer `501` with a stable
-//! `python_dependency` field instead of inventing a result. That list is in
-//! `routes.rs` and in `engine/README.md`.
+//! P3 domain routes are served from the local profile through
+//! `vision-planners`: cached market prices, activity/grind, craft models and
+//! quotes, Workerman jobs and gear backup validation. P5 adds the native OBS
+//! page, grind command queue, one-shot CP reader and bounded equipment OCR/sweep
+//! jobs. Every registry route is served; a failed read publishes an explicit
+//! rejection/error rather than inventing a value. The inventory is in
+//! `routes.rs`; the worker is in `live.rs`.
 //!
 //! Security model: loopback only, one request per connection, a bounded
 //! thread pool, a strict HTTP/1.x parser, exact paired Host/Origin values,
 //! `Sec-Fetch-Site: cross-site` refusal, bounded bodies and JSON, and no
 //! database or filesystem path supplied by the request.
 
+mod app;
+mod live;
 mod routes;
 mod server;
 
@@ -28,9 +33,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use unicode_casefold::UnicodeCaseFold;
+use vision_store::ProfileLock;
 
 /// The shipped port search order (`PORTS = range(7283, 7293)`).
 pub const DEFAULT_PORTS: &[u16] = &[7283, 7284, 7285, 7286, 7287, 7288, 7289, 7290, 7291, 7292];
@@ -51,6 +57,8 @@ pub enum BridgeError {
     Config(String),
     #[error("invalid bridge state: {0}")]
     State(String),
+    #[error("capture profile is unavailable: {0}")]
+    Capture(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -68,6 +76,10 @@ pub struct BridgeConfig {
     pub ports: Vec<u16>,
     /// The non-reversible profile fingerprint reported by `/health`.
     pub profile_id: String,
+    /// Profile root for the local SQLite history, gear backup and Workerman
+    /// cache. `None` keeps every domain route at its explicit unavailable
+    /// answer instead of guessing a path.
+    pub profile: Option<PathBuf>,
     pub app_version: String,
 }
 
@@ -80,6 +92,7 @@ impl BridgeConfig {
             seconds_per_craft: 1.0,
             ports: DEFAULT_PORTS.to_vec(),
             profile_id: String::new(),
+            profile: None,
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
         }
     }
@@ -191,8 +204,24 @@ struct State {
     stream_snapshot: Value,
     show_requested: bool,
     craft_panel_request: Option<Value>,
+    craft_panel_result: Option<Value>,
     craft_stream_token: Option<String>,
     inventory_snapshot: Value,
+}
+
+/// The bounded command/job side of the live routes. `commands` is the Python
+/// compatibility queue (grind commands and CP requests). A CP request has one
+/// owner: whichever of the internal worker or `take_commands` claims it first.
+/// The worker removes the command when it claims it; `take_commands` clears
+/// `cp_pending` when it returns the request to an external consumer.
+pub(crate) struct LiveState {
+    pub(crate) commands: Vec<Value>,
+    pub(crate) cp_request_at: Option<Instant>,
+    pub(crate) cp_pending: Option<String>,
+    pub(crate) gear_job: Option<Value>,
+    pub(crate) gear_busy: bool,
+    pub(crate) gear_request: Option<Vec<Value>>,
+    pub(crate) ocr_paused: bool,
 }
 
 pub(crate) struct Shared {
@@ -201,6 +230,19 @@ pub(crate) struct Shared {
     pub(crate) port: u16,
     pub(crate) base_url: String,
     pub(crate) state: Mutex<State>,
+    pub(crate) live: Mutex<LiveState>,
+    pub(crate) live_wake: std::sync::Condvar,
+    /// Stop flag for the explicit equipment sweep, as Python's `gear_stop`.
+    pub(crate) gear_cancel: AtomicBool,
+    /// Serializes gear backup reads/writes, as Python's `gear_store_lock` does.
+    pub(crate) gear_lock: Mutex<()>,
+    /// The profile ownership held by an in-process capture producer. Domain
+    /// writes skip their per-request lock while this bridge already owns it;
+    /// otherwise they would refuse their own capture process.
+    pub(crate) capture_lock: Mutex<Option<ProfileLock>>,
+    /// Short-lived local-ledger view for the one-second control-center poll.
+    /// Capture writes are external, so this is invalidated by age, not events.
+    pub(crate) loot_cache: Mutex<Option<(Instant, Value)>>,
     pub(crate) shutdown: AtomicBool,
     pub(crate) active: AtomicUsize,
 }
@@ -264,6 +306,14 @@ impl Shared {
         self.lock().tool_status.clone()
     }
 
+    /// True while this process's capture producer owns the profile lock.
+    pub(crate) fn owns_capture(&self) -> bool {
+        self.capture_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
     pub(crate) fn guild_status(&self) -> Value {
         self.lock().guild_status.clone()
     }
@@ -272,9 +322,56 @@ impl Shared {
         self.lock().cp_reading.clone()
     }
 
+    pub(crate) fn set_cp_reading(&self, reading: Value) {
+        self.lock().cp_reading = reading;
+    }
+
     pub(crate) fn cp_plan(&self) -> Value {
         let plan = self.lock().cp_plan.clone();
         json!({ "plan": plan })
+    }
+
+    pub(crate) fn profile(&self) -> Option<&Path> {
+        self.config.profile.as_deref()
+    }
+
+    /// The profile history file, only when it already exists. Domain routes must
+    /// never create a database just because a browser asked a question.
+    pub(crate) fn history_path(&self) -> Option<PathBuf> {
+        let path = self.profile()?.join("loot-history.sqlite3");
+        path.is_file().then_some(path)
+    }
+
+    pub(crate) fn crafting_loot(&self) -> Option<Value> {
+        self.lock().data.get("crafting_loot").cloned()
+    }
+
+    pub(crate) fn craft_panel_request(&self) -> Option<Value> {
+        self.lock().craft_panel_request.clone()
+    }
+
+    pub(crate) fn craft_panel_result(&self) -> Option<Value> {
+        self.lock().craft_panel_result.clone()
+    }
+
+    /// Store the validated browser reply and mark its request as started, as
+    /// Python's `craft_panel_result` packet does. The native panel polls this
+    /// exact `{id, at, result}` shape.
+    pub(crate) fn accept_craft_panel_result(&self, id: &str, result: Value) -> bool {
+        let mut state = self.lock();
+        let Some(request) = state.craft_panel_request.as_mut() else {
+            return false;
+        };
+        if request.get("id").and_then(Value::as_str) != Some(id) {
+            return false;
+        }
+        request["start"] = Value::Bool(false);
+        state.craft_panel_result = Some(json!({
+            "id": id,
+            "at": now_seconds(),
+            "result": result,
+        }));
+        true
     }
 
     pub(crate) fn stream_state(&self) -> Option<Value> {
@@ -340,6 +437,16 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn start(config: BridgeConfig) -> Result<Self, BridgeError> {
+        Self::start_with_capture(config, None)
+    }
+
+    /// Start the bridge with an optional capture producer already owning the
+    /// profile. The lock is taken before the listener starts, so no request can
+    /// slip in, take the profile and make the producer fail to start.
+    pub fn start_with_capture(
+        mut config: BridgeConfig,
+        capture_profile: Option<&Path>,
+    ) -> Result<Self, BridgeError> {
         if config.ports.is_empty() {
             return Err(BridgeError::Config("no ports were configured".to_owned()));
         }
@@ -348,6 +455,24 @@ impl Bridge {
                 "seconds_per_craft must be finite".to_owned(),
             ));
         }
+        if let Some(capture) = capture_profile {
+            if let Some(profile) = config.profile.as_deref() {
+                if normalized_path(capture) != normalized_path(profile) {
+                    return Err(BridgeError::Config(
+                        "capture profile must match the bridge profile".to_owned(),
+                    ));
+                }
+            } else {
+                config.profile = Some(capture.to_path_buf());
+            }
+        }
+        let capture = match capture_profile {
+            Some(root) => Some(
+                ProfileLock::acquire(root)
+                    .map_err(|error| BridgeError::Capture(error.to_string()))?,
+            ),
+            None => None,
+        };
 
         let mut listener = None;
         let mut last_error = String::new();
@@ -407,12 +532,32 @@ impl Bridge {
                 stream_snapshot: json!({}),
                 show_requested: false,
                 craft_panel_request: None,
+                craft_panel_result: None,
                 craft_stream_token: None,
                 inventory_snapshot: json!({}),
             }),
+            live: Mutex::new(LiveState {
+                commands: Vec::new(),
+                cp_request_at: None,
+                cp_pending: None,
+                gear_job: None,
+                gear_busy: false,
+                gear_request: None,
+                ocr_paused: false,
+            }),
+            live_wake: std::sync::Condvar::new(),
+            gear_cancel: AtomicBool::new(false),
+            gear_lock: Mutex::new(()),
+            capture_lock: Mutex::new(capture),
+            loot_cache: Mutex::new(None),
             shutdown: AtomicBool::new(false),
             active: AtomicUsize::new(0),
         });
+
+        let live_shared = Arc::clone(&shared);
+        thread::Builder::new()
+            .name("vision-live-reader".to_owned())
+            .spawn(move || live::worker(live_shared))?;
 
         let accept_shared = Arc::clone(&shared);
         let handle = thread::Builder::new()
@@ -443,8 +588,18 @@ impl Bridge {
         self.shared.active.load(Ordering::Acquire)
     }
 
+    pub fn owns_capture(&self) -> bool {
+        self.shared.owns_capture()
+    }
+
     pub fn health(&self) -> Value {
         self.shared.health()
+    }
+
+    /// The latest filtered `/tool-reader` status. The desktop shell reads this
+    /// snapshot on the UI thread; it never touches capture directly.
+    pub fn tool_status(&self) -> Value {
+        self.shared.tool_status()
     }
 
     /// Accept one reading. Invalid receipts and non-finite times are rejected
@@ -544,6 +699,47 @@ impl Bridge {
         Ok(())
     }
 
+    /// Read and clear the Python-compatible control queue. The bridge worker
+    /// may already have claimed a CP request; grind commands are left for the
+    /// native app that owns session state, exactly as `PlannerBridge.consume_commands`.
+    pub fn take_commands(&self) -> Vec<Value> {
+        live::take_commands(&self.shared)
+    }
+
+    /// Take only grind commands; a CP request stays owned by the bridge worker.
+    /// The native session controller uses this so it cannot race `/cp-read`.
+    pub fn take_grind_commands(&self) -> Vec<Value> {
+        live::take_grind_commands(&self.shared)
+    }
+
+    /// Mirror Python's `ocr_paused` switch. Enabling Lite Use also cancels an
+    /// in-flight explicit sweep instead of letting it finish in the background.
+    pub fn set_ocr_paused(&self, paused: bool) {
+        live::set_ocr_paused(&self.shared, paused);
+    }
+
+    pub fn ocr_paused(&self) -> bool {
+        live::ocr_paused(&self.shared)
+    }
+
+    /// Create a validated browser panel request, as `request_craft_panel` does:
+    /// the recipe must exist, the body is bounded, and the identity/created
+    /// stamp are chosen by the bridge rather than the caller.
+    pub fn request_craft_panel(&self, body: &Map<String, Value>) -> Result<String, BridgeError> {
+        let Some(recipe) = body.get("recipe").and_then(Value::as_str) else {
+            return Err(BridgeError::State("Unknown recipe".to_owned()));
+        };
+        if vision_planners::craft::recipe(recipe).is_none() {
+            return Err(BridgeError::State("Unknown recipe".to_owned()));
+        }
+        let mut request = body.clone();
+        let id = new_instance_id();
+        request.insert("id".to_owned(), Value::String(id.clone()));
+        request.insert("created".to_owned(), json!(now_seconds()));
+        self.set_craft_panel_request(Some(Value::Object(request)))?;
+        Ok(id)
+    }
+
     pub fn set_craft_panel_request(&self, request: Option<Value>) -> Result<(), BridgeError> {
         if let Some(value) = &request {
             require_object(value, "craft panel request")?;
@@ -554,8 +750,15 @@ impl Bridge {
                 ));
             }
         }
-        self.shared.lock().craft_panel_request = request;
+        let mut state = self.shared.lock();
+        state.craft_panel_request = request;
+        state.craft_panel_result = None;
         Ok(())
+    }
+
+    /// The last validated browser reply, or `None` until one is accepted.
+    pub fn craft_panel_result(&self) -> Option<Value> {
+        self.shared.craft_panel_result()
     }
 
     /// Replace the optional shared-loot snapshot without advancing the craft
@@ -585,6 +788,8 @@ impl Bridge {
         if self.shared.shutdown.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.shared.gear_cancel.store(true, Ordering::SeqCst);
+        self.shared.live_wake.notify_all();
         if let Some(handle) = self
             .accept_thread
             .lock()
@@ -690,6 +895,13 @@ fn require_object(value: &Value, what: &str) -> Result<(), BridgeError> {
     } else {
         Err(BridgeError::State(format!("{what} must be a JSON object")))
     }
+}
+
+fn normalized_path(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    fold_profile_path(&resolved.to_string_lossy())
 }
 
 /// The Python `storage.profile_id`: SHA-256 of the resolved path, case-folded,
@@ -820,5 +1032,22 @@ mod tests {
         reading.source = Some("ocr".to_owned());
         assert!(bridge.publish_reading(reading).is_err());
         assert_eq!(bridge.health()["signal"], before);
+    }
+
+    #[test]
+    fn show_requests_are_instance_bound_and_consumed_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let planner = folder.path().join("planner.html");
+        std::fs::write(&planner, "planner").unwrap();
+        let mut config = BridgeConfig::new(&planner);
+        config.ports = vec![0];
+        let bridge = Bridge::start(config).unwrap();
+        let id = bridge.instance_id().to_owned();
+        assert!(!bridge.take_show_request());
+        assert!(!bridge.shared.request_show("not-this-instance"));
+        assert!(!bridge.take_show_request());
+        assert!(bridge.shared.request_show(&id));
+        assert!(bridge.take_show_request());
+        assert!(!bridge.take_show_request());
     }
 }

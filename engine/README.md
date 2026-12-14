@@ -1,10 +1,9 @@
-# vision engine — P1/P2/P7 preview (not yet the shipped app)
+# vision engine — P1/P2/P3/P4/P5/P7 preview (not yet the shipped app)
 
 The Rust reader for BDO Vision. It opens the **existing profile in place** and
 writes the same `loot` schema as the Python app. The Python app remains the
-production reader until the P1 acceptance gate passes; this binary is the
-engine and its tools, and it includes a native planner preview, not the
-production planner.
+production reader until the P1 acceptance gate passes; this binary now includes
+a native tray/HUD/planner preview, but not the native planner cutover.
 
 ## Status
 
@@ -19,10 +18,11 @@ production planner.
 | `vision-pipeline` | Feed frame → OCR → receipts → exactly-once events; dirty rows batched (max three per call); chat, item-log or rare-log |
 | `vision-store` | Shipped `loot` schema, profile lock, verified SQLite backups, CSV export |
 | `vision-capture` | Windows.Graphics.Capture on a verified HWND, saved UI layout, ink bands, black-frame rejection |
-| `vision-cli` | `doctor`, `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `planner`, `import-state`, `backup`, `export`, `selftest` |
-| `vision-bridge` | P2 preview: portable routes, `/durability` + `/health`, CSP and the shipped security tests; Python-only domain routes answer 501 |
-| `vision-ui` | P7 native planner host: Win32 window, Big Drops and CP Intelligence views. The P4 tray/HUD/settings code is present but not wired to the CLI in this preview. |
-| `vision-planners` | P7 rules: Big Drops/Fairy/Imperial/gear/craft/CP, browser-state import and bounded native state. |
+| `vision-cli` | `doctor`, `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `app`, `desktop`, `planner`, `backup`, `export`, `selftest` |
+| `vision-bridge` | P2 transport plus P3/P5 routes and the compiled control center: `/durability` + `/health`, `/app`, CSP, security tests, local price/activity/craft/Workerman/gear contracts, the OBS stream page, the grind command queue and one-shot CP/equipment readers |
+| `vision-planners` | P3 domain: price-book cache, loot valuation, timer/grind sessions, craft models and panel replies, CP/target plan, Workerman jobs, gear backups; P7 rules for Big Drops, Fairy Codex, Imperial and browser-state import |
+| `vision-readers` | P5 explicit readers: bounded two-pass CP HUD OCR, equipment catalog/title parsing, Tesseract child processes and the user-started tooltip sweep; a miss returns no values |
+| `vision-ui` | Native P4/P7 shell preview: Win32 tray, click-through status HUD, configurable global hotkeys, settings window, bounded settings file and the shared planner host with Big Drops, CP, Imperial, Market and Fairy views |
 
 ## Commands
 
@@ -35,9 +35,33 @@ cargo build --release -p vision-cli
 ./target/release/vision.exe doctor --json --check   # exit 1 when not ready
 ```
 
-Open the native planner preview. Its first view is a read-only Big Drops
-journal; the CP Intelligence view reads the imported planner state and has
-in-memory target and byproduct inputs:
+Start the local app preview:
+
+```bash
+# Serves /app, starts the verified tool reader when models exist, and opens it.
+./target/release/vision.exe app --planner ../bdo-market-intelligence.html
+
+# Dashboard only, or print the URL without opening a browser:
+./target/release/vision.exe app --planner ../bdo-market-intelligence.html \
+  --no-tool-reader --no-open
+```
+
+Start the native shell (tray, HUD, hotkeys and settings) instead of the browser
+control center:
+
+```bash
+./target/release/vision.exe desktop --planner ../bdo-market-intelligence.html
+
+# Dashboard/HUD smoke without creating a tray icon:
+./target/release/vision.exe desktop --no-tray --no-hud --run-for-ms 500
+```
+
+Open the native planner preview. Its first view is a read-only Big Drops journal
+with measured heat and a personal-rarity shelf; CP Intelligence reads the
+imported planner state and has local target and byproduct inputs; Imperial ranks
+buy and craft boxes from exact cached item IDs with Guru-only, stock and delivery
+totals; Market shows region-scoped cached rows with explicit unknown-price
+states:
 
 ```bash
 # Use a disposable or existing profile; the planner never writes it.
@@ -47,15 +71,27 @@ in-memory target and byproduct inputs:
 ./target/release/vision.exe planner --run-for-ms 1000
 ```
 
-`vision planner` uses one loader thread for profile reads. Big Drops reads
-`loot-history.sqlite3`; CP Intelligence reads `planner-state.json`. A missing
-ledger or import is **unavailable**, not zero. CP edits change only the loaded
-page: the target accepts 0–600, the counts accept up to 1,000,000,000, and F5
-reloads the file. No market price is invented; every value stays **Unpriced**.
+`desktop` starts the same bridge and verified tool reader as `app`, then owns
+the native message loop. The tray menu opens the dashboard, planner, settings
+and Exit; hotkeys are **Ctrl+Alt+H** (HUD), **Ctrl+Alt+S** (settings),
+**Ctrl+Alt+B** (dashboard) and **Ctrl+Alt+Q** (quit). Settings are stored at
+`<profile>/shell-settings.json` unless `--settings FILE` is supplied. The HUD
+is click-through and shows only an explicitly active bridge/tool snapshot; a
+missed read replaces the counts with its stage and reason, so old durability
+never looks current. The settings window supports Tab traversal, rebuilds its
+tray icon after an Explorer restart, and a browser `POST /show` opens the
+dashboard through the native host. A missed read still never advances
+`/durability`.
 
-`vision import-state` validates a browser `bdo-vision-planner-state.json` export
-and writes a bounded, atomic `<profile>/planner-state.json`. It never opens or
-creates the ledger. See [the native planner handbook](../docs/handbook/37-native-planner.md).
+`vision app` is the shortest working path through the Rust rewrite today. It
+starts the same loopback bridge as `vision bridge`, defaults the tool reader on
+when a model set can be found, and opens the compiled control center. The page
+polls `/app-state` once a second for the verified tool row, recent local loot
+and bridge identity; it is read-only, uses no external assets and stores no
+browser state. If no model set exists it starts the dashboard and P3 routes
+without a live reader instead of failing the whole app. The legacy planner is still served at `/planner`; the native planner views are `vision planner` (Big Drops, CP Intelligence, Imperial and Market), while the remaining planner views and the P6 cutover stay open. Imperial reads exact cached item IDs and the imported CP, ranks buy and craft boxes for both craft types, applies the Guru-only filter, and separates potential daily profit from unrecorded actual deliveries. Unknown stock and price stay unknown. Market reads NA/EU cached rows without changing the saved region; an item without a quote stays UNKNOWN, and Reload re-reads only the local cache, not a provider. Big Drops reads accepted loot plus the saved insight sessions and grind spots read-only: it shows heat, the prior same-spot sample, and owned trophies with a personal observed hours-per-event pace. A missing session schema shows **TROPHY SECURED**, never an invented rate. CP Intelligence lets the user edit the imported target and byproduct counts in memory; the table shows the single-product NEED, whole BUNDLES, SHORT / LEFT and owned complete-batch VALUE, updates them live, and is not saved. A CP progress line and bar show the exact position and bundle cost. The selected row has ROUTE, STOCK and PAYBACK panels for the single-product exchange and stock split. A fourth MIXED PLAN panel spends owned whole batches from the lowest priced cash value per 900 EXP first, uses catalog order without a complete price set, and shows the target mix opportunity cost. PAYBACK reports that cost; break-even stays unknown until an income plan exists. The CP view reads the cached market quote tables read-only from the profile ledger when it exists, creates no ledger, and never invents a missing price. `vision import-state` saves the browser's combined planner export as a bounded, read-only-friendly `planner-state.json`; the CP view consumes that file plus the local quote cache.
+If the legacy planner is absent, `vision app` still serves `/app` and the P3
+routes; the planner button is disabled instead of making the app unlaunchable.
 
 Read the live feed into the real profile:
 
@@ -147,12 +183,76 @@ Measure the reader, without a game or a profile:
 ```
 
 `bench` reports model load, one row, a batch, a cold frame, a still frame, a
-frame with one changed row, and memory before/after the first inference. It also
-proves that a batch decodes exactly the same text as one call per row, in order;
-a mismatch fails the command. This is a cost measurement, not an accuracy claim.
-`--batch` is capped at the shipped limit of three. `--uncapped` is a research
-override for reproducing the measured memory cliff (batch 4 ~180 MB, batch 8
-~313 MB); it is never used by capture or replay.
+frame with one changed row, the resize cost of the frame, and memory
+before/after the first inference. It also proves that a batch decodes exactly
+the same text as one call per row, in order; a mismatch fails the command. This
+is a cost measurement, not an accuracy claim. `--batch` is capped at the shipped
+limit of three. `--uncapped` is a research override for reproducing the measured
+memory cliff (batch 4 ~180 MB, batch 8 ~313 MB); it is never used by capture or
+replay. `--no-arena` measures the ONNX runtime trade-off. `--text` adds each
+row's decoded text for a model-parity diff; with `--json` it becomes a
+`row_text` array, so the report stays one object.
+
+Measured on 8 Dec 2026 (release, median of three 10-run passes on
+`spike/chat-frames`: 480×288, six bands, 20-thread host):
+
+| Path | Measured |
+| --- | ---: |
+| One row | **5.9 ms** (was 6.5) |
+| Batch of three, per row | **5.3 ms** |
+| Cold six-row frame | **31.6 ms** (was 35.5) |
+| One changed row | **6.4 ms** |
+| Still frame | **0.09 ms** |
+| `replay`, four frames, mean | **11.9 ms** (was 14.4) |
+| Peak private, model loaded | **114 MB** |
+
+The remaining cost is the recognizer: P0 measured the ONNX graph alone at
+5.3–5.7 ms per row, so the 5.9 ms row adds only preprocessing and decode. A 6×
+row speedup needs a different model, not different Rust. Dynamic int8
+quantization shrank the model from 20.2 MB to 5.4 MB, but changed `x` to `×`,
+dropped one separator, and failed the batch/single equality guard. It is not
+shipped and no accuracy claim is made for it. The release binary is 6.33 MB
+with `opt-level = 3`; the `z` build was 3.15 MB.
+
+Host load moves these numbers: the same binary measured 7.3 ms per row and an
+81 ms cold frame at 53 % CPU load. Compare runs taken under similar load.
+
+### Still-frame pass (9 Dec 2026)
+
+The still path now returns from a whole-scan memo before any row is parsed or
+resolved. Equal rows are fingerprinted in place instead of being copied into one
+image per row, ink bands are reused while the panel pixels are unchanged, parsed
+rows and catalog results are memoised, and the CTC argmax reduces four classes
+per SSE-width block instead of making two full passes over 18,710 logits.
+
+| Path (same host, same chat fixture) | Before | After |
+| --- | ---: | ---: |
+| Still frame, `vision bench` | 0.091 ms | **0.013 ms** (7.0x) |
+| Still frame, `vision replay` (split included) | 0.39 ms | **0.02 ms** (≈19x) |
+| Still frame, `--bands ink` | 0.48–0.50 ms | **0.02–0.03 ms** (≈20x) |
+| One row / batch / cold frame | — | within ~10 % (model-bound) |
+
+Decoded text, OCR passes and events were identical on the four-frame fixture,
+and the gated real-Tesseract CP test still reads 490 CP / 88.0 %. The remaining
+row cost is the ONNX graph: 5.6–6.1 ms of a 6.1 ms single-row call. Batch 4
+measures 5.84 ms/row but peaks at 180 MB, so the shipped cap stays three. The
+memo replays the tracker with the cached slots, so ambiguity and exactly-once
+behaviour are unchanged; it is not a "skip if nothing happened" shortcut.
+
+The reader paths got the same treatment: the two CP HUD passes and the two
+focused gear crops now run side by side, and a 12-frame tooltip sweep recognizes
+up to four frames at once, bounded by core count. On a synthetic 356×70 CP strip, two Tesseract children
+measured **0.269 s serial → 0.160 s parallel** (median of three, −40 %). Inputs,
+pass order, agreement and merge rules are unchanged. A gated real-Tesseract test
+reads the fixture strip as 490 CP / 88.0 % on both passes. No live-BDO
+end-to-end timing exists yet.
+
+`--no-arena` (also `--low-memory` on `bridge`, `app` and `desktop`) drops the
+ONNX CPU arena. Steady private memory falls from **112 MB to 45 MB (−60 %)** and
+steady working set from 118 MB to 66 MB (−44 %), at **8.2 ms per row (+39 %)**
+in the quiet pass (up to +56 % on a loaded host, where every path slows). Peak
+private falls only 24 % (114 → 86 MB): the first inference allocates its
+workspace before it can release it. The fast path stays the default.
 
 Serve the legacy planner and compatibility API on loopback:
 
@@ -165,51 +265,121 @@ Serve the legacy planner and compatibility API on loopback:
 
 `--port 0` asks the OS for an ephemeral port; without it, the shipped
 7283–7292 search order is used. `--current`, `--maximum` and `--seconds` set
-the initial craft reading; `--profile` selects the fingerprint source. The
-bridge binds only `127.0.0.1`, does not open the profile database or take the
-capture lock, and never serves a path supplied by a request. Ctrl+C stops it.
+the initial craft reading; `--profile` selects both the fingerprint source and
+the P3 data root (`loot-history.sqlite3`, gear backup and Workerman cache). The
+bridge binds only `127.0.0.1`, opens the history database only for a registered
+domain route, and never serves a path supplied by a request. Ctrl+C stops it.
 
-This is the P2 **transport** preview: `Bridge::publish_reading`, the status
-setters, `update_crafting_loot`/`clear_crafting_loot` and
-`take_show_request` are the API a future Rust app calls. The standalone command
-has no capture producer yet, so `/durability` stays at its initial values until
-that wiring exists. The missing producer is the P5 tool-durability reader (plus
-the native app loop), not a `--bridge` flag on the existing loot capture. Python
-remains the production reader.
+Start the live P5 durability producer in the same process:
+
+```bash
+./target/release/vision.exe bridge \
+  --planner ../bdo-market-intelligence.html --port 0 \
+  --tool-reader --models spike/models
+# tool reader:  two-frame confirmation 1.5s · scan interval 10.0s
+# tool reader:  verified Alchemy Tool 2491/3000 · signal 1 · use confirmed
+```
+
+Without `--tool-reader` the command is the P2 transport plus the P3 **local
+domain** preview: `Bridge::publish_reading`, the status setters,
+`update_crafting_loot`/`clear_crafting_loot` and `take_show_request` are the API
+a future Rust app calls, and `/durability` stays at its initial values. With
+`--tool-reader`, the bridge owns the verified visible BDO window, reads cooking
+and alchemy labels with the same PP-OCRv6 assets as `capture`, and publishes
+only a two-frame verified reading through the existing `publish_reading` API.
+The legacy payload is unchanged (`source: "ocr"`, capture-time `observed_at`,
+`bridge_version: 12` on a send, optional loot/quest fields omitted rather than
+invented). Python remains the production reader and the owner of network
+refreshes until P6.
+
+Tool-reader options:
+
+| Option | Meaning |
+| --- | --- |
+| `--tool-region x,y,w,h` | Read one client-relative label region. Without it the whole verified client is searched. |
+| `--tool-interval-ms N` | Scan interval, 2000–120000 (default 10000). |
+| `--tool-confirm-ms N` | Gap between the two captured frames, 1250–3000 (default 1500). |
+| `--tool-background` | Explicitly allow a non-foreground BDO window. A covered window is not safe to read. |
+| `--low-memory` | Drop the ONNX CPU arena. Steady memory is about 60 % lower and a recognised row is about 39 % slower (up to 56 % under load). |
+| `--models DIR` | Folder with `paddle_rec.onnx`, `dict.txt`, `onnxruntime.dll`. |
+
+The bridge takes the profile's single-instance lock before it starts listening,
+so Python and the engine cannot both own capture and an early domain request
+cannot take the profile first. It only publishes when two independently captured
+frames agree on one tool title and capacity with a plausible non-increasing
+value. A static full-scene counter is reported as `found`, not published,
+because position alone does not prove which tool is active; an explicit
+`--tool-region` may publish a static verified value. Every miss, blank frame,
+ambiguous multi-tool scene, unreadable label or closed window updates
+`/tool-reader` with `unreadable`/`absent`/`ambiguous`/`paused`/`waiting` and
+leaves the last `/durability` reading and `signal` untouched.
 
 ### Bridge route status
 
 | Served from Rust | Notes |
 | --- | --- |
 | `GET /`, `/planner` | The shipped planner HTML, same origin |
+| `GET /app`, `/app.css`, `/app.js` | Compiled, read-only control center; no external assets |
+| `GET /app-state` | Polled tool/loot/bridge snapshot; no profile path or PID |
 | `GET /fairy` | `fairycodex.html` beside the planner |
 | `GET /health` | identity, signal/ack, port, planner presence, profile fingerprint; no path |
 | `GET /durability` | legacy shape, companion/guild snapshots, `loot_revision` slimming |
-| `GET /cp-reading`, `/cp-plan`, `/tool-reader`, `/guild-quest` | state snapshots; no producer in the standalone command |
-| `GET /stream-state` | 403 until optional OBS sharing is enabled |
-| `GET /craft-panel-events` | SSE transport with newest-stream takeover; `POST /craft-panel-result` is still 501 (`craft_panel_contract`) |
+| `GET /cp-reading`, `/cp-plan`, `/guild-quest` | state snapshots; no producer in the standalone command |
+| `GET /tool-reader` | bounded tool status; live when started with `--tool-reader` |
+| `GET /stream` | The OBS page, with `desktop/assets/stream-overlay.js` embedded; it polls `/stream-state` |
+| `GET /stream-state` | 403 on a bare `Bridge`; the native app publishes its local snapshot |
+| `GET /craft-panel-events` | SSE transport with newest-stream takeover |
+| `POST /craft-panel-result` | request/instance identity, bounded result, recipe-panel validation |
 | `POST /ack`, `/show` | instance/signal checks; show request is consumable once |
 | `OPTIONS *`, `GET /favicon.ico` | preflight and empty icon |
+| `GET /prices`, `POST /market-prices` | local quote snapshot and validated market writes |
+| `GET /timer-earnings`, `GET /grind-session` | silver valuation and retained grind detail from the profile |
+| `GET /big-drops` | read-only full accepted-drop journal; sharing-gated; missing ledger or broken quote cache is unavailable, not zero |
+| `POST /craft-model`, `/craft-quotes`, `/craft-market` | model validation; quote routes read cached provider details or bridge-written base quotes, with explicit missing IDs |
+| `POST /workerman` | cached reference jobs, CP calculation and discrete payback |
+| `GET /gear/extras`, `/gear/builds`, `POST /gear/builds` | exact catalog supplement and atomic backup save/load |
+| `POST /grind-command` | current instance, optional sharing, `start|pause|finish`, bounded spot/target/goal and a five-command queue |
+| `POST /cp-read`, `GET /cp-reading` | one queued CP snapshot with a 15-second cooldown; the worker publishes `waiting`, then `accepted` only when two passes agree, otherwise `rejected` with no values |
+| `POST /gear/ocr` | bounded data-URI image + validated catalog; returns candidates only after OCR, or an explicit 400/503 |
+| `GET /gear/sweep`, `POST /gear/sweep` | current job polling and a bounded, user-started tooltip sweep; the job never fabricates a candidate |
 
-| Still Python-only (`501` + `python_dependency`) | Dependency |
-| --- | --- |
-| `GET /stream` | `live_grind` |
-| `GET /prices`, `POST /market-prices`, `POST /craft-quotes` | `price_book` |
-| `POST /craft-market` | `price_book+craft_economy` |
-| `POST /craft-model` | `craft_economy` |
-| `POST /craft-panel-result` | `craft_panel_contract` |
-| `POST /grind-command` | `live_grind` |
-| `POST /cp-read` | `cp_ocr` |
-| `POST /workerman` | `workerman+cp_planner` |
-| `GET /gear/extras` | `gear_catalog` |
-| `GET /gear/builds`, `POST /gear/builds` | `gear_store` |
-| `GET /gear/sweep`, `POST /gear/sweep` | `gear_sweep` |
-| `POST /gear/ocr` | `gear_ocr` |
-| `GET /timer-earnings`, `GET /grind-session` | `activity_data+price_book` |
+`/craft-quotes` and `/craft-market` never fetch from a provider. They read
+cached provider details or the base quotes the bridge itself wrote through
+`/market-prices`; a cache miss answers `503` `Market lookup unavailable;
+cached values retained`. `/craft-market` also reports `complete` and `missing`
+so a partial cache is not mistaken for the full craft set. Cached detail rows
+must match the bundled item name and keep their original timestamp. That is
+the same answer an offline Python bridge gives, and it never substitutes a
+zero or a guessed price. Read routes open SQLite read-only and never create
+tables. Network refreshes
+remain Python-only; `vision_planners::workerman::normalize` ports the
+reference transformation for a later refresh step. Domain writes take the
+profile lock, so they refuse to race the Python app that owns capture.
 
-The filtered snapshots (`/cp-reading`, `/cp-plan`, `/tool-reader`,
-`/guild-quest`, `/stream-state`) are transport views of state that only the
-native app or tests publish in P2; they are not live readers yet.
+All 37 registry routes are served natively; there is no Python-only
+dependency table or 501 fallback left. The live reader contract is deliberately
+narrow. `/stream` serves the page; the native app publishes a local
+no-run/live `stream` snapshot while it runs, so `/stream-state` is live outside
+tests. `/grind-command` is consumed by the same native session owner, which
+publishes an empty-loot `crafting_loot` snapshot and tracks start, pause and
+finish. The native session is a timer only: it does not capture loot, so its
+values stay zero and it never invents drops.
+`/cp-read` queues one request and returns immediately; a single background
+worker waits three seconds for the user to bring BDO forward, captures only the
+small default HUD strip, runs two OCR passes and publishes values only on exact
+agreement. A missing window, a covered/moved client, a busy reader or ambiguous
+text publishes `rejected` with no `cp`/`percent`/`unused` fields. The CP request
+keeps the Python 15-second cooldown and five-command bound.
+
+`/gear/ocr` validates the full catalog and image bounds before spending CPU and
+returns candidates with `review_required: true`; it never applies them. The
+sweep samples at most twelve bounded tooltip crops after an explicit request and
+returns a job that can end in `review`, `cancelled` or `error`. Lite Use rejects
+new CP/equipment OCR and cancels an in-flight sweep. The filtered snapshots
+(`/cp-plan`, `/guild-quest`) remain transport views; `/tool-reader` has a real
+producer when `bridge --tool-reader` is active. A missed tool scan reports an
+explicit unknown stage; the last verified value is retained in the stale row
+and the legacy reading is not replaced.
 
 Every response, including errors and SSE, carries `Cache-Control: no-store`,
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
@@ -240,8 +410,9 @@ CSV.
 
 ### Models and catalog
 
-`capture` and `record` look for `paddle_rec.onnx`, `dict.txt` and
-`onnxruntime.dll` in the profile, beside the executable, or in `spike/models`.
+`capture`, `record` and `bridge --tool-reader` look for `paddle_rec.onnx`,
+`dict.txt` and `onnxruntime.dll` in the profile, beside the executable, or in
+`spike/models`.
 Override with `--models DIR` (or `--model`, `--dict`, `--runtime`). The catalog
 comes from the profile's generated `item-catalog.sqlite3`; `--catalog` accepts
 that file or a JSON array of names. Without either, 217 public names are used and
@@ -250,15 +421,20 @@ nothing is downloaded at build or run time.
 
 ## What was verified
 
-On this machine, 6–7 Dec 2026:
+On this machine, 6–9 Dec 2026:
 
-- `cargo test --workspace`: **177 passed, 0 failed**. The real-model batch
-  regression is separate and ignored by default because its assets are
-  gitignored: `cargo test -p vision-cli --test model_batch -- --ignored`. `cargo clippy
-  --workspace --all-targets`: no warnings. `python dev.py doctor` passes; the
-  Python regression suite is a separate gate and is not claimed by this engine
-  commit. That run predates the planner crate; the planner tests in this list
-  are later and separate.
+- `cargo test --workspace`: **345 passed, 0 failed, 3 ignored** (the real-model
+  tests need the gitignored OCR assets), including the P3 Python
+  golden replay (`vision-planners/tests/parity.rs`) and 35 `vision-tools`
+  parser/verifier tests. The native shell adds 19 `vision-ui` settings/HUD/hotkey tests,
+  three desktop host-mapping tests and three lifecycle tests (one opens and
+  closes the native settings window; one drives the first HUD hotkey). The
+  real-model regressions are separate and ignored by
+  default because their assets are gitignored: `cargo test -p vision-cli --test
+  model_batch -- --ignored` and `cargo test -p vision-cli tool_reader --
+  --ignored`. `cargo clippy --workspace --all-targets`: no warnings. `python
+  dev.py doctor` passes; the Python regression suite is a separate gate and is
+  not claimed by this engine commit.
 - WGC on a painted test window matched the painted pixels exactly; copying a
   240×160 frame took **0.90 ms**. Five consecutive `live-ocr-probe` runs read a
   four-row baseline and a one-row scroll as **exactly one event**.
@@ -298,22 +474,34 @@ On this machine, 6–7 Dec 2026:
   measured slower in an uncontrolled same-day comparison, so the default stays.
 - `vision replay` reports the same latency percentiles, abstentions, black
   frames and peak private memory, and `--json` emits one report object.
-- The P2 bridge suite runs real loopback sockets: **23 HTTP regressions** port
+- The bridge suite runs real loopback sockets: **38 HTTP regressions** port
   the Python origin/Host/CSP, framing, slow-body, worker-limit, ack, static and
-  read-only snapshot tests, plus `/durability` revision slimming, SSE takeover
-  and the explicit 501 table. A separate CLI test starts `vision bridge` and reads
-  `/health`. The release binary was also smoke-tested against the real 1.5 MB
-  planner: `/planner` returned it with the security headers, `/health` and
-  `/durability` had the legacy shape, and foreign-origin, rebinding and
-  `python_dependency` requests returned 403/403/501.
-- The native planner window tests run against a disposable profile:
-  `cargo test -p vision-ui` (44 tests) and the two `vision-cli` planner window
-  tests pass. The CP input test starts from the browser example plan with no
-  leaf count, clicks the 510 preset, edits target 600, catalyst 99, clears
-  witch and sets leaf 20, then presses F5 and checks the imported values
-  return. It checks the imported and effective values, the cleared example
-  flag, `edited: true`, `unpriced: 3`, and that the profile still holds only
-  `planner-state.json`. The input strip itself was not visually reviewed.
+  read-only snapshot tests, plus `/durability` revision slimming, SSE takeover,
+  the route inventory, the P3 price/activity/craft/Workerman/gear round trip,
+  the six live-reader handlers and the capture-owner write regression. It also
+  covers the `/app` assets and `/app-state` payload, including the no-path
+  check, and the local loot read. A separate CLI test starts `vision
+  bridge` and reads `/health`. The release binary was also smoke-tested against
+  the real 1.5 MB planner: `/planner` returned it with the security headers,
+  `/health` and `/durability` had the legacy shape, and foreign-origin and
+  rebinding requests returned 403/403.
+- **P5 tool durability is live behind `--tool-reader`.** One synthetic window
+  named `BlackDesert64.exe` painted `Alchemy Tool (2,491 / 3,000)` and decreased
+  it once a second. The real bridge command captured it with WGC, ran PP-OCRv6
+  over the detected label lines, verified a two-frame pair and published
+  `Alchemy Tool 2469/3000` through `/durability` with `source: "ocr"`,
+  `bridge_version: 12` and an advancing `signal`; `/tool-reader` reported
+  `tracking`. The optional `crafting_loot` and `guild_quest` keys stayed absent.
+  Closing the synthetic window left the last `current`/`signal` unchanged across
+  later scans and changed `/tool-reader` to `waiting` with the row marked
+  `Last verified · awaiting refresh`. A separate real-model ignored regression
+  reads the checked-in synthetic 2491/2490 label frames and verifies the pair.
+- P3 parity uses a pinned fixture generated by `engine/tools/p3_golden.py` from
+  the production Python modules and a synthetic temporary database. The Rust
+  test replays the same seed and compares prices, timer earnings (including the
+  craft filter), retained grind detail, craft model/panel validation, the full
+  CP report and target plan, the Workerman model and gear validation. No
+  profile or market cache is read while generating or running it.
 
 ## What is not verified
 
@@ -325,17 +513,29 @@ On this machine, 6–7 Dec 2026:
   `vision record` and `vision label` now produce and review it, and
   `vision replay --labels --gate` scores it; reviewing frames is still manual.
   P1 needs ≥99.7 % exact-event accuracy and 0 false accepts on the holdout.
-- **P2 is a transport preview, not a live planner.** The Rust bridge has no
-  capture producer or native shell wiring yet, so its `/durability` stays at
-  the initial values until `publish_reading` is called by an app process. The
-  Python-only routes listed above have no Rust implementation; they deliberately
-  answer 501 rather than inventing prices, gear imports or grind data. The
-  native shell (P4) is not wired, and the native planner is a preview: Big Drops
-  and CP Intelligence exist, while the remaining planner views and the P6
-  cutover are open. Python remains production.
-- **The CP input strip was not visually reviewed.** A window-only capture of the
-  strip failed; the page model and key path are tested, but the pixels at
-  1120 × 720 and other DPI sizes are not. The Python planner remains production.
+- **P5 has no live BDO acceptance yet.** The tool producer was exercised end to
+  end on a synthetic BDO-named window with the real capture and recognizer code,
+  but not on a running Black Desert client. Full-scene label discovery has one
+  synthetic layout, not the real UI scales, overlap, camera movement, multiple
+  nearby tools or font variations. Do not claim P5 accuracy or live-game
+  acceptance from these runs. Python remains the production reader.
+- **The native shell is a preview, not the full Command Center.** `vision
+  desktop` owns the bridge, the verified tool reader, a Win32 tray, a
+  click-through status HUD, global hotkeys and a settings window. It does not
+  yet provide the Python app's reveal/craft overlays, live panels, the full set
+  of native planners or full tray restoration, and it is not a replacement for the Python
+  app. Without `--tool-reader`, the Rust bridge has no tool capture producer
+  and `/durability` stays at its initial values. The CP/equipment readers are
+  native, but they still need a real BDO client and Tesseract for acceptance;
+  without those they return an explicit rejection/error, never a value. The
+  native session controller consumes `/grind-command` start, pause and finish;
+  it owns a timer and labels only, publishes empty loot rows and never claims a
+  captured drop. Craft quote routes serve cached details or
+  bridge-written base quotes (and mark missing craft IDs); provider refreshes
+  remain Python's job. The first native planner view exists (P7 Big Drops);
+  the remaining views and the exclusive Python cutover (P6) are not done. The
+  P4 shell is a working preview surface; the full overlay/panel scope and the
+  remaining P7 views remain open.
 - Windows OCR escalation (tier 2) is still not wired into the pipeline. A row
   that the catalog cannot identify is counted as an abstention, never guessed;
   the tier-2 hold types exist but no second reader feeds them yet.
@@ -365,9 +565,26 @@ On this machine, 6–7 Dec 2026:
   and expires instead of publishing late.
 - One process owns a profile while it writes. The lock conflicts with Python's
   `instance.lock`; a verified backup is taken before the first write. A missed
-  read stays unknown; nothing is invented to fill a gap.
-- A still frame never resizes or recognises a row: the fingerprint is taken from
-  the source crop, and a resize happens only for a row that needs OCR.
+  read stays unknown; nothing is invented to fill a gap. `bridge --tool-reader`
+  holds that capture lock for its lifetime and its own P3 writes check that
+  ownership instead of trying to lock the profile twice.
+- Tool durability exists only as a complete, whole-word tool-labelled
+  `current / maximum` in range (100–100,000) read from two captured frames
+  1.25–3.0 seconds apart. Grouped thousands need exact three-digit groups and
+  ungrouped values cannot have leading zeros. A damaged digit, malformed group,
+  missing separator, any damaged counter-like neighbour on the label, an
+  unreadable neighbouring label, more than one title on one line, multiple
+  distinct counters, a blank frame or an implausible jump produces no reading.
+  A full-scene static counter is `found`,
+  not published; an explicit region may publish it. Two tools with the same
+  capacity but different titles are different sessions. Durability increases
+  reset the session and need fresh use.
+  Estimates never enter the bridge payload: `/durability` always carries the
+  last verified value, and `/tool-reader` says when that value is stale.
+- A still frame never resizes, splits or recognises a row: the source pixels are
+  fingerprinted in place, a whole-scan memo returns before the parser, and a
+  resize happens only for a row that needs OCR. The memo still replays the
+tracker with the cached slots, so ambiguity is reported exactly as before.
 - Dirty rows are recognised in batches of at most three, but a batch must
   decode exactly what single-row calls decode for the same pixels, in input
   order. `vision bench` fails if it does not. The cap is a measured memory
@@ -384,12 +601,19 @@ On this machine, 6–7 Dec 2026:
 ```bash
 cargo test --workspace
 cargo test -p vision-cli --test model_batch -- --ignored   # needs spike/models
+cargo test -p vision-cli tool_reader -- --ignored          # needs spike/models
 cargo clippy --workspace --all-targets
 cargo run --release -p vision-cli -- selftest
 
 # WGC pixel probe and end-to-end synthetic OCR probe (Windows):
 cargo run --release -p vision-capture --example capture-probe -- --onscreen
 cargo run --release -p vision-capture --example live-ocr-probe -- --models spike/models
+
+# Tool producer: a synthetic window named BlackDesert64.exe paints a decreasing label.
+cp target/release/examples/window-stage.exe target/release/BlackDesert64.exe
+./target/release/BlackDesert64.exe --tool --hold 45
+./target/release/vision.exe bridge --planner ../bdo-market-intelligence.html \
+  --port 0 --tool-reader --tool-background --tool-interval-ms 2000 --models spike/models
 
 # PP-OCR spike assets (gitignored):
 cd spike && bash fetch-models.sh

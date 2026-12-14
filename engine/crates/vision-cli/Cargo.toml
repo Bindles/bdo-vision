@@ -28,6 +28,7 @@ vision-ocr = { path = "../vision-ocr" }
 vision-pipeline = { path = "../vision-pipeline" }
 vision-planners = { path = "../vision-planners" }
 vision-store = { path = "../vision-store" }
+vision-tools = { path = "../vision-tools" }
 vision-ui = { path = "../vision-ui" }
 
 [dev-dependencies]

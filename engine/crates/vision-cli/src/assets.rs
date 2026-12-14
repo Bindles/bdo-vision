@@ -191,6 +191,23 @@ pub fn environment(files: &ModelFiles) -> Result<ort::environment::Environment> 
     environment_from(Some(&files.runtime))
 }
 
+/// Runtime knobs that change cost without changing recognition.
+///
+/// `Default` is the shipped configuration. `vision bench` can override both so
+/// the arena and thread trade-off stays measurable instead of folklore.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionTuning {
+    /// Keep ONNX Runtime's per-inference CPU arena. It reserves memory up front
+    /// to avoid allocations inside a run.
+    pub cpu_arena: bool,
+}
+
+impl Default for SessionTuning {
+    fn default() -> Self {
+        Self { cpu_arena: true }
+    }
+}
+
 /// Load the recognizer with the settings the engine ships.
 ///
 /// The default memory pattern stays enabled: disabling it measured ~15 % slower
@@ -200,8 +217,24 @@ pub fn session(
     environment: &ort::environment::Environment,
     model: &Path,
 ) -> Result<ort::session::Session> {
-    ort::session::Session::builder(environment)
+    session_with(environment, model, SessionTuning::default())
+}
+
+pub fn session_with(
+    environment: &ort::environment::Environment,
+    model: &Path,
+    tuning: SessionTuning,
+) -> Result<ort::session::Session> {
+    let cpu = ort::ep::CPU::default()
+        .with_arena_allocator(tuning.cpu_arena)
+        .build();
+    let mut builder = ort::session::Session::builder(environment)
         .map_err(|error| anyhow::anyhow!("{error}"))?
+        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::All)
+        .map_err(|error| anyhow::anyhow!("configure graph optimization: {error}"))?
+        .with_execution_providers([cpu])
+        .map_err(|error| anyhow::anyhow!("configure CPU provider: {error}"))?;
+    builder
         .commit_from_file(model)
         .with_context(|| format!("load model {}", model.display()))
 }

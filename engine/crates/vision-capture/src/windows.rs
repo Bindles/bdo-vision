@@ -38,8 +38,9 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_CAPTION,
+    EnumWindows, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WS_CAPTION, WindowFromPoint,
 };
 use windows::core::Interface;
 
@@ -278,6 +279,46 @@ pub fn find_game_windows() -> Vec<GameWindow> {
 }
 
 /// The window to read: the foreground client, else the largest visible one.
+/// The current pointer position in screen coordinates. Used only by the
+/// explicit, user-started equipment sweep; it is never polled by a reader.
+pub fn cursor_position() -> Option<(i32, i32)> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    Some((point.x, point.y))
+}
+
+/// True when every sampled screen point inside `region` still belongs to this
+/// BDO client. WGC captures window content even when another window covers it;
+/// the CP/sweep readers use this check so a covered HUD is not read as current.
+pub fn region_uncovered(window: &GameWindow, region: Rect) -> bool {
+    if !region.is_valid() {
+        return false;
+    }
+    let mut points = Vec::with_capacity(32);
+    let left = window.client.x + region.x;
+    let top = window.client.y + region.y;
+    points.push((left + 2, top + 2));
+    points.push((
+        left + region.width as i32 - 3,
+        top + region.height as i32 - 3,
+    ));
+    let mut y = top + 3;
+    while y < top + region.height as i32 {
+        let mut x = left + 3;
+        while x < left + region.width as i32 {
+            points.push((x, y));
+            x += 24;
+        }
+        y += 24;
+    }
+    let target = HWND(window.hwnd as *mut c_void);
+    points.into_iter().all(|(x, y)| unsafe {
+        let point = POINT { x, y };
+        let hit = WindowFromPoint(point);
+        !hit.is_invalid() && GetAncestor(hit, GA_ROOT) == target
+    })
+}
+
 pub fn select_game_window(windows: &[GameWindow]) -> Option<&GameWindow> {
     windows
         .iter()

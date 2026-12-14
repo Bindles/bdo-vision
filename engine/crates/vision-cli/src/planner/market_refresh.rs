@@ -80,7 +80,7 @@ fn lookup(
             collect_quotes(&payload, requested, quotes);
             Ok(())
         }
-        Err(ureq::Error::Status(code, _)) if matches!(code, 400 | 404 | 500) => {
+        Err(ureq::Error::Status(400 | 404 | 500, _)) => {
             if batch.len() > 1 {
                 let middle = batch.len() / 2;
                 lookup(

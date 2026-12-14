@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use vision_catalog::Catalog;
 use vision_core::ItemEvent;
 use vision_ocr::Dictionary;
-use vision_pipeline::{FeedKind, FeedPipeline, detect_bands, split_rows, timed};
+use vision_pipeline::{FeedKind, FeedPipeline, timed};
 use vision_store::{ProfileLock, Store, verified_backup};
 
 /// The repository gate. A corpus below this size cannot pass, whatever its
@@ -175,12 +175,11 @@ pub fn run(args: ReplayArgs) -> Result<()> {
             emitted.push(Vec::new());
             continue;
         }
-        let (outcome, ms) = timed(|| {
-            let bands = match args.bands {
-                Bands::Equal => split_rows(&feed, args.rows),
-                Bands::Ink => detect_bands(&feed, 24),
-            };
-            pipeline.process_bands(&mut session, &dict, &bands)
+        let (outcome, ms) = timed(|| match args.bands {
+            // Equal rows are read in place: a still panel does not allocate or
+            // copy one image per row just to find out that nothing changed.
+            Bands::Equal => pipeline.process_frame(&mut session, &dict, &feed),
+            Bands::Ink => pipeline.process_ink(&mut session, &dict, &feed, 24),
         });
         let outcome = outcome.with_context(|| format!("read frame {}", path.display()))?;
         timings.push(ms);

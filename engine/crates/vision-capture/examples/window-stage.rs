@@ -65,6 +65,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .position(|value| value == "--feed")
         .and_then(|index| arguments.get(index + 1))
         .is_some_and(|value| value == "item-log");
+    let tool = arguments.iter().any(|value| value == "--tool");
+    let mut tool_current = 2_491i64;
     let baseline: Vec<&str> = if bare {
         vec!["Black Stone x 7", "Cron Stone x 3", "Milk x 12", "Aloe x 2"]
     } else {
@@ -178,7 +180,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         let started = Instant::now();
         let mut painted_baseline = blank_for <= 0.0;
-        if painted_baseline {
+        if tool {
+            paint(hwnd, &[&format!("Alchemy Tool ({tool_current} / 3,000)")]);
+        } else if painted_baseline {
             paint(hwnd, &baseline);
         } else {
             // A real empty loot panel still draws its dark background; a black
@@ -188,6 +192,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let scroll_at = Duration::from_secs_f64(scroll_after);
         let mut scrolled = false;
         let mut last_repaint = Instant::now();
+        let mut last_tool_change = Instant::now();
         let mut message = MSG::default();
         while started.elapsed() < Duration::from_secs_f64(hold) {
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
@@ -202,21 +207,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .as_ref()
                 .map(|path| std::path::Path::new(path).exists())
                 .unwrap_or(false);
-            if painted_baseline && !scrolled && (triggered || started.elapsed() >= scroll_at) {
+            if tool && last_tool_change.elapsed() >= Duration::from_secs(1) {
+                tool_current = (tool_current - 1).max(0);
+                last_tool_change = Instant::now();
+            }
+            if !tool
+                && painted_baseline
+                && !scrolled
+                && (triggered || started.elapsed() >= scroll_at)
+            {
                 paint(hwnd, &scrolled_rows);
                 scrolled = true;
             }
             // A static window may not produce a new WGC frame. Repaint the same
             // content so capture/recording sees a live surface, as the game does.
             if last_repaint.elapsed() >= Duration::from_millis(400) {
-                let rows: &[&str] = if !painted_baseline {
-                    &[]
-                } else if scrolled {
-                    &scrolled_rows
+                if tool {
+                    paint(hwnd, &[&format!("Alchemy Tool ({tool_current} / 3,000)")]);
                 } else {
-                    &baseline
-                };
-                paint(hwnd, rows);
+                    let rows: &[&str] = if !painted_baseline {
+                        &[]
+                    } else if scrolled {
+                        &scrolled_rows
+                    } else {
+                        &baseline
+                    };
+                    paint(hwnd, rows);
+                }
                 last_repaint = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(20));

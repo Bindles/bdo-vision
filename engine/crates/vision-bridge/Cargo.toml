@@ -11,6 +11,10 @@ serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 unicode-casefold = "0.2"
+vision-planners = { path = "../vision-planners" }
+vision-readers = { path = "../vision-readers" }
+vision-store = { path = "../vision-store" }
 
 [dev-dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3"

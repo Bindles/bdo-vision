@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>BDO Vision · Engine</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to dashboard</a>
+  <header class="topbar">
+    <a class="brand" href="/app" aria-label="BDO Vision engine home">
+      <span class="brand-mark" aria-hidden="true">V</span>
+      <span class="brand-name">BDO <strong>VISION</strong></span>
+      <span class="brand-tag">ENGINE</span>
+    </a>
+    <div class="connection" role="status" aria-live="polite">
+      <span class="dot" id="status-dot"></span>
+      <span id="status-text">Connecting to the local bridge…</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow">LOCAL CONTROL CENTER</p>
+        <h1 id="hero-title">Your session,<br><em>at a glance.</em></h1>
+        <p class="lede">A read-only view of the Rust engine: verified tool durability, local loot history and the health of the bridge. Nothing leaves this machine.</p>
+        <div class="actions">
+          <a class="button primary" id="planner-link" aria-disabled="true" role="link">Open planner <span aria-hidden="true">↗</span></a>
+          <a class="button ghost" id="fairy-link" aria-disabled="true" role="link">Fairy Codex</a>
+        </div>
+        <p class="fineprint">Loopback only · no telemetry · missed reads stay unknown</p>
+      </div>
+
+      <article class="tool-card" aria-labelledby="tool-heading">
+        <div class="tool-head">
+          <div>
+            <p class="eyebrow">ACTIVE TOOL</p>
+            <h2 id="tool-heading">Waiting for a verified label</h2>
+          </div>
+          <span class="chip" id="tool-state">Idle</span>
+        </div>
+        <div class="durability">
+          <span class="durability-value" id="tool-current">—</span>
+          <span class="durability-max">/ <span id="tool-max">—</span></span>
+        </div>
+        <progress id="tool-progress" max="100" value="0">0%</progress>
+        <p class="tool-detail" id="tool-detail">Show the cooking or alchemy tool label in BDO. Reading starts automatically.</p>
+        <div class="tool-foot">
+          <span id="tool-last">No verified reading yet</span>
+          <span id="tool-confidence">two-frame check</span>
+        </div>
+      </article>
+    </section>
+
+    <section class="stats" aria-label="Session summary">
+      <article class="stat">
+        <p class="stat-label">Loot rows</p>
+        <p class="stat-value" id="loot-count">—</p>
+        <p class="stat-note" id="loot-note">Local profile history</p>
+      </article>
+      <article class="stat">
+        <p class="stat-label">Tool scans</p>
+        <p class="stat-value" id="scan-count">—</p>
+        <p class="stat-note" id="scan-note">OCR passes stay bounded</p>
+      </article>
+      <article class="stat">
+        <p class="stat-label">Bridge signal</p>
+        <p class="stat-value" id="signal-count">—</p>
+        <p class="stat-note">Advancing verified reads</p>
+      </article>
+      <article class="stat">
+        <p class="stat-label">Scan time</p>
+        <p class="stat-value" id="scan-time">—</p>
+        <p class="stat-note">Last tool-reader pass</p>
+      </article>
+    </section>
+
+    <div class="columns">
+      <section class="panel loot-panel" aria-labelledby="loot-heading">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">PROFILE HISTORY</p>
+            <h2 id="loot-heading">Recent loot</h2>
+          </div>
+          <span class="muted" id="loot-revision">newest first</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col">Observed</th><th scope="col">Item</th><th scope="col" class="right">Qty</th><th scope="col">Kind</th></tr>
+            </thead>
+            <tbody id="loot-body"></tbody>
+          </table>
+          <p class="empty" id="loot-empty">No loot rows yet. Start a capture to populate the local ledger.</p>
+        </div>
+      </section>
+
+      <aside class="column-side">
+        <section class="panel" aria-labelledby="engine-heading">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">RUNTIME</p>
+              <h2 id="engine-heading">Engine health</h2>
+            </div>
+            <span class="chip good" id="engine-chip">Checking</span>
+          </div>
+          <dl class="details">
+            <div><dt>Bridge</dt><dd id="bridge-version">—</dd></div>
+            <div><dt>App version</dt><dd id="app-version">—</dd></div>
+            <div><dt>Port</dt><dd id="bridge-port">—</dd></div>
+            <div><dt>Profile</dt><dd class="mono" id="bridge-profile">—</dd></div>
+            <div><dt>Instance</dt><dd class="mono" id="bridge-instance">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="panel" aria-labelledby="how-heading">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">READ-ONLY BY DESIGN</p>
+              <h2 id="how-heading">How a reading is accepted</h2>
+            </div>
+          </div>
+          <ol class="steps">
+            <li><span>01</span><p>Two independently captured frames must agree.</p></li>
+            <li><span>02</span><p>The label, family and capacity must match exactly.</p></li>
+            <li><span>03</span><p>Only then does the legacy bridge payload advance.</p></li>
+          </ol>
+          <p class="note">A miss is reported as unknown, never replaced with a guess.</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <span>BDO Vision engine <span id="footer-version">—</span></span>
+    <span id="footer-updated">Waiting for the first refresh</span>
+  </footer>
+  <noscript><p class="noscript">This dashboard needs JavaScript. The bridge API is still available at <a href="/health">/health</a>.</p></noscript>
+</body>
+</html>

@@ -2,7 +2,7 @@
 //!
 //! These are the Rust ports of `tests/test_bridge.py` and
 //! `tests/test_bridge_security.py`, plus the P2 additions: `/durability`
-//! revision slimming, the explicit Python-only route table, and SSE.
+//! revision slimming, the native reader queue/jobs, and SSE.
 
 use serde_json::{Map, Value, json};
 use std::io::{ErrorKind, Read, Write};
@@ -16,6 +16,7 @@ use vision_bridge::{
 
 struct Fixture {
     _temp: TempDir,
+    root: std::path::PathBuf,
     bridge: Bridge,
 }
 
@@ -32,9 +33,11 @@ fn fixture() -> Fixture {
         "<html>FairyCodex V36.1</html>",
     )
     .unwrap();
+    std::fs::File::create(planner.with_file_name("loot-history.sqlite3")).unwrap();
     let bridge = start_bridge(&planner, vec![0]);
     Fixture {
         _temp: temp,
+        root: planner.parent().unwrap().to_path_buf(),
         bridge,
     }
 }
@@ -43,6 +46,7 @@ fn start_bridge(planner: &Path, ports: Vec<u16>) -> Bridge {
     let mut config = BridgeConfig::new(planner);
     config.ports = ports;
     config.profile_id = "test-profile".to_owned();
+    config.profile = planner.parent().map(Path::to_path_buf);
     config.app_version = "0.2.0-test".to_owned();
     Bridge::start(config).unwrap()
 }
@@ -673,42 +677,379 @@ fn a_missing_planner_is_reported_without_stopping_health() {
     assert_eq!(health["planner_exists"], json!(false));
     assert_eq!(get(port, "/planner").status, 404);
     assert_eq!(get(port, "/fairy").status, 404);
+    assert_eq!(get(port, "/app").status, 200);
+    assert_eq!(get(port, "/app-state").json()["fairy"], json!(false));
 }
 
 #[test]
-fn python_only_routes_name_their_dependency_and_keep_the_perimeter() {
+fn control_center_serves_its_assets_and_local_state_without_paths() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    let db = rusqlite::Connection::open(fixture.root.join("loot-history.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, session TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL);
+         INSERT INTO loot VALUES (1,'2026-12-08T20:10:00+00:00','live','Ancient Spirit Dust',12,'OCR','Drop');",
+    )
+    .unwrap();
+
+    let page = get(port, "/app");
+    assert_eq!(page.status, 200);
+    assert!(
+        page.header("content-type")
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let html = String::from_utf8_lossy(&page.body);
+    assert!(html.contains("BDO <strong>VISION</strong>"));
+    assert!(html.contains("src=\"/app.js\""));
+    assert_security_headers(&page);
+
+    let css = get(port, "/app.css");
+    assert_eq!(css.status, 200);
+    assert!(css.header("content-type").unwrap().starts_with("text/css"));
+    assert!(String::from_utf8_lossy(&css.body).contains("--gold"));
+
+    let js = get(port, "/app.js");
+    assert_eq!(js.status, 200);
+    assert!(
+        js.header("content-type")
+            .unwrap()
+            .starts_with("text/javascript")
+    );
+    assert!(String::from_utf8_lossy(&js.body).contains("/app-state"));
+
+    let state = get(port, "/app-state");
+    assert_eq!(state.status, 200);
+    assert_security_headers(&state);
+    let value = state.json();
+    assert_eq!(value["bridge"]["ok"], json!(true));
+    assert_eq!(value["bridge"]["profile_id"], json!("test-profile"));
+    assert_eq!(value["planner"], json!(true));
+    assert_eq!(value["fairy"], json!(true));
+    assert!(value["bridge"].get("pid").is_none());
+    assert!(value["bridge"].get("profile").is_none());
+    assert!(value.get("durability").is_none());
+    assert!(!String::from_utf8_lossy(&state.body).contains(&fixture.root.display().to_string()));
+    assert!(value["tool_reader"].is_object());
+    assert_eq!(value["loot"]["available"], json!(true));
+    assert_eq!(value["loot"]["count"], json!(1));
+    assert_eq!(
+        value["loot"]["recent"][0]["item"],
+        json!("Ancient Spirit Dust")
+    );
+    assert!(value["loot"]["recent"][0].get("session").is_none());
+}
+
+#[test]
+fn an_unreadable_ledger_is_reported_as_unavailable_not_zero() {
+    let temp = tempfile::tempdir().unwrap();
+    let planner = temp.path().join("bdo-market-intelligence.html");
+    std::fs::write(&planner, "planner").unwrap();
+    // The fixture opens successfully but has no loot table: it must not become
+    // a truthful-looking zero-row history.
+    std::fs::File::create(temp.path().join("loot-history.sqlite3")).unwrap();
+    let bridge = start_bridge(&planner, vec![0]);
+    let state = get(bridge.port(), "/app-state").json();
+    assert_eq!(state["loot"]["available"], json!(false));
+    assert_eq!(state["loot"]["count"], json!(null));
+    assert_eq!(state["loot"]["recent"], json!([]));
+}
+
+#[test]
+fn p3_routes_serve_the_profile_without_network_guesses() {
     let fixture = fixture();
     let port = fixture.bridge.port();
     let prices = get(port, "/prices");
-    assert_eq!(prices.status, 501);
-    assert_eq!(prices.json()["python_dependency"], json!("price_book"));
-    assert_eq!(prices.json()["rust_status"], json!("not_ported"));
+    assert_eq!(prices.status, 200);
+    assert_eq!(prices.json()["prices"], json!({}));
     assert_security_headers(&prices);
+    let db = rusqlite::Connection::open(fixture.root.join("loot-history.sqlite3")).unwrap();
+    let tables: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='market_quotes'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "a read must not create the price schema");
 
     let foreign = get_headers(port, "/prices", &[("Origin", "https://untrusted.example")]);
     assert_eq!(foreign.status, 403);
 
     let stream = get(port, "/stream");
-    assert_eq!(stream.status, 501);
-    assert_eq!(stream.json()["python_dependency"], json!("live_grind"));
+    assert_eq!(stream.status, 200);
+    assert!(
+        stream
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("text/html"))
+    );
+    let stream_body = String::from_utf8_lossy(&stream.body);
+    assert!(stream_body.contains("textContent"));
+    assert!(!stream_body.contains("<!-- stream-overlay.js -->"));
+    assert!(stream_body.contains("BDO VISION · LIVE"));
+    assert_security_headers(&stream);
 
     let model = post_json(
         port,
         "/craft-model",
         json!({"recipe_id": "x", "region": "NA"}),
     );
-    assert_eq!(model.status, 501);
-    assert_eq!(model.json()["python_dependency"], json!("craft_economy"));
+    assert_eq!(model.status, 409);
+    let model = post_json(
+        port,
+        "/craft-model",
+        json!({"instance_id": fixture.bridge.instance_id(), "recipe_id": "x", "region": "NA"}),
+    );
+    assert_eq!(model.status, 400);
+    assert_eq!(model.json()["error"], json!("Invalid price model"));
 
     let gear = post_json(port, "/gear/builds", json!({}));
-    assert_eq!(gear.status, 501);
-    assert_eq!(gear.json()["python_dependency"], json!("gear_store"));
+    assert_eq!(gear.status, 400);
+    assert_eq!(gear.json()["error"], json!("Invalid gear backup"));
 
     let panel = post_json(port, "/craft-panel-result", json!({}));
-    assert_eq!(panel.status, 501);
+    assert_eq!(panel.status, 409);
+
+    let quotes = post_json(port, "/craft-quotes", json!({"region": "NA", "ids": [1]}));
+    assert_eq!(quotes.status, 503);
     assert_eq!(
-        panel.json()["python_dependency"],
-        json!("craft_panel_contract")
+        quotes.json()["error"],
+        json!("Market lookup unavailable; cached values retained")
+    );
+}
+
+#[test]
+fn capture_is_locked_before_the_listener_starts() {
+    let temp = tempfile::tempdir().unwrap();
+    let planner = temp.path().join("planner.html");
+    std::fs::write(&planner, "planner").unwrap();
+    let profile = temp.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+
+    let held = vision_store::ProfileLock::acquire(&profile).unwrap();
+    let mut config = BridgeConfig::new(&planner);
+    config.ports = vec![0];
+    let refused = Bridge::start_with_capture(config, Some(&profile));
+    assert!(
+        matches!(refused, Err(vision_bridge::BridgeError::Capture(_))),
+        "a busy capture profile must stop the bridge before it listens"
+    );
+    drop(held);
+
+    let mut config = BridgeConfig::new(&planner);
+    config.ports = vec![0];
+    let bridge = Bridge::start_with_capture(config, Some(&profile)).unwrap();
+    assert!(bridge.owns_capture());
+    assert!(matches!(
+        vision_store::ProfileLock::acquire(&profile),
+        Err(vision_store::StoreError::AlreadyRunning(_))
+    ));
+}
+
+#[test]
+fn a_capture_owner_keeps_its_own_domain_writes_available() {
+    let temp = tempfile::tempdir().unwrap();
+    let planner = temp.path().join("planner.html");
+    std::fs::write(&planner, "planner").unwrap();
+    std::fs::File::create(temp.path().join("loot-history.sqlite3")).unwrap();
+    let mut config = BridgeConfig::new(&planner);
+    config.ports = vec![0];
+    config.profile = Some(temp.path().to_path_buf());
+    let bridge = Bridge::start_with_capture(config, Some(temp.path())).unwrap();
+    assert!(bridge.owns_capture());
+    assert!(matches!(
+        vision_store::ProfileLock::acquire(temp.path()),
+        Err(vision_store::StoreError::AlreadyRunning(_))
+    ));
+
+    // This bridge already owns the profile for its tool reader. A domain write
+    // must not try to take the same lock a second time and refuse itself.
+    let body = json!({
+        "items": [{"id": 7003, "name": "Potato", "price": 2000, "category": 1}],
+        "region": "NA"
+    });
+    let saved = post_json(bridge.port(), "/market-prices", body);
+    assert_eq!(saved.status, 200, "{}", saved.json());
+}
+
+#[test]
+fn a_capture_profile_must_match_the_bridge_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let planner = temp.path().join("planner.html");
+    std::fs::write(&planner, "planner").unwrap();
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let mut config = BridgeConfig::new(&planner);
+    config.ports = vec![0];
+    config.profile = Some(first);
+    let refused = Bridge::start_with_capture(config, Some(&second));
+    assert!(matches!(
+        refused,
+        Err(vision_bridge::BridgeError::Config(message)) if message.contains("capture profile")
+    ));
+}
+
+#[test]
+fn writes_refuse_a_profile_held_by_another_process() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    let lock = vision_store::ProfileLock::acquire(&fixture.root).unwrap();
+    let body = json!({
+        "items": [{"id": 7003, "name": "Potato", "price": 2000, "category": 1}],
+        "region": "NA"
+    });
+    let refused = post_json(port, "/market-prices", body.clone());
+    assert_eq!(refused.status, 503);
+    assert_eq!(
+        refused.json()["error"],
+        json!("Profile is in use by another app; retry when it closes")
+    );
+    drop(lock);
+    assert_eq!(post_json(port, "/market-prices", body).status, 200);
+}
+
+#[test]
+fn p3_price_activity_craft_workerman_and_gear_round_trip() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    let quotes = json!([
+        {"id": 7003, "name": "Potato", "price": 2000, "category": 1},
+        {"id": 9701, "name": "Clear Liquid Reagent", "price": 12000, "category": 2},
+        {"id": 9501, "name": "Milk", "price": 10000, "category": 1},
+        {"id": 9001, "name": "Stonetail Fodder", "price": 4000000, "category": 4},
+        {"id": 7011, "name": "Special Wheat", "price": 5000, "category": 1}
+    ]);
+    let saved = post_json(
+        port,
+        "/market-prices",
+        json!({"items": quotes, "region": "NA"}),
+    );
+    assert_eq!(saved.status, 200);
+    assert_eq!(saved.json()["quotes_received"], json!(5));
+    let prices = get(port, "/prices").json();
+    assert_eq!(prices["prices"]["Potato"]["item_id"], json!(7003));
+    assert_eq!(prices["prices"]["Potato"]["unit_price"], json!(2000));
+
+    let db = rusqlite::Connection::open(fixture.root.join("loot-history.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL);
+         CREATE TABLE insight_sessions (id TEXT PRIMARY KEY, created_at REAL NOT NULL, active_seconds REAL NOT NULL, label TEXT NOT NULL DEFAULT '', activity TEXT NOT NULL DEFAULT 'Other', recipe TEXT NOT NULL DEFAULT '', targets TEXT NOT NULL DEFAULT '[]', ended_at REAL, price_snapshot TEXT NOT NULL DEFAULT '{}');
+         CREATE TABLE insight_members (session TEXT NOT NULL, loot_id INTEGER NOT NULL, PRIMARY KEY(session,loot_id));
+         CREATE TABLE grind_details (session TEXT PRIMARY KEY, spot TEXT NOT NULL, goal INTEGER NOT NULL);
+         INSERT INTO loot VALUES (1,'2026-12-07T00:00:00+00:00','Potato',3,'Grind','s1','Drop');
+         INSERT INTO loot VALUES (2,'2026-12-07T00:00:10+00:00','Clear Liquid Reagent',2,'Craft','s1','Crafted');",
+    )
+    .unwrap();
+    drop(db);
+    let mut reading = Reading::new(1000, 3000, 1.0);
+    reading.crafting_loot = Some(json!({"history_id": "h1", "summary_revision": "r1"}));
+    fixture.bridge.publish_reading(reading).unwrap();
+    let wrong = get(port, "/timer-earnings?history=old");
+    assert_eq!(wrong.status, 409);
+    let timer = get(port, "/timer-earnings?history=h1&region=NA");
+    assert_eq!(timer.status, 200);
+    assert_eq!(timer.json()["history_id"], json!("h1"));
+    assert_eq!(timer.json()["event_count"], json!(2));
+    assert_eq!(timer.json()["market_silver"], json!(30000));
+    assert_eq!(get(port, "/grind-session?id=missing").status, 404);
+
+    let recipe = "recipe:568:b720f3c10d63";
+    let model = post_json(
+        port,
+        "/craft-model",
+        json!({"instance_id": fixture.bridge.instance_id(), "recipe_id": recipe, "yield": 1, "retention": 84.5, "extra": 0}),
+    );
+    assert_eq!(model.status, 200);
+    assert_eq!(model.json()["model"]["recipe_id"], json!(recipe));
+
+    let request_id = fixture
+        .bridge
+        .request_craft_panel(json!({"recipe": recipe}).as_object().unwrap())
+        .unwrap();
+    assert!(fixture.bridge.craft_panel_result().is_none());
+    let bad_panel = post_json(
+        port,
+        "/craft-panel-result",
+        json!({"instance_id": fixture.bridge.instance_id(), "id": request_id, "result": {"recipe": "wrong"}}),
+    );
+    assert_eq!(bad_panel.status, 400);
+    let panel = post_json(
+        port,
+        "/craft-panel-result",
+        json!({"instance_id": fixture.bridge.instance_id(), "id": request_id, "result": {
+            "recipe": recipe, "batches": 1, "maxCrafts": 2, "seconds": 10, "output": 1,
+            "gross": null, "profit": null, "perHour": null, "peak": 0, "rows": [], "fits": true
+        }}),
+    );
+    assert_eq!(panel.status, 200, "{}", panel.json());
+    let packet = fixture
+        .bridge
+        .craft_panel_result()
+        .expect("validated packet");
+    assert_eq!(packet["id"], json!(request_id));
+    assert_eq!(packet["result"]["recipe"], json!(recipe));
+    assert!(packet["at"].as_f64().is_some_and(|at| at > 0.0));
+
+    let backup = json!({"version": 1, "builds": [{"id": "a", "name": "A", "current": {"helmet": {"id": 11013, "name": "Giath's Helmet", "enhance": 5}}, "target": {}}]});
+    assert_eq!(post_json(port, "/gear/builds", backup.clone()).status, 200);
+    assert_eq!(post_json(port, "/gear/builds", backup.clone()).status, 200);
+    let loaded = get(port, "/gear/builds");
+    assert_eq!(loaded.status, 200);
+    assert_eq!(loaded.json()["data"]["builds"][0]["name"], json!("A"));
+    assert!(fixture.root.join("gear-builds.previous.json").is_file());
+    assert_eq!(get(port, "/gear/extras").json()["items"], json!([]));
+
+    std::fs::write(
+        fixture.root.join("workerman-reference.json"),
+        json!({
+            "schema": 1,
+            "source": "test",
+            "revision": "a".repeat(40),
+            "fetchedAt": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64(),
+            "jobs": [{"id": "131", "name": "Farm", "connectionCp": 2, "distance": 180, "workload": 200, "outputs": [{"id": "7003", "name": "Potato", "quantity": 16.5, "giant": 27.2}]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let modeled = post_json(
+        port,
+        "/workerman",
+        json!({"action": "model", "node": "131", "state": {"cp": 490, "percent": 19.26, "target": 492, "counts": {}}, "assumptions": {}}),
+    );
+    assert_eq!(modeled.status, 200, "{}", modeled.json());
+    assert_eq!(modeled.json()["job"]["id"], json!("131"));
+    assert_eq!(modeled.json()["outputs"][0]["quote"]["price"], json!(2000));
+
+    let names = post_json(
+        port,
+        "/craft-quotes",
+        json!({"region": "NA", "names": ["Potato"]}),
+    );
+    assert_eq!(names.status, 200);
+    assert_eq!(names.json()["items"][0]["price"], json!(2000));
+    let ids = post_json(
+        port,
+        "/craft-quotes",
+        json!({"region": "NA", "ids": [7003]}),
+    );
+    assert_eq!(ids.status, 200, "{}", ids.json());
+    assert_eq!(ids.json()["items"][0]["price"], json!(2000));
+    let market = post_json(port, "/craft-market", json!({"region": "NA"}));
+    assert_eq!(market.status, 200, "{}", market.json());
+    let ids: Vec<i64> = market.json()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_i64())
+        .collect();
+    assert!(ids.contains(&7003) && ids.contains(&7011), "{ids:?}");
+    assert_eq!(market.json()["complete"], json!(false));
+    assert!(
+        market.json()["missing"]
+            .as_array()
+            .is_some_and(|missing| missing.len() > 1)
     );
 }
 
@@ -769,42 +1110,161 @@ fn read_only_snapshots_are_filtered_and_not_writable() {
 }
 
 #[test]
-fn every_python_only_route_answers_501_with_its_dependency() {
-    let fixture = fixture();
-    let port = fixture.bridge.port();
-    for spec in vision_bridge::route_specs() {
-        let Some(dependency) = spec.python_dependency else {
-            continue;
-        };
-        let response = match spec.method {
-            "GET" => get(port, spec.path),
-            "POST" => post_json(port, spec.path, json!({})),
-            other => panic!("unexpected route method {other}"),
-        };
-        assert_eq!(
-            response.status, 501,
-            "{} {} must name its Python dependency",
-            spec.method, spec.path
-        );
-        assert_eq!(
-            response.json()["python_dependency"],
-            json!(dependency),
-            "{} {}",
-            spec.method,
-            spec.path
-        );
-        assert_eq!(response.json()["rust_status"], json!("not_ported"));
+fn big_drops_route_reads_a_disposable_profile() {
+    let owned = fixture();
+    let port = owned.bridge.port();
+    let ledger = owned.root.join("loot-history.sqlite3");
+    let db = rusqlite::Connection::open(&ledger).unwrap();
+    db.execute_batch(
+        "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL);
+         CREATE TABLE big_drop_moments (loot_id INTEGER PRIMARY KEY, session_id TEXT, observed_seconds REAL);
+         CREATE TABLE market_quotes (region TEXT NOT NULL, item TEXT NOT NULL, unit_price INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(region,item));
+         CREATE TABLE market_context (id INTEGER PRIMARY KEY CHECK(id=1), region TEXT NOT NULL);
+         CREATE TABLE market_items (region TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, category INTEGER, PRIMARY KEY(region,id));
+         CREATE TABLE market_quote_details (region TEXT NOT NULL, id INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(region,id));
+         CREATE TABLE vendor_quotes (id INTEGER PRIMARY KEY,name TEXT NOT NULL,unit_price INTEGER NOT NULL,updated_at TEXT NOT NULL,source_url TEXT NOT NULL);
+         CREATE TABLE vendor_checks (id INTEGER PRIMARY KEY,checked_at REAL NOT NULL);
+         INSERT INTO market_context VALUES (1,'NA');
+         INSERT INTO market_quotes VALUES ('NA','Test Huge Drop',12000000000,'2026-12-09T00:00:00+00:00');
+         INSERT INTO loot VALUES (1,'2026-12-09T10:00:00+00:00','Cheap Stack',1000000,'Grind','s1','Drop');
+         INSERT INTO loot VALUES (2,'2026-12-09T10:01:00+00:00','Test Huge Drop',2,'Grind','s1','Drop');
+         INSERT INTO loot VALUES (3,'2026-12-09T10:02:00+00:00','Kabua''s Artifact',1,'Grind','s1','Drop');
+         INSERT INTO loot VALUES (4,'2026-12-09T10:03:00+00:00','Archaeologist''s Map Piece',1,'Grind','s1','Drop');
+         INSERT INTO loot VALUES (5,'2026-12-09T10:04:00+00:00','Test Huge Drop',1,'Craft','s1','Crafted');
+         INSERT INTO loot VALUES (6,'2026-12-09T10:05:00+00:00','Kabua''s Fragment',1,'Grind','s1','Drop');
+         INSERT INTO big_drop_moments VALUES (4,'run-1',123.5);",
+    )
+    .unwrap();
+    drop(db);
+    share_loot(&owned);
+
+    let view = get(port, "/big-drops");
+    assert_eq!(view.status, 200, "{}", view.json());
+    let body = view.json();
+    let entries = body["entries"].as_array().unwrap();
+    assert_eq!(
+        entries.len(),
+        3,
+        "only accepted qualifying rows enter the journal"
+    );
+    assert_eq!(entries[0]["id"], json!(4));
+    assert_eq!(entries[0]["category"], json!("Treasure"));
+    assert_eq!(entries[0]["observed_seconds"], json!(123.5));
+    assert_eq!(entries[0]["session_id"], json!("run-1"));
+    assert!(entries[0]["unit_price"].is_null() && entries[0]["value"].is_null());
+    assert_eq!(entries[0]["price_source"], json!("Unpriced"));
+    let huge = entries
+        .iter()
+        .find(|entry| entry["id"] == json!(2))
+        .unwrap();
+    assert_eq!(huge["category"], json!("Huge Drop"));
+    assert_eq!(huge["value"], json!(24_000_000_000_i64));
+    assert_eq!(huge["price_source"], json!("Central Market (NA)"));
+    assert!(huge["observed_seconds"].is_null() && huge["session_id"].is_null());
+    let artifact = entries
+        .iter()
+        .find(|entry| entry["id"] == json!(3))
+        .unwrap();
+    assert_eq!(artifact["category"], json!("Spotlight"));
+    assert!(artifact["global_odds"].is_null());
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["item"] != json!("Cheap Stack"))
+    );
+    assert_eq!(body["latest"]["id"], json!(4));
+    assert_eq!(body["lifetime_events"], json!(3));
+    assert_eq!(body["lifetime_units"], json!(4));
+    assert!(
+        body["basis"]
+            .as_str()
+            .unwrap()
+            .contains("not a global drop probability")
+    );
+}
+
+#[test]
+fn big_drops_route_keeps_unavailable_data_explicit() {
+    // No loot table: unavailable, never a truthful zero.
+    let missing = fixture();
+    share_loot(&missing);
+    let view = get(missing.bridge.port(), "/big-drops");
+    assert_eq!(view.status, 503, "{}", view.json());
+    assert_eq!(
+        std::fs::metadata(missing.root.join("loot-history.sqlite3"))
+            .unwrap()
+            .len(),
+        0,
+        "the read must not create or migrate a ledger"
+    );
+
+    // A valid, empty loot table is a real zero.
+    let empty = fixture();
+    {
+        let db = rusqlite::Connection::open(empty.root.join("loot-history.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL);",
+        )
+        .unwrap();
     }
+    share_loot(&empty);
+    let view = get(empty.bridge.port(), "/big-drops");
+    assert_eq!(view.status, 200, "{}", view.json());
+    assert_eq!(view.json()["lifetime_events"], json!(0));
+
+    // No quote table: curated treasures stay meaningful and unpriced.
+    let catalog = fixture();
+    {
+        let db = rusqlite::Connection::open(catalog.root.join("loot-history.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL);
+             INSERT INTO loot VALUES (1,'2026-12-09T10:00:00+00:00','Archaeologist''s Map Piece',1,'Grind','s1','Drop');",
+        )
+        .unwrap();
+    }
+    share_loot(&catalog);
+    let view = get(catalog.bridge.port(), "/big-drops");
+    assert_eq!(view.status, 200, "{}", view.json());
+    let body = view.json();
+    assert_eq!(body["entries"][0]["category"], json!("Treasure"));
+    assert!(body["entries"][0]["value"].is_null());
+    assert_eq!(body["entries"][0]["price_source"], json!("Unpriced"));
+
+    // A partial quote cache is unavailable, not an empty market.
+    let broken = fixture();
+    {
+        let db = rusqlite::Connection::open(broken.root.join("loot-history.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL);
+             CREATE TABLE market_quotes (region TEXT NOT NULL, item TEXT NOT NULL, unit_price INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(region,item));",
+        )
+        .unwrap();
+    }
+    share_loot(&broken);
+    let view = get(broken.bridge.port(), "/big-drops");
+    assert_eq!(view.status, 503, "{}", view.json());
+}
+
+fn share_loot(fixture: &Fixture) {
+    let mut reading = Reading::new(1000, 3000, 1.0);
+    reading.crafting_loot = Some(json!({"history_id": "h1", "summary_revision": "r1"}));
+    fixture.bridge.publish_reading(reading).unwrap();
+}
+
+#[test]
+fn every_shipped_route_is_owned_by_the_rust_bridge() {
+    assert_eq!(
+        vision_bridge::route_specs().len(),
+        37,
+        "the six live readers and every older route must stay native"
+    );
 }
 
 #[test]
 fn every_served_route_has_a_handler() {
     let fixture = fixture();
     let port = fixture.bridge.port();
-    for spec in vision_bridge::route_specs()
-        .iter()
-        .filter(|spec| spec.is_ported())
-    {
+    for spec in vision_bridge::route_specs() {
         match spec.method {
             "GET" if spec.path == "/craft-panel-events" => {
                 let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -824,7 +1284,8 @@ fn every_served_route_has_a_handler() {
             "GET" => {
                 let expected = match spec.path {
                     "/favicon.ico" => 204,
-                    "/stream-state" => 403,
+                    "/stream-state" | "/timer-earnings" | "/grind-session" | "/big-drops" => 403,
+                    "/gear/builds" | "/gear/sweep" => 404,
                     _ => 200,
                 };
                 let response = get(port, spec.path);
@@ -835,9 +1296,13 @@ fn every_served_route_has_a_handler() {
                 );
             }
             "POST" => {
+                let expected = match spec.path {
+                    "/craft-model" | "/craft-panel-result" | "/grind-command" | "/cp-read" => 409,
+                    _ => 400,
+                };
                 let response = post_json(port, spec.path, json!({}));
                 assert_eq!(
-                    response.status, 400,
+                    response.status, expected,
                     "POST {} must reach its handler",
                     spec.path
                 );
@@ -1005,4 +1470,284 @@ fn health_profile_id_is_the_stable_path_fingerprint() {
     assert_eq!(health["profile_id"], json!(expected));
     assert_eq!(expected.len(), 20);
     assert!(!health.to_string().contains(temp.path().to_str().unwrap()));
+}
+
+#[test]
+fn grind_commands_preserve_validation_queue_and_text_bounds() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    let instance = fixture.bridge.instance_id();
+
+    let off = post_json(
+        port,
+        "/grind-command",
+        json!({"instance_id": instance, "action": "start"}),
+    );
+    assert_eq!(off.status, 403);
+    assert_eq!(off.json()["error"], json!("Optional loot sharing is off"));
+    assert!(fixture.bridge.take_commands().is_empty());
+
+    fixture
+        .bridge
+        .update_crafting_loot(json!({"history_id": "history-1", "items": []}));
+
+    let stale = post_json(
+        port,
+        "/grind-command",
+        json!({"instance_id": "old", "action": "start"}),
+    );
+    assert_eq!(stale.status, 409);
+    assert_eq!(stale.json()["error"], json!("Unknown instance"));
+
+    let invalid = post_json(
+        port,
+        "/grind-command",
+        json!({"instance_id": instance, "action": "rewind"}),
+    );
+    assert_eq!(invalid.status, 400);
+    assert_eq!(
+        invalid.json()["error"],
+        json!("Invalid price or acknowledgment")
+    );
+
+    let goal = post_json(
+        port,
+        "/grind-command",
+        json!({"instance_id": instance, "action": "start", "goal": 0}),
+    );
+    assert_eq!(goal.status, 400);
+
+    let long_spot = "  ".to_owned() + &"x".repeat(150);
+    let accepted = post_json(
+        port,
+        "/grind-command",
+        json!({
+            "instance_id": instance,
+            "action": "start",
+            "spot": long_spot,
+            "target": "  Shining Powder  ",
+            "goal": 2,
+        }),
+    );
+    assert_eq!(accepted.status, 202, "{}", accepted.json());
+    assert_eq!(accepted.json()["accepted"], json!(true));
+    let first = &fixture.bridge.take_commands()[0];
+    assert_eq!(first["action"], json!("start"));
+    assert_eq!(first["spot"].as_str().unwrap().chars().count(), 100);
+    assert_eq!(first["target"], json!("Shining Powder"));
+    assert_eq!(first["goal"], json!(2));
+
+    for _ in 0..5 {
+        let response = post_json(
+            port,
+            "/grind-command",
+            json!({"instance_id": instance, "action": "pause"}),
+        );
+        assert_eq!(response.status, 202);
+    }
+    let capped = post_json(
+        port,
+        "/grind-command",
+        json!({"instance_id": instance, "action": "finish"}),
+    );
+    assert_eq!(capped.status, 429);
+    assert_eq!(capped.json()["error"], json!("Command pending"));
+}
+
+#[test]
+fn cp_read_queues_one_shot_and_keeps_missed_reads_pending_then_rejected() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    let instance = fixture.bridge.instance_id();
+
+    let stale = post_json(port, "/cp-read", json!({"instance_id": "old"}));
+    assert_eq!(stale.status, 409);
+    assert_eq!(stale.json()["error"], json!("Unknown instance"));
+
+    let accepted = post_json(port, "/cp-read", json!({"instance_id": instance}));
+    assert_eq!(accepted.status, 202, "{}", accepted.json());
+    let id = accepted.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        fixture.bridge.take_commands(),
+        vec![json!({"id": id, "action": "cp-read"})]
+    );
+    let reading = get(port, "/cp-reading").json();
+    assert_eq!(reading["stage"], json!("waiting"));
+    assert_eq!(reading["requestId"], json!(id));
+
+    let repeated = post_json(port, "/cp-read", json!({"instance_id": instance}));
+    assert_eq!(repeated.status, 429);
+    assert_eq!(
+        repeated.json()["error"],
+        json!("CP snapshot pending or cooling down; no extra read queued")
+    );
+
+    fixture.bridge.set_ocr_paused(true);
+    let paused = post_json(port, "/cp-read", json!({"instance_id": instance}));
+    assert_eq!(paused.status, 403);
+    assert_eq!(
+        paused.json()["error"],
+        json!("Lite Use stops extra OCR; disable it for a CP snapshot")
+    );
+}
+
+#[test]
+fn cp_worker_clears_its_command_after_a_rejection() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    let instance = fixture.bridge.instance_id();
+
+    let accepted = post_json(port, "/cp-read", json!({"instance_id": instance}));
+    assert_eq!(accepted.status, 202, "{}", accepted.json());
+    let id = accepted.json()["id"].as_str().unwrap().to_owned();
+    // The worker's three-second grace ends in a Lite Use rejection. The point
+    // of this test is that the queue is empty even though no capture ran.
+    fixture.bridge.set_ocr_paused(true);
+
+    let mut reading = Value::Null;
+    for _ in 0..80 {
+        reading = get(port, "/cp-reading").json();
+        if reading["requestId"] == json!(id) && reading["stage"] == json!("rejected") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(reading["stage"], json!("rejected"), "{reading}");
+    assert_eq!(reading["requestId"], json!(id));
+    assert!(
+        fixture.bridge.take_commands().is_empty(),
+        "a rejected CP read must not keep a command slot"
+    );
+}
+
+#[test]
+fn cp_read_and_grind_share_the_five_command_bound() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    let instance = fixture.bridge.instance_id();
+    fixture
+        .bridge
+        .update_crafting_loot(json!({"history_id": "history-1", "items": []}));
+    for _ in 0..5 {
+        assert_eq!(
+            post_json(
+                port,
+                "/grind-command",
+                json!({"instance_id": instance, "action": "pause"}),
+            )
+            .status,
+            202
+        );
+    }
+    let cp = post_json(port, "/cp-read", json!({"instance_id": instance}));
+    assert_eq!(cp.status, 429);
+    assert_eq!(
+        cp.json()["error"],
+        json!("CP snapshot pending or cooling down; no extra read queued")
+    );
+}
+
+#[test]
+fn cp_read_rejects_a_body_over_the_python_limit() {
+    let fixture = fixture();
+    let oversized = json!({
+        "instance_id": fixture.bridge.instance_id(),
+        "padding": "x".repeat(5000),
+    });
+    let response = post_json(fixture.bridge.port(), "/cp-read", oversized);
+    assert_eq!(response.status, 400);
+    assert_eq!(response.json()["error"], json!("Invalid body length"));
+}
+
+#[test]
+fn gear_sweep_validates_the_catalog_and_polls_the_job() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    assert_eq!(get(port, "/gear/sweep").status, 404);
+    assert_eq!(get(port, "/gear/sweep?id=missing").status, 404);
+    let invalid = post_json(port, "/gear/sweep", json!({}));
+    assert_eq!(invalid.status, 400);
+    assert_eq!(
+        invalid.json()["error"],
+        json!("Use a valid cropped equipment image and loaded gear catalog")
+    );
+
+    let accepted = post_json(
+        port,
+        "/gear/sweep",
+        json!({"catalog": [{"id": 12294, "name": "Kharazad Belt", "mainCategory": 20}]}),
+    );
+    assert_eq!(accepted.status, 202, "{}", accepted.json());
+    let id = accepted.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(accepted.json()["stage"], json!("waiting"));
+    let job = get(port, &format!("/gear/sweep?id={id}"));
+    assert_eq!(job.status, 200);
+    assert_eq!(job.json()["id"], json!(id));
+    assert_eq!(job.json()["stage"], json!("waiting"));
+    assert_eq!(get(port, &format!("/gear/sweep?id={id}-other")).status, 404);
+
+    let busy = post_json(
+        port,
+        "/gear/sweep",
+        json!({"catalog": [{"id": 12294, "name": "Kharazad Belt", "mainCategory": 20}]}),
+    );
+    assert_eq!(busy.status, 429);
+    assert_eq!(busy.json()["error"], json!("Equipment reader is busy"));
+}
+
+#[test]
+fn gear_ocr_validates_before_tesseract_and_honors_lite_use() {
+    let fixture = fixture();
+    let port = fixture.bridge.port();
+    let invalid = post_json(port, "/gear/ocr", json!({}));
+    assert_eq!(invalid.status, 400);
+
+    let catalog_only = post_json(
+        port,
+        "/gear/ocr",
+        json!({"catalog": [{"id": 12294, "name": "Kharazad Belt", "mainCategory": 20}]}),
+    );
+    assert_eq!(catalog_only.status, 400);
+
+    let bad_image = post_json(
+        port,
+        "/gear/ocr",
+        json!({
+            "catalog": [{"id": 12294, "name": "Kharazad Belt", "mainCategory": 20}],
+            "image": "data:image/png;base64,not-base64",
+        }),
+    );
+    assert_eq!(bad_image.status, 400);
+
+    fixture.bridge.set_ocr_paused(true);
+    let paused = post_json(
+        port,
+        "/gear/ocr",
+        json!({"catalog": [{"id": 12294, "name": "Kharazad Belt", "mainCategory": 20}]}),
+    );
+    assert_eq!(paused.status, 403);
+    assert_eq!(
+        paused.json()["error"],
+        json!("Lite Use is enabled; equipment OCR is paused")
+    );
+}
+
+#[test]
+fn gear_ocr_without_a_profile_does_not_invent_a_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    let planner = temp.path().join("planner.html");
+    std::fs::write(&planner, "planner").unwrap();
+    let mut config = BridgeConfig::new(&planner);
+    config.ports = vec![0];
+    let bridge = Bridge::start(config).unwrap();
+    let response = post_json(
+        bridge.port(),
+        "/gear/ocr",
+        json!({"catalog": [{"id": 12294, "name": "Kharazad Belt", "mainCategory": 20}]}),
+    );
+    assert_eq!(response.status, 503);
+    assert_eq!(
+        response.json()["error"],
+        json!("Open the paired Windows app for equipment OCR")
+    );
 }

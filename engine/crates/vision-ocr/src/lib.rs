@@ -34,19 +34,53 @@ impl Dictionary {
     }
 }
 
+/// Index of the first maximum in one logit row.
+///
+/// The recognizer emits 18,710 classes per step. Four classes are reduced per
+/// block, which maps to one SSE vector, so a new maximum costs one branch per
+/// four values instead of one per value, and the row is read once. Eight-wide
+/// blocks measured slower (two vectors and a scalar combine). The first maximum
+/// still wins: a later equal value never replaces an earlier index.
+#[inline]
+fn argmax_first(row: &[f32]) -> usize {
+    if row.is_empty() {
+        return 0;
+    }
+    let mut best = f32::NEG_INFINITY;
+    let mut index = 0usize;
+    let (blocks, rest) = row.as_chunks::<4>();
+    let mut base = 0usize;
+    for block in blocks {
+        let block_max = block.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if block_max > best {
+            best = block_max;
+            index = base
+                + block
+                    .iter()
+                    .position(|value| *value == block_max)
+                    .unwrap_or(0);
+        }
+        base += 4;
+    }
+    for (offset, value) in rest.iter().enumerate() {
+        if *value > best {
+            best = *value;
+            index = base + offset;
+        }
+    }
+    // A fully NaN row has no maximum; class 0 is the blank, as before. A
+    // non-finite value never wins a real argmax, so it stays unknown.
+    index
+}
+
 /// Greedy CTC: argmax per step, collapse repeats, drop blanks.
 pub fn ctc_greedy(logits: &[f32], steps: usize, classes: usize, dict: &Dictionary) -> String {
     debug_assert_eq!(logits.len(), steps * classes);
-    let mut text = String::new();
+    let mut text = String::with_capacity(64);
     let mut previous = 0usize;
     for step in 0..steps {
         let row = &logits[step * classes..(step + 1) * classes];
-        let mut best = 0usize;
-        for (index, value) in row.iter().enumerate() {
-            if *value > row[best] {
-                best = index;
-            }
-        }
+        let best = argmax_first(row);
         if best != 0 && best != previous {
             if let Some(entry) = dict.entry(best) {
                 text.push_str(entry);
@@ -58,6 +92,20 @@ pub fn ctc_greedy(logits: &[f32], steps: usize, classes: usize, dict: &Dictionar
     }
     text
 }
+
+/// `value / 127.5 - 1` for every byte. Division in the pixel loop measured
+/// slower than a table lookup, and the table is exact for all 256 inputs.
+const fn pixel_scale() -> [f32; 256] {
+    let mut table = [0f32; 256];
+    let mut value = 0usize;
+    while value < 256 {
+        table[value] = value as f32 / 127.5 - 1.0;
+        value += 1;
+    }
+    table
+}
+
+static PIXEL_SCALE: [f32; 256] = pixel_scale();
 
 /// RGB pixels in, planar CHW floats in `[-1, 1]` out.
 pub fn normalize_chw(rgb: &[u8], width: usize, height: usize) -> Vec<f32> {
@@ -74,10 +122,15 @@ pub fn normalize_chw_into(rgb: &[u8], width: usize, height: usize, out: &mut [f3
     assert_eq!(rgb.len(), width * height * 3, "RGB buffer size");
     assert_eq!(out.len(), 3 * width * height, "CHW buffer size");
     let plane = width * height;
+    // Three contiguous destination planes: the previous interleaved writes
+    // touched three cache lines per pixel. Reads stay sequential.
+    let (red, remainder) = out.split_at_mut(plane);
+    let (green, blue) = remainder.split_at_mut(plane);
     for pixel in 0..plane {
-        for channel in 0..3 {
-            out[channel * plane + pixel] = f32::from(rgb[pixel * 3 + channel]) / 127.5 - 1.0;
-        }
+        let base = pixel * 3;
+        red[pixel] = PIXEL_SCALE[rgb[base] as usize];
+        green[pixel] = PIXEL_SCALE[rgb[base + 1] as usize];
+        blue[pixel] = PIXEL_SCALE[rgb[base + 2] as usize];
     }
 }
 
@@ -178,6 +231,17 @@ mod tests {
         let mut actual = vec![0f32; 6];
         normalize_chw_into(&rgb, 2, 1, &mut actual);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn argmax_keeps_the_first_maximum_and_blank() {
+        assert_eq!(argmax_first(&[0.0, 9.0, 9.0, 1.0]), 1);
+        assert_eq!(argmax_first(&[9.0, 0.0, 0.0, 0.0]), 0);
+        assert_eq!(argmax_first(&[]), 0);
+        assert_eq!(argmax_first(&[f32::NAN, f32::NAN]), 0, "NaN stays blank");
+        let mut row = vec![-1.0f32; 18_710];
+        row[9_999] = 2.5;
+        assert_eq!(argmax_first(&row), 9_999, "a large row finds its peak");
     }
 
     #[test]

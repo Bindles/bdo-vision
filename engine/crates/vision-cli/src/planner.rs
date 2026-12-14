@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use vision_store::{Profile, ProfileLock};
 use vision_ui::planner::{
-    BigDropsPage, CpPage, CpProduct, CpQuote, ImperialPage, MarketPage, PlannerOptions,
-    PlannerSource,
+    BigDropsPage, CpPage, CpProduct, CpQuote, FairyFind, FairyPage, ImperialPage, MarketPage,
+    PlannerOptions, PlannerSource,
 };
 
 /// The browser's default market sale retention. The native view has no quote
@@ -118,6 +118,43 @@ impl PlannerSource for ProfilePlanner {
             quote_count,
             quote_error,
         )
+    }
+
+    /// Build the bundled Fairy desk. The catalog is always available; recorded
+    /// finds are accepted loot grouped by exact item and filtered through the
+    /// shared Big Drops Treasure catalog. A missing or unreadable ledger leaves
+    /// the finds empty with a visible note, never a zero that looks measured.
+    fn fairy(&self) -> std::result::Result<FairyPage, String> {
+        let (totals, note) = match vision_planners::profile::treasure_totals(&self.history) {
+            Ok(Some(rows)) => {
+                let note = rows
+                    .is_empty()
+                    .then_some("No accepted loot is recorded yet; finds are empty.".to_owned());
+                (rows, note)
+            }
+            Ok(None) => (
+                Vec::new(),
+                Some("No profile ledger yet; recorded finds are empty.".to_owned()),
+            ),
+            Err(error) => (
+                Vec::new(),
+                Some(format!(
+                    "Recorded finds unavailable: {error}; the catalog is still shown."
+                )),
+            ),
+        };
+        let treasures = vision_planners::big_drops::catalog()
+            .iter()
+            .map(|entry| json!({"item": entry.item, "category": entry.category}))
+            .collect::<Vec<_>>();
+        let recorded = vision_planners::fairy::recorded_treasure(&totals, &treasures)
+            .into_iter()
+            .map(|find| FairyFind {
+                item: find.item,
+                quantity: find.quantity,
+            })
+            .collect();
+        FairyPage::from_catalog(vision_planners::assets::fairy(), recorded, note)
     }
 
     /// Read the cached market rows for one region. `requested` pins NA/EU;
@@ -342,7 +379,7 @@ pub fn run(args: PlannerArgs) -> Result<()> {
     let history = args.profile.ledger();
     let root = args.profile.root;
     println!(
-        "planner: local Big Drops, CP, Imperial and Market views; Market live refresh is explicit"
+        "planner: local Big Drops, CP, Imperial, Market and Fairy views; Market live refresh is explicit"
     );
     if !history.is_file() {
         println!("planner: no ledger yet; the Big Drops view will show unavailable");
@@ -757,5 +794,58 @@ mod tests {
             );
             assert_eq!(page.potential_total(craft), None);
         }
+    }
+
+    #[test]
+    fn fairy_without_a_ledger_shows_the_catalog_and_says_finds_are_empty() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = folder.path().join("missing.sqlite3");
+        let source = ProfilePlanner::new(folder.path().to_path_buf(), history.clone());
+        let page = source.fairy().unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.treasures.len(), 12);
+        assert!(page.parts_count() >= 48);
+        assert!(page.recorded.is_empty());
+        assert!(
+            page.recorded_note
+                .as_deref()
+                .is_some_and(|note| note.contains("No profile ledger"))
+        );
+        assert!(!history.exists(), "a catalog read must not create a ledger");
+    }
+
+    #[test]
+    fn fairy_counts_only_recorded_treasure_family_finds() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let history = root.join("loot-history.sqlite3");
+        {
+            let mut store = vision_store::Store::open(&history).unwrap();
+            for (item, quantity) in [
+                ("Archaeologist's Map Piece", 2),
+                ("Archaeologist's Map Piece", 1),
+                ("Black Stone", 9),
+            ] {
+                store
+                    .add(
+                        item,
+                        quantity,
+                        "OCR",
+                        "s1",
+                        "Drop",
+                        Some("2026-12-09T10:00:00+00:00"),
+                    )
+                    .unwrap();
+            }
+        }
+        let source = ProfilePlanner::new(root, history);
+        let page = source.fairy().unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.recorded.len(), 1);
+        assert_eq!(page.recorded[0].item, "Archaeologist's Map Piece");
+        assert_eq!(page.recorded[0].quantity, 3);
+        assert_eq!(page.recorded_units(), 3);
+        assert!(page.recorded_note.is_none());
+        assert!(page.basis.contains("1 recorded treasure families"));
     }
 }

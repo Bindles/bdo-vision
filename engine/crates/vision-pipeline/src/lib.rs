@@ -10,6 +10,7 @@ use image::RgbImage;
 use image::imageops::FilterType;
 use ort::session::Session;
 use ort::value::Tensor;
+use std::collections::HashMap;
 use std::time::Instant;
 use vision_catalog::Catalog;
 use vision_core::ItemEvent;
@@ -32,6 +33,10 @@ pub const MAX_BATCH_ROWS: usize = 3;
 /// A feed cannot have more rows than this. Real panels are well under it; the
 /// bound stops a mistyped `--rows` from allocating an enormous row cache.
 pub const MAX_ROWS: usize = 64;
+
+/// Parsed-row memo entries. A feed has far fewer distinct rows; the bound
+/// stops an endless stream of damaged OCR text from growing the map.
+const MAX_PARSED_ROWS: usize = 512;
 
 /// Bound the configured row count before any allocation.
 pub fn validate_row_count(rows: usize) -> Result<()> {
@@ -93,6 +98,136 @@ pub struct FrameOutcome {
     pub bands: usize,
 }
 
+/// The pure part of one row: parse, resolve, and count. It depends only on the
+/// text, so a cached row costs a hash lookup instead of eighteen regexes and a
+/// catalog scan on every frame.
+#[derive(Debug, Clone)]
+struct RowRead {
+    event: Option<ItemEvent>,
+    extra_receipts: usize,
+    abstained: bool,
+}
+
+impl RowRead {
+    fn parse(text: &str, kind: FeedKind, catalog: &Catalog) -> Self {
+        let parsed = parse_events(text, kind.options());
+        let extra_receipts = parsed.len().saturating_sub(1);
+        let mut event = parsed.into_iter().next();
+        let mut abstained = false;
+        if let Some(parsed) = event.take() {
+            match catalog.resolve_default(&parsed.item) {
+                Some(matched) => {
+                    event = Some(ItemEvent {
+                        item: matched.name.to_owned(),
+                        ..parsed
+                    });
+                }
+                // The receipt was legible but the item is unknown. Keep the
+                // row unreadable instead of choosing a nearby name.
+                None => abstained = true,
+            }
+        }
+        Self {
+            event,
+            extra_receipts,
+            abstained,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct RowReads {
+    map: HashMap<String, RowRead>,
+}
+
+impl RowReads {
+    fn get_or_parse(&mut self, text: &str, kind: FeedKind, catalog: &Catalog) -> RowRead {
+        if let Some(read) = self.map.get(text) {
+            return read.clone();
+        }
+        let read = RowRead::parse(text, kind, catalog);
+        if self.map.len() >= MAX_PARSED_ROWS {
+            self.map.clear();
+        }
+        self.map.insert(text.to_owned(), read.clone());
+        read
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+    }
+}
+
+/// What a repeated scan needs to answer without re-reading rows: the same
+/// pixels must produce the same parsed rows and the same tracker transition.
+#[derive(Debug, Clone)]
+struct ScanMemo {
+    slots: Slots,
+    extra_receipts: usize,
+    abstained: usize,
+}
+
+/// Order-sensitive fold of per-band fingerprints. This is the whole-frame
+/// identity check: a still panel returns from the memo before any row is
+/// looked up or parsed.
+fn scan_fingerprint(prints: &[u64]) -> u64 {
+    let mut hash = 0x2545_f491_4f6c_dd1d ^ prints.len() as u64;
+    for print in prints {
+        hash ^= *print;
+        hash = hash.rotate_left(23).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    hash ^ (hash >> 32)
+}
+
+/// A row to read, either an owned crop or a slice of the full panel. The slice
+/// form is zero-copy: only a dirty row is cropped for the recognizer.
+enum BandSource<'a> {
+    Image(&'a RgbImage),
+    Rows(&'a RgbImage, u32, u32),
+}
+
+impl BandSource<'_> {
+    fn width(&self) -> u32 {
+        match self {
+            Self::Image(band) => band.width(),
+            Self::Rows(frame, _, _) => frame.width(),
+        }
+    }
+
+    fn height(&self) -> u32 {
+        match self {
+            Self::Image(band) => band.height(),
+            Self::Rows(_, _, height) => *height,
+        }
+    }
+
+    fn print(&self) -> u64 {
+        match self {
+            Self::Image(band) => fingerprint(band.as_raw()),
+            Self::Rows(frame, top, height) => {
+                // Equal rows are full-width, so each band is one contiguous
+                // slice of the panel buffer; no crop is allocated to hash it.
+                let stride = frame.width() as usize * 3;
+                let start = *top as usize * stride;
+                let end = start + *height as usize * stride;
+                fingerprint(&frame.as_raw()[start..end])
+            }
+        }
+    }
+
+    fn resized(&self, width: u32) -> RgbImage {
+        match self {
+            Self::Image(band) => resize_line(band, width),
+            Self::Rows(frame, top, height) => {
+                // Only a dirty row reaches this point, so this is the one crop
+                // the panel pays for; a still frame pays none.
+                let band = image::imageops::crop_imm(*frame, 0, *top, frame.width(), *height);
+                resize_line(&band.to_image(), width)
+            }
+        }
+    }
+}
+
 enum Tracker {
     Chat(TextFeedSnapshots),
     Popup(PopupSnapshots),
@@ -126,6 +261,12 @@ pub struct FeedPipeline {
     kind: FeedKind,
     catalog: Catalog,
     cache: RowCache,
+    reads: RowReads,
+    last_scan: Option<(u64, ScanMemo)>,
+    /// Last full-frame hash, the band cap, and the ink bands cut from it. A
+    /// still panel must not re-scan every pixel to discover the same rows; the
+    /// cap is part of the key so a changed limit cannot reuse stale cuts.
+    ink_bands: Option<(u64, usize, Vec<RgbImage>)>,
     tracker: Tracker,
 }
 
@@ -148,6 +289,9 @@ impl FeedPipeline {
             // Bound the allocation even if a library caller skips the CLI's
             // row-count check; `process` still rejects the invalid count.
             cache: RowCache::new(rows.min(MAX_ROWS)),
+            reads: RowReads::default(),
+            last_scan: None,
+            ink_bands: None,
             tracker: Tracker::for_kind(kind),
         }
     }
@@ -163,9 +307,25 @@ impl FeedPipeline {
         dict: &Dictionary,
         feed: &RgbImage,
     ) -> Result<FrameOutcome> {
+        self.process_frame(session, dict, feed)
+    }
+
+    /// Process a whole panel cut into equal rows without copying those rows.
+    ///
+    /// Only a dirty row is cropped and resized. A still panel therefore pays
+    /// one hash of its pixels, not one allocation and copy per row.
+    pub fn process_frame(
+        &mut self,
+        session: &mut Session,
+        dict: &Dictionary,
+        feed: &RgbImage,
+    ) -> Result<FrameOutcome> {
         validate_rows(feed.height(), self.rows)?;
-        let bands = split_rows(feed, self.rows);
-        self.process_bands(session, dict, &bands)
+        let band = feed.height() / self.rows as u32;
+        let sources: Vec<BandSource<'_>> = (0..self.rows)
+            .map(|index| BandSource::Rows(feed, index as u32 * band, band))
+            .collect();
+        self.process_sources(session, dict, &sources)
     }
 
     /// Process bands that the caller cut from the feed (for example the ink
@@ -176,32 +336,60 @@ impl FeedPipeline {
         dict: &Dictionary,
         bands: &[RgbImage],
     ) -> Result<FrameOutcome> {
+        let sources: Vec<BandSource<'_>> = bands.iter().map(BandSource::Image).collect();
+        self.process_sources(session, dict, &sources)
+    }
+
+    fn process_sources(
+        &mut self,
+        session: &mut Session,
+        dict: &Dictionary,
+        sources: &[BandSource<'_>],
+    ) -> Result<FrameOutcome> {
         // An empty band list is not the same as an unreadable row: it means the
         // panel had no visible text. The popup tracker needs that signal to
         // clear its baseline; the chat tracker ignores it.
-        let empty = bands.is_empty();
+        let empty = sources.is_empty();
         // An empty scan is evidence; a zero-height band is a caller bug. Reject
         // the latter instead of resizing it and recognising a blank row.
         anyhow::ensure!(
-            bands
+            sources
                 .iter()
-                .all(|band| band.width() > 0 && band.height() > 0),
+                .all(|source| source.width() > 0 && source.height() > 0),
             "a scan band has no pixels; equal rows must fit inside the frame"
         );
-        self.cache.resize(bands.len());
-        let mut prints = Vec::with_capacity(bands.len());
-        let mut texts: Vec<Option<String>> = vec![None; bands.len()];
+        self.cache.resize(sources.len());
+
+        // Fingerprint every band first. A consecutive identical scan can
+        // answer from the memo without a row lookup, a text parse or a catalog
+        // scan; the fingerprint is the only per-frame cost it pays.
+        let mut prints = Vec::with_capacity(sources.len());
+        for source in sources {
+            prints.push(source.print());
+        }
+        let scan = scan_fingerprint(&prints);
+        if let Some((last, memo)) = &self.last_scan
+            && *last == scan
+        {
+            return Ok(Self::replay_scan(
+                &mut self.tracker,
+                memo,
+                empty,
+                sources.len(),
+            ));
+        }
+
+        let mut texts: Vec<Option<String>> = vec![None; sources.len()];
         let mut dirty_slots: Vec<usize> = Vec::new();
         let mut dirty_lines: Vec<RgbImage> = Vec::new();
-        for (slot, band) in bands.iter().enumerate() {
+        for (slot, source) in sources.iter().enumerate() {
             // Fingerprint the source crop, before resizing. A still row must not
             // pay for a resize it will never recognise; the resized pixels are
             // only needed by a row that is actually dirty.
-            let print = fingerprint(band.as_raw());
-            prints.push(print);
+            let print = prints[slot];
             if self.cache.needs_work(slot, print) {
                 dirty_slots.push(slot);
-                dirty_lines.push(resize_line(band, self.width));
+                dirty_lines.push(source.resized(self.width));
             } else {
                 texts[slot] = Some(
                     self.cache
@@ -237,22 +425,22 @@ impl FeedPipeline {
         let mut abstained = 0usize;
         let mut extra_receipts = 0usize;
         for text in &texts {
-            let parsed = parse_events(text, self.kind.options());
-            extra_receipts += parsed.len().saturating_sub(1);
-            let event = parsed.into_iter().next().and_then(|event| {
-                let Some(matched) = self.catalog.resolve_default(&event.item) else {
-                    abstained += 1;
-                    return None;
-                };
-                Some(ItemEvent {
-                    item: matched.name.to_owned(),
-                    ..event
-                })
-            });
-            items.push(event.as_ref().map(|event| event.item.clone()));
-            slots.push(event.inspect(|_| resolved += 1));
+            let read = self.reads.get_or_parse(text, self.kind, &self.catalog);
+            extra_receipts += read.extra_receipts;
+            abstained += usize::from(read.abstained);
+            resolved += usize::from(read.event.is_some());
+            items.push(read.event.as_ref().map(|event| event.item.clone()));
+            slots.push(read.event);
         }
-        let (events, ambiguous) = self.tracker.ingest(slots, empty);
+        let (events, ambiguous) = self.tracker.ingest(slots.clone(), empty);
+        self.last_scan = Some((
+            scan,
+            ScanMemo {
+                slots,
+                extra_receipts,
+                abstained,
+            },
+        ));
         Ok(FrameOutcome {
             events,
             ambiguous,
@@ -261,13 +449,67 @@ impl FeedPipeline {
             extra_receipts,
             abstained,
             items,
-            bands: bands.len(),
+            bands: sources.len(),
         })
+    }
+
+    /// Answer a repeated scan from its memo: items, counts and the tracker
+    /// transition come from the cached slots, so ambiguity and exactly-once
+    /// behaviour are replayed rather than assumed.
+    fn replay_scan(
+        tracker: &mut Tracker,
+        memo: &ScanMemo,
+        empty: bool,
+        bands: usize,
+    ) -> FrameOutcome {
+        let (events, ambiguous) = tracker.ingest(memo.slots.clone(), empty);
+        FrameOutcome {
+            events,
+            ambiguous,
+            recognized: 0,
+            resolved: memo.slots.iter().filter(|slot| slot.is_some()).count(),
+            extra_receipts: memo.extra_receipts,
+            abstained: memo.abstained,
+            items: memo
+                .slots
+                .iter()
+                .map(|slot| slot.as_ref().map(|event| event.item.clone()))
+                .collect(),
+            bands,
+        }
+    }
+
+    /// Detect ink bands, then read them. A still panel reuses the bands found
+    /// last time: the frame hash proves both the pixels and the row cuts are
+    /// equal, so the pixel scan and the crop allocations are skipped.
+    pub fn process_ink(
+        &mut self,
+        session: &mut Session,
+        dict: &Dictionary,
+        feed: &RgbImage,
+        maximum: usize,
+    ) -> Result<FrameOutcome> {
+        let print = fingerprint(feed.as_raw());
+        let reuse = matches!(
+            &self.ink_bands,
+            Some((last, cap, _)) if *last == print && *cap == maximum
+        );
+        let bands = if reuse {
+            self.ink_bands.take().expect("reuse was checked above").2
+        } else {
+            detect_bands(feed, maximum)
+        };
+        let outcome = self.process_bands(session, dict, &bands)?;
+        self.ink_bands = Some((print, maximum, bands));
+        Ok(outcome)
     }
 
     /// Forget evidence and cache, e.g. after the feed was hidden for a while.
     pub fn reset(&mut self) {
         self.cache = RowCache::new(self.rows.min(MAX_ROWS));
+        self.reads.clear();
+        self.last_scan = None;
+        self.ink_bands = None;
         self.tracker = Tracker::for_kind(self.kind);
     }
 }
@@ -408,17 +650,7 @@ pub fn detect_bands(feed: &RgbImage, maximum: usize) -> Vec<RgbImage> {
         return Vec::new();
     }
     // Background is the most common luma; text and borders are a minority.
-    let mut histogram = [0u32; 256];
-    for pixel in feed.pixels() {
-        let luma = luma(pixel.0);
-        histogram[luma as usize] += 1;
-    }
-    let background = histogram
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, count)| **count)
-        .map(|(value, _)| value as i32)
-        .unwrap_or(0);
+    let background = panel_background(feed);
     let margin = 22i32;
     let minimum_ink = (width / 96).max(4) as usize;
     let mut marked = vec![0usize; height as usize];
@@ -478,6 +710,31 @@ pub fn detect_bands(feed: &RgbImage, maximum: usize) -> Vec<RgbImage> {
         bands.drain(..bands.len() - maximum);
     }
     bands
+}
+
+/// The panel colour that text is drawn on.
+///
+/// A small panel is counted exactly. A large one is sampled on a fixed grid:
+/// the mode of a few thousand spread pixels is the same background colour, and
+/// the frame then pays one luma pass instead of two. Text and borders are a
+/// minority by definition, so the sample cannot be dominated by glyphs.
+fn panel_background(feed: &RgbImage) -> i32 {
+    let total = feed.width() as usize * feed.height() as usize;
+    let mut histogram = [0u32; 256];
+    let pixels = feed.as_raw();
+    let step = (total / 4096).max(1);
+    let mut index = 0usize;
+    while index < total {
+        let base = index * 3;
+        histogram[luma([pixels[base], pixels[base + 1], pixels[base + 2]]) as usize] += 1;
+        index += step;
+    }
+    histogram
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, count)| **count)
+        .map(|(value, _)| value as i32)
+        .unwrap_or(0)
 }
 
 fn luma(pixel: [u8; 3]) -> u8 {
@@ -752,5 +1009,76 @@ mod tests {
         let mut pipeline = FeedPipeline::new(6, catalog);
         pipeline.reset();
         assert_eq!(pipeline.rows(), 6);
+    }
+
+    #[test]
+    fn parsed_rows_are_memoized_but_stay_exact() {
+        let catalog = Catalog::from_names(["Black Stone"]);
+        let mut reads = RowReads::default();
+        let first = reads.get_or_parse(
+            "You have obtained [Black Stone] x 10",
+            FeedKind::Chat,
+            &catalog,
+        );
+        let second = reads.get_or_parse(
+            "You have obtained [Black Stone] x 10",
+            FeedKind::Chat,
+            &catalog,
+        );
+        assert_eq!(
+            first.event.as_ref().map(|event| event.item.as_str()),
+            Some("Black Stone")
+        );
+        assert_eq!(first.event.as_ref().map(|event| event.quantity), Some(10));
+        assert_eq!(second.event, first.event);
+        assert!(!first.abstained);
+        assert_eq!(reads.map.len(), 1);
+
+        let unknown =
+            reads.get_or_parse("You have obtained [Unlisted] x 2", FeedKind::Chat, &catalog);
+        assert!(unknown.event.is_none());
+        assert!(unknown.abstained, "an unknown name must abstain, not guess");
+        assert_eq!(reads.map.len(), 2);
+    }
+
+    #[test]
+    fn the_scan_fold_is_order_sensitive() {
+        assert_eq!(scan_fingerprint(&[1, 2]), scan_fingerprint(&[1, 2]));
+        assert_ne!(scan_fingerprint(&[1, 2]), scan_fingerprint(&[2, 1]));
+        assert_ne!(scan_fingerprint(&[]), scan_fingerprint(&[0]));
+    }
+
+    #[test]
+    fn the_memo_replays_the_tracker_without_recounting() {
+        let catalog = Catalog::from_names(["Black Stone"]);
+        let mut pipeline = FeedPipeline::new(3, catalog);
+        let event = ItemEvent::new("Black Stone", 1, vision_core::EventKind::Drop);
+        let first = vec![Some(event.clone()), Some(event.clone()), Some(event)];
+        let (events, ambiguous) = pipeline.tracker.ingest(first.clone(), false);
+        assert!(events.is_empty(), "the first frame is a baseline");
+        assert!(!ambiguous);
+        let memo = ScanMemo {
+            slots: first,
+            extra_receipts: 0,
+            abstained: 0,
+        };
+        let outcome = FeedPipeline::replay_scan(&mut pipeline.tracker, &memo, false, 3);
+        assert!(outcome.events.is_empty(), "a repeated scan is not new loot");
+        assert!(!outcome.ambiguous);
+        assert_eq!(outcome.recognized, 0);
+        assert_eq!(outcome.resolved, 3);
+        assert_eq!(outcome.items, vec![Some("Black Stone".to_owned()); 3]);
+        assert_eq!(outcome.bands, 3);
+    }
+
+    #[test]
+    fn in_place_rows_hash_and_resize_exactly_like_their_crops() {
+        let feed = feed(100, 60);
+        let rows = split_rows(&feed, 3);
+        for (index, crop) in rows.iter().enumerate() {
+            let source = BandSource::Rows(&feed, index as u32 * 20, 20);
+            assert_eq!(source.print(), fingerprint(crop.as_raw()));
+            assert_eq!(source.resized(48).as_raw(), resize_line(crop, 48).as_raw());
+        }
     }
 }

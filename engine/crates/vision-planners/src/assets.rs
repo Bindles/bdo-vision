@@ -11,6 +11,7 @@ const RECIPES: &str = include_str!("../../../../desktop/assets/recipes.json");
 const CRAFTING: &str = include_str!("../../../../desktop/assets/crafting-data.json");
 const CP: &str = include_str!("../../../../desktop/assets/cp-data.json");
 const NAMES: &str = include_str!("../../../../desktop/assets/item-names.json");
+const FAIRY: &str = include_str!("../../../../desktop/assets/fairy-catalog.json");
 
 fn parsed(source: &str) -> Value {
     serde_json::from_str(source).expect("bundled planner asset is valid JSON")
@@ -34,6 +35,13 @@ pub fn cp() -> &'static Value {
 pub fn item_names() -> &'static Value {
     static VALUE: OnceLock<Value> = OnceLock::new();
     VALUE.get_or_init(|| parsed(NAMES))
+}
+
+/// The exact bundled Fairy Codex catalog. Recorded finds come from the
+/// profile; this asset only supplies the static treasure facts.
+pub fn fairy() -> &'static Value {
+    static VALUE: OnceLock<Value> = OnceLock::new();
+    VALUE.get_or_init(|| parsed(FAIRY))
 }
 
 /// The exact case-folded name table from `item_names.NAMES`.
@@ -60,5 +68,7 @@ mod tests {
         assert_eq!(crafting()["items"].as_object().unwrap().len(), 1_665);
         assert_eq!(cp()["maxCp"], 600);
         assert_eq!(item_names().as_array().unwrap().len(), 217);
+        assert_eq!(fairy().as_array().unwrap().len(), 12);
+        assert_eq!(fairy()[0]["name"], "Upgraded Telescope");
     }
 }

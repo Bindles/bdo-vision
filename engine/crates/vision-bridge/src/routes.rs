@@ -1,94 +1,78 @@
 //! One registry of the shipped bridge routes.
 //!
-//! The router, body limits, the explicit Python-only 501 table and the
-//! compatibility test all read this list, so a new route cannot be added to one
-//! place and forgotten in another.
+//! The router, body limits and compatibility tests all read this list, so a
+//! new route cannot be added to one place and forgotten in another. Every
+//! route in this table is native and has a handler; there is no Python-only
+//! fallback to register against.
 
-/// A route the Python bridge has shipped.
+/// A route the shipped bridge serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteSpec {
     pub method: &'static str,
     pub path: &'static str,
-    /// `None` means `vision-bridge` serves it. `Some` names the Python module
-    /// the missing implementation belongs to.
-    pub python_dependency: Option<&'static str>,
     /// Maximum POST body in bytes; zero for GET routes.
     pub body_limit: usize,
 }
 
 impl RouteSpec {
-    const fn ported(method: &'static str, path: &'static str, body_limit: usize) -> Self {
+    const fn served(method: &'static str, path: &'static str, body_limit: usize) -> Self {
         Self {
             method,
             path,
-            python_dependency: None,
             body_limit,
         }
-    }
-
-    const fn python(
-        method: &'static str,
-        path: &'static str,
-        dependency: &'static str,
-        body_limit: usize,
-    ) -> Self {
-        Self {
-            method,
-            path,
-            python_dependency: Some(dependency),
-            body_limit,
-        }
-    }
-
-    pub fn is_ported(&self) -> bool {
-        self.python_dependency.is_none()
     }
 }
 
 const ROUTES: &[RouteSpec] = &[
     // State and static routes served by the P2 bridge.
-    RouteSpec::ported("GET", "/", 0),
-    RouteSpec::ported("GET", "/planner", 0),
-    RouteSpec::ported("GET", "/fairy", 0),
-    RouteSpec::ported("GET", "/health", 0),
-    RouteSpec::ported("GET", "/durability", 0),
-    RouteSpec::ported("GET", "/cp-reading", 0),
-    RouteSpec::ported("GET", "/cp-plan", 0),
-    RouteSpec::ported("GET", "/tool-reader", 0),
-    RouteSpec::ported("GET", "/guild-quest", 0),
-    RouteSpec::ported("GET", "/stream-state", 0),
-    RouteSpec::ported("GET", "/craft-panel-events", 0),
-    RouteSpec::ported("GET", "/favicon.ico", 0),
-    RouteSpec::ported("POST", "/ack", 4_096),
-    RouteSpec::ported("POST", "/show", 4_096),
-    // Routes whose answer still needs Python domain code.
-    RouteSpec::python("GET", "/stream", "live_grind", 0),
-    RouteSpec::python("GET", "/gear/extras", "gear_catalog", 0),
-    RouteSpec::python("GET", "/gear/builds", "gear_store", 0),
-    RouteSpec::python("GET", "/gear/sweep", "gear_sweep", 0),
-    RouteSpec::python("GET", "/prices", "price_book", 0),
-    RouteSpec::python("GET", "/timer-earnings", "activity_data+price_book", 0),
-    RouteSpec::python("GET", "/grind-session", "activity_data+price_book", 0),
-    RouteSpec::python("POST", "/market-prices", "price_book", 250_000),
-    RouteSpec::python("POST", "/craft-quotes", "price_book", 16_384),
-    RouteSpec::python("POST", "/craft-market", "price_book+craft_economy", 4_096),
-    RouteSpec::python("POST", "/craft-model", "craft_economy", 4_096),
-    RouteSpec::python(
-        "POST",
-        "/craft-panel-result",
-        "craft_panel_contract",
-        16_000,
-    ),
-    RouteSpec::python("POST", "/grind-command", "live_grind", 4_096),
-    RouteSpec::python("POST", "/cp-read", "cp_ocr", 4_096),
-    RouteSpec::python("POST", "/workerman", "workerman+cp_planner", 4_096),
-    RouteSpec::python("POST", "/gear/ocr", "gear_ocr", 3_500_000),
-    RouteSpec::python("POST", "/gear/sweep", "gear_sweep", 900_000),
-    RouteSpec::python("POST", "/gear/builds", "gear_store", 300_000),
+    RouteSpec::served("GET", "/", 0),
+    RouteSpec::served("GET", "/planner", 0),
+    RouteSpec::served("GET", "/app", 0),
+    RouteSpec::served("GET", "/app.css", 0),
+    RouteSpec::served("GET", "/app.js", 0),
+    RouteSpec::served("GET", "/app-state", 0),
+    RouteSpec::served("GET", "/fairy", 0),
+    RouteSpec::served("GET", "/health", 0),
+    RouteSpec::served("GET", "/durability", 0),
+    RouteSpec::served("GET", "/cp-reading", 0),
+    RouteSpec::served("GET", "/cp-plan", 0),
+    RouteSpec::served("GET", "/tool-reader", 0),
+    RouteSpec::served("GET", "/guild-quest", 0),
+    RouteSpec::served("GET", "/stream-state", 0),
+    RouteSpec::served("GET", "/craft-panel-events", 0),
+    RouteSpec::served("GET", "/favicon.ico", 0),
+    RouteSpec::served("POST", "/ack", 4_096),
+    RouteSpec::served("POST", "/show", 4_096),
+    // P3 local domain contracts. `/craft-quotes` and `/craft-market` read
+    // cached provider details or bridge-written base quotes; `/craft-market`
+    // reports its missing IDs, and a cache miss answers 503. They never fetch
+    // or invent a price.
+    RouteSpec::served("GET", "/prices", 0),
+    RouteSpec::served("GET", "/timer-earnings", 0),
+    RouteSpec::served("GET", "/grind-session", 0),
+    RouteSpec::served("GET", "/big-drops", 0),
+    RouteSpec::served("GET", "/gear/extras", 0),
+    RouteSpec::served("GET", "/gear/builds", 0),
+    RouteSpec::served("POST", "/market-prices", 250_000),
+    RouteSpec::served("POST", "/craft-quotes", 16_384),
+    RouteSpec::served("POST", "/craft-market", 4_096),
+    RouteSpec::served("POST", "/craft-model", 4_096),
+    RouteSpec::served("POST", "/craft-panel-result", 16_000),
+    RouteSpec::served("POST", "/workerman", 4_096),
+    RouteSpec::served("POST", "/gear/builds", 300_000),
+    // Explicit live readers and capture jobs. Every one validates the same
+    // inputs and publishes only a verified/unknown result; none answers 501.
+    RouteSpec::served("GET", "/stream", 0),
+    RouteSpec::served("GET", "/gear/sweep", 0),
+    RouteSpec::served("POST", "/grind-command", 4_096),
+    RouteSpec::served("POST", "/cp-read", 4_096),
+    RouteSpec::served("POST", "/gear/ocr", 3_500_000),
+    RouteSpec::served("POST", "/gear/sweep", 900_000),
 ];
 
-/// Every shipped route and whether the Rust bridge serves it. The integration
-/// suite walks this list so the 501 inventory cannot drift.
+/// Every shipped route. The integration suite walks this list so the router,
+/// body limits and compatibility tests cannot drift apart.
 pub fn route_specs() -> &'static [RouteSpec] {
     ROUTES
 }
@@ -128,39 +112,22 @@ mod tests {
                     route.path
                 );
             }
-            if route.is_ported() {
-                assert_eq!(route.python_dependency, None);
-            } else {
-                assert!(
-                    route
-                        .python_dependency
-                        .is_some_and(|dependency| !dependency.is_empty()),
-                    "route {} names no dependency",
-                    route.path
-                );
-            }
         }
         assert_eq!(
-            ROUTES.iter().filter(|route| route.is_ported()).count(),
-            14,
-            "served-route count changed; update the docs and tests together"
-        );
-        assert_eq!(
-            ROUTES.iter().filter(|route| !route.is_ported()).count(),
-            18,
-            "Python-only route count changed; update the 501 inventory"
+            ROUTES.len(),
+            37,
+            "route count changed; update the docs and tests together"
         );
     }
 
     #[test]
     fn lookups_distinguish_methods_and_unknown_paths() {
-        assert!(lookup("GET", "/health").is_some_and(RouteSpec::is_ported));
+        assert!(lookup("GET", "/health").is_some());
         assert!(lookup("POST", "/health").is_none());
-        assert!(lookup("POST", "/ack").is_some_and(RouteSpec::is_ported));
-        assert_eq!(
-            lookup("POST", "/craft-model").and_then(|route| route.python_dependency),
-            Some("craft_economy")
-        );
+        assert!(lookup("POST", "/ack").is_some());
+        assert!(lookup("POST", "/craft-model").is_some());
+        assert!(lookup("POST", "/gear/ocr").is_some());
+        assert!(lookup("POST", "/cp-read").is_some());
         assert!(lookup("GET", "/nope").is_none());
     }
 }
