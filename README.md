@@ -97,7 +97,7 @@ cards; independent numeric/card verification and the compatibility route remain.
 Missing-quest reminders distinguish unreadable from confirmed absence. Broader
 live reliability acceptance is still open; no 100% accuracy or FPS claim is made.
 
-[Current release downloads](https://github.com/bindlez/bdo-vision/releases) ·
+[Current release downloads](https://github.com/Bindles/bdo-vision/releases) ·
 [Prioritized tasks and honest status](docs/ACTIVE-TASKS.md) ·
 [Native planning guide](docs/handbook/24-native-planning.md)
 
@@ -114,9 +114,9 @@ Lite Use reads the current tool once, includes an optional paired last-seen ques
 
 The current candidate recognizes the guild's completed reward widget and shows **Guild quest: Complete** in the native app and frozen planner receipts. It preserves the actual last numeric counter. Bounded camera-angle fallback also recovers active-tool text above Place Mode against stone walls. See [candidate evidence](docs/CANDIDATE-VALIDATION.md) for measured scope and remaining live checks.
 
-The published first release is [v1.12.0](https://github.com/bindlez/bdo-vision/releases/tag/v1.12.0). This candidate connects Home, Workshop, Grind, Sessions and Fairy Codex, adds recipe-linked session economics and bounded graphs, and rejects numeric tool readings that conflict with fresh independent context. Tool and quest debugging retain their actual images and decision evidence. See [integrated workflows](docs/handbook/19-platform-workflows.md) and the [acceptance checklist](docs/PLATFORM-RELEASE-PLAN.md) for supported behavior and remaining live checks.
+The published first release is [v1.12.0](https://github.com/Bindles/bdo-vision/releases/tag/v1.12.0). This candidate connects Home, Workshop, Grind, Sessions and Fairy Codex, adds recipe-linked session economics and bounded graphs, and rejects numeric tool readings that conflict with fresh independent context. Tool and quest debugging retain their actual images and decision evidence. See [integrated workflows](docs/handbook/19-platform-workflows.md) and the [acceptance checklist](docs/PLATFORM-RELEASE-PLAN.md) for supported behavior and remaining live checks.
 
-For development start with [Start here](docs/handbook/01-start.md), run `python dev.py doctor`, then `python dev.py run` for a disposable profile. Build the linked, searchable website with `python dev.py docs` or open **DEVELOPER-HANDBOOK.bat**. Run `python dev.py check` before a release. The handbook includes line-linked source, schema references, feature editing guides, testing, profiling, releases and recovery. No developer tooling runs during normal gameplay.
+The full Rust 2.0 target and release gates are in [the 2.0 specification](docs/V2-SPEC.md). For development start with [Start here](docs/handbook/01-start.md), run `python dev.py doctor`, then `python dev.py run` for a disposable profile. Build the linked, searchable website with `python dev.py docs` or open **DEVELOPER-HANDBOOK.bat**. Run `python dev.py check` before a release. The handbook includes line-linked source, schema references, feature editing guides, testing, profiling, releases and recovery. No developer tooling runs during normal gameplay.
 
 Tool and Quest windows each have **LIVE OCR READER**. Previews reuse the existing scan and remain in memory only while open. OCR can still reject unreadable or overlapping text; these views expose the image, recognition and decision rather than promising perfect accuracy. Published packages and real history remain separate from development profiles.
 

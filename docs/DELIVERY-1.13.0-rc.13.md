@@ -8,8 +8,8 @@ updates do not change these packages or move their checkpoint.
 
 - Local package commit: `928475b89158f7b4c3e33ccd50250670420a3d84`.
 - Identical public source tree: `2c1c599e574bf10601e357f62ffd262472710b37`.
-- [Public source checkpoint](https://github.com/bindlez/bdo-vision/commit/85715b48a2402a558a05f3f1d93c4a057f262391).
-- [Windows CI passed](https://github.com/bindlez/bdo-vision/actions/runs/41540433650).
+- [Public source checkpoint](https://github.com/Bindles/bdo-vision/commit/85715b48a2402a558a05f3f1d93c4a057f262391).
+- [Windows CI passed](https://github.com/Bindles/bdo-vision/actions/runs/41540433650).
 - Local immutable tag: `checkpoint/1.13.0-rc.13`.
 
 The locally packaged and API-backed public commits have different commit metadata

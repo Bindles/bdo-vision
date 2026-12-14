@@ -1,4 +1,6 @@
-# 2.0 engine (P1 preview) — December 7, 2026
+# 2.0 engine (P1 preview) — December 14, 2026
+
+The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
 
 - [x] One batched recognition per dirty row; a batch must decode exactly the
   same text as single-row calls, and `vision bench` fails otherwise.
@@ -10,7 +12,8 @@
   frames and peak private memory, with one-object `--json` output.
 - [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
   frames and memory before and after the first inference.
-- [x] Engine 0.2.0; 262 Rust tests, no clippy warnings; `--rows` is bounded to
+- [x] Engine 0.2.0; 455 Rust tests passed with 0 failed modules and 4 ignored
+  local-asset tests; clippy is clean with warnings denied; `--rows` is bounded to
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
   recognizer caps each batch at three rows internally.
@@ -33,7 +36,7 @@
   `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
   import.
   Shell hotkeys are configurable with per-action fallback. Workspace gate:
-  375 tests.
+  455 Rust tests passed, 4 ignored local-asset tests.
 - [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
   navigation, table, detail rail, focus/DPI handling and a bounded loader
   thread. Its first view is a read-only Big Drops journal from the shared
@@ -182,7 +185,7 @@ filters survive while prices stay unknown. The table,
   bounded by core count. A synthetic CP pair measured 0.269 → 0.160 s (−40 %).
   Inputs, pass order, agreement and merge rules are unchanged.
 - [x] One flag table now feeds every CLI family (15 families; 41 CLI unit
-  tests, 375 workspace tests).
+  tests, 455 workspace tests passed, 4 ignored).
 - [ ] A 6× row gain over this engine is not reachable with the pinned model: the
   ONNX graph alone is 5.3–5.7 ms/row (P0). It needs a smaller or quantized model
   and a new accuracy gate; dynamic int8 changed decoded text and failed batch

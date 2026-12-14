@@ -4,7 +4,7 @@ Open **RELEASE-CENTER.bat** in the project folder for the local release library.
 
 ## Source of truth
 
-The canonical repository is https://github.com/bindlez/bdo-vision . `main` is the published release line; `gear-planner` contains the Gear Studio work. Keep changes on focused branches, review the difference, run checks, then commit. Do not replace working app files with an experimental reader. The icon-reader experiment is deliberately outside this release.
+The canonical repository is https://github.com/Bindles/bdo-vision . `main` is the published release line; `gear-planner` contains the Gear Studio work. Keep changes on focused branches, review the difference, run checks, then commit. Do not replace working app files with an experimental reader. The icon-reader experiment is deliberately outside this release.
 
 Useful commands from the repository, using the development Python:
 

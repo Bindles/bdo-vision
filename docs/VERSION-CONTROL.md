@@ -1,6 +1,6 @@
 # Source history and recovery
 
-Repository: https://github.com/bindlez/bdo-vision
+Repository: https://github.com/Bindles/bdo-vision
 
 `main` contains versioned source. The first full snapshot is commit `b792235ee555160d2f5706757f8ed899748e5bcd`, the working 1.7.1 baseline. Earlier development is not represented as invented Git history. A local `v1.7.1` tag identifies that baseline.
 

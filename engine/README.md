@@ -1,5 +1,8 @@
 # vision engine — P1/P2/P3/P4/P5/P7 preview (not yet the shipped app)
 
+The build-ready target and release gates for the full Rust 2.0 desktop are in
+[the 2.0 specification](../docs/V2-SPEC.md).
+
 The Rust reader for BDO Vision. It opens the **existing profile in place** and
 writes the same `loot` schema as the Python app. The Python app remains the
 production reader until the P1 acceptance gate passes; this binary now includes
@@ -421,10 +424,10 @@ nothing is downloaded at build or run time.
 
 ## What was verified
 
-On this machine, 6–9 Dec 2026:
+On this machine, 6–14 Dec 2026:
 
-- `cargo test --workspace`: **345 passed, 0 failed, 3 ignored** (the real-model
-  tests need the gitignored OCR assets), including the P3 Python
+- `cargo test --workspace`: **455 passed, 0 failed, 4 ignored** (the real-model
+  and Tesseract tests need local assets), including the P3 Python
   golden replay (`vision-planners/tests/parity.rs`) and 35 `vision-tools`
   parser/verifier tests. The native shell adds 19 `vision-ui` settings/HUD/hotkey tests,
   three desktop host-mapping tests and three lifecycle tests (one opens and
@@ -532,10 +535,10 @@ On this machine, 6–9 Dec 2026:
   it owns a timer and labels only, publishes empty loot rows and never claims a
   captured drop. Craft quote routes serve cached details or
   bridge-written base quotes (and mark missing craft IDs); provider refreshes
-  remain Python's job. The first native planner view exists (P7 Big Drops);
-  the remaining views and the exclusive Python cutover (P6) are not done. The
-  P4 shell is a working preview surface; the full overlay/panel scope and the
-  remaining P7 views remain open.
+  remain Python's job. The native planner has five views (Big Drops, CP,
+  Imperial, Market and Fairy); the remaining views and the exclusive Python
+  cutover (P6) are not done. The P4 shell is a working preview surface; the full
+  overlay/panel scope and the remaining P7 views remain open.
 - Windows OCR escalation (tier 2) is still not wired into the pipeline. A row
   that the catalog cannot identify is counted as an abstention, never guessed;
   the tier-2 hold types exist but no second reader feeds them yet.

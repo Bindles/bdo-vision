@@ -5,6 +5,9 @@ in `engine/`; P4 has a working native tray/HUD/settings shell preview. P6
 cutover and the remaining P7 planner views remain open. The Python app remains the
 production reader until the P1 gate passes.
 
+The build-ready definition of done is [the 2.0 Rust specification](V2-SPEC.md).
+It turns this phase plan into the RC1 scope, work packages and release gates.
+
 ## 1. Decisions
 
 | Question | Answer |
@@ -385,8 +388,9 @@ decision and lands first.
 has a working Windows capture path, saved-layout geometry, ink bands, batched
 row recognition, a profile lock with verified backups, and a CLI (`doctor`,
 `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `backup`, `export`). The
-workspace holds **286 passing Rust tests** plus an ignored real-model batch
-regression (`cargo test -p vision-cli --test model_batch -- --ignored`) —
+workspace holds **455 passing Rust tests, 0 failed, 4 ignored** plus the local
+real-model and Tesseract regressions (`cargo test -p vision-cli --test
+model_batch -- --ignored` and the tool-reader test) —
 `vision-core`, `vision-catalog`, `vision-ocr`, `vision-receipt`, `vision-frame`,
 `vision-store`, `vision-pipeline`, `vision-evidence`, `vision-capture` and
 `vision-cli`. WGC matched painted pixels exactly and copied 240×160 in 0.90 ms;
@@ -446,8 +450,8 @@ routes open SQLite read-only and never create the price schema. `workerman.norma
 is ported, while the GitHub refresh download stays Python-only. P7's rule ports
 now include Big Drops classification/heat/journal, Fairy Codex observations,
 Imperial box comparisons with a Python golden fixture, and browser-state import.
-The shared native planner host and its Big Drops, CP, Imperial and Market views
-are `vision planner`; the remaining native views and the cutover remain open.
+The shared native planner host and its Big Drops, CP, Imperial, Market and Fairy
+views are `vision planner`; the remaining native views and the cutover remain open.
 Market region browsing and cache reload do not fetch provider prices. The
 explicit **REFRESH QUOTES** action uses the existing Arsha provider path and
 writes only positive quotes and provider details; unknown prices stay unknown.
@@ -460,7 +464,7 @@ of a racing write. The standalone bridge now owns the explicit CP/equipment
 reader worker, but it still has no tool capture producer unless started with
 `--tool-reader`; a native app must call `Bridge::publish_reading` to make
 `/durability` live. The native session owner is timer-only: it applies start, pause and finish and
-publishes no invented loot. The native shell (P4) is a working preview, the native planner host (P7) has four views, and Python remains the production reader
+publishes no invented loot. The native shell (P4) is a working preview, the native planner host (P7) has five views, and Python remains the production reader
 until P6.
 
 P7 now has a browser-state handoff. CP Intelligence exports the saved

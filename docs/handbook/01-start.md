@@ -21,7 +21,7 @@ For a persistent sandbox use `python dev.py run --profile build/my-dev-profile`.
 
 ## First navigation route
 
-Read [the architecture](02-architecture.md), then [the editing map](03-editing-map.md). If changing recognition, read [OCR contracts](05-ocr.md) before editing. If changing silver calculations, read [valuation](09-economy.md). Finish every behavior change with [testing](11-testing.md), and follow [release and recovery](14-release.md) before packaging.
+The Rust 2.0 target is [the 2.0 specification](../V2-SPEC.md). Read [the architecture](02-architecture.md), then [the editing map](03-editing-map.md). If changing recognition, read [OCR contracts](05-ocr.md) before editing. If changing silver calculations, read [valuation](09-economy.md). Finish every behavior change with [testing](11-testing.md), and follow [release and recovery](14-release.md) before packaging.
 
 ## What the developer commands do
 
