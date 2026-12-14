@@ -26,6 +26,10 @@ def main():
     tests = commands.add_parser('test', help='Run all tests or selected modules in isolated profiles')
     tests.add_argument('modules', nargs='*')
     commands.add_parser('check', help='Full Python, planner, gear, rendering-safety and handbook checks')
+    commands.add_parser('bench', help='Run the disposable 100k-row 3.0 analytics benchmark')
+    profile_center = commands.add_parser('profile-center', help='Profile the Tk Command Center on a disposable 100k-row grind')
+    profile_center.add_argument('--cycles', type=int, default=5, help='Measured refreshes per session case')
+    profile_center.add_argument('--session-rows', type=int, default=3000, help='Member rows in the realistic session')
     commands.add_parser('docs', help='Build the offline Developer Handbook')
     args = parser.parse_args()
     if args.command == 'doctor':
@@ -65,6 +69,11 @@ def main():
     elif args.command == 'test':
         selected = [arg for name in args.modules for arg in ('--module', name)]
         run(sys.executable, 'scripts/run_tests.py', *selected)
+    elif args.command == 'bench':
+        run(sys.executable, 'scripts/bench_v3.py')
+    elif args.command == 'profile-center':
+        run(sys.executable, 'scripts/profile_v3_center.py', '--cycles', str(args.cycles),
+            '--session-rows', str(args.session_rows))
     elif args.command == 'docs':
         run(sys.executable, 'scripts/build_handbook.py')
     elif args.command == 'check':
