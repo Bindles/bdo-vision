@@ -114,3 +114,8 @@ python scripts/benchmark_loot.py recording/manifest.json --tesseract "C:/Program
 ```
 
 Omit `--catalog` to use built-in names. For optional OS recovery add `--windows-ocr build/native/vision-windows-ocr.exe`. Reports contain per-frame outputs and reader timings. The gate requires uninterrupted timestamped capture and at least 300 labeled drops, with exact-event accuracy at least 99.7%. This is an empirical sample gate, not a statistical population guarantee. Measure sustained live capture separately: a slow offline replay can read every frame even when the live app could not keep up. Keep recordings, labels, reports and screenshots private; never include them in release assets.
+
+
+## Popup contrast recovery
+
+Popup line verification preserves the original RGB crop and compares two luminance masks (170 and 190) instead of reusing whole-panel autocontrast and its inverse. Two matching parses remain required. A November 12 private live replay recovered one exact popup missed by the old reader; other sampled frames were unchanged. This narrow result does not demonstrate session accuracy. Live Edit UI inspection confirmed that saved Item Log and Rare Log positions matched the widgets. The outstanding problems include short popup lifetimes, scenery behind fading text, and reader duration; do not diagnose these as a map mismatch solely because a capture contains scenery.

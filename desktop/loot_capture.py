@@ -164,7 +164,7 @@ def recognize_feed(image,tess,kind,crafting,folder,resolve_name=None,diagnostics
         for word in csv.DictReader(io.StringIO(tsv.stdout.decode('utf-8','replace') if tsv else ''),delimiter='\t'):
             if word.get('text','').strip() and word.get('level')=='5':
                 groups[(word['block_num'],word['par_num'],word['line_num'])].append(word)
-        verified=[[],[]]
+        verified=[[],[],[]]
         for words in groups.values():
             if deadline-time.monotonic()<1:break
             line=' '.join(word['text'] for word in words)
@@ -172,8 +172,14 @@ def recognize_feed(image,tess,kind,crafting,folder,resolve_name=None,diagnostics
             left=max(0,min(int(w['left']) for w in words)-8);top=max(0,min(int(w['top']) for w in words)-8)
             right=min(gray.width,max(int(w['left'])+int(w['width']) for w in words)+8)
             bottom=min(gray.height,max(int(w['top'])+int(w['height']) for w in words)+8)
-            crop=gray.crop((left,top,right,bottom))
-            for index,variant in enumerate((crop,ImageOps.invert(crop))):
+            # Preserve RGB letter fills: whole-panel autocontrast can erase
+            # popup text over bright moving scenery. Independent masks must
+            # still agree on the exact item and quantity.
+            crop=image.resize(gray.size).crop((left,top,right,bottom))
+            ink=crop.convert('L')
+            variants=(crop,ink.point(lambda p:255 if p>170 else 0),
+                      ink.point(lambda p:255 if p>190 else 0))
+            for index,variant in enumerate(variants):
                 blob=io.BytesIO();variant.save(blob,format='PNG')
                 try:result=recognize([tess,'stdin','stdout','--psm','7','-l','eng'],input=blob.getvalue(),capture_output=True,timeout=1)
                 except (TimeoutError,subprocess.TimeoutExpired):break
