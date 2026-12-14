@@ -1,7 +1,26 @@
 """Workspace launcher for the passive Vision overlay."""
 import tkinter as tk
 from game_overlay import geometry, work_area
-from overlay_layout import tile
+from overlay_layout import clear_position, tile
+
+
+def reader_areas(tracker):
+    """Use existing reader bounds, with no window search or extra capture."""
+    regions = list(tracker.capture_regions().values())
+    guild = tracker.guild
+    if guild.region:
+        regions.append(guild.region)
+    if guild.watch_box:
+        left, top, right, bottom = guild.watch_box
+        regions.append((left, top, right-left, bottom-top))
+    tool = tracker.app.tool_reader
+    if tool.context:
+        _, left, top, _, _ = tool.context
+        for region in tool.regions[:6]:
+            x, y, right, bottom = region['box']
+            regions.append((left+x, top+y, right-x, bottom-y))
+    return tuple(dict.fromkeys(tuple(box) for box in regions if isinstance(box, (tuple, list))
+                and len(box)==4 and all(type(n) is int for n in box) and min(box[2:])>0))
 
 
 class DockPanels:
@@ -48,7 +67,9 @@ class DockPanels:
         width, height = window.winfo_width(), window.winfo_height()
         if min(width, height) <= 1:
             width, height = (380, 560) if window is self.app.root else (1000, 680)
-        geometry(window, tile((width, height), work_area(hud.surface.window), hud.surface.rect))
+        area = work_area(hud.surface.window)
+        rect = tile((width, height), area, hud.surface.rect)
+        geometry(window, clear_position(rect, area, (hud.surface.rect, *reader_areas(self.app.loot))))
 
 
 def open_apps(app, anchor):
@@ -64,6 +85,8 @@ def build_apps(app, anchor):
     menu = tk.Menu(anchor, tearoff=False, bg=c['panel'], fg=c['text'],
                    activebackground=c['violet'], activeforeground=c['text'],
                    font=('Segoe UI', 10))
+    menu.add_command(label='Live overview', command=lambda: app.open_activity('home',toggle=True))
+    menu.add_command(label='Command Center', command=lambda: app.open_activity('command',toggle=True))
     menu.add_command(label='Live tracking', command=lambda: app.show_timer(toggle=True))
     menu.add_checkbutton(label='Detailed Craft Tracking', variable=app.detailed_craft, command=app.change_detailed_craft)
     menu.add_command(label='Scan tool now', command=app.read_ocr)

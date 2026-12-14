@@ -52,6 +52,36 @@ def overlap(a, b):
     return max(0, min(a[0]+a[2], b[0]+b[2])-max(a[0], b[0])) * max(0, min(a[1]+a[3], b[1]+b[3])-max(a[1], b[1]))
 
 
+def clear_position(rect, area, protected):
+    """Find the nearest legal position, keeping the current footprint."""
+    rect = clamp(rect, area)
+    if not protected or not any(overlap(rect, box) for box in protected):
+        return rect
+    x, y, w, h = rect
+    left, top, right, bottom = area
+    xs = {x, left+GAP, right-w-GAP}
+    ys = {y, top+GAP, bottom-h-GAP}
+    for bx, by, bw, bh in protected:
+        xs.update((bx-w-GAP, bx+bw+GAP))
+        ys.update((by-h-GAP, by+bh+GAP))
+    candidates = {clamp((cx, cy, w, h), area) for cx in xs for cy in ys}
+    def score(candidate):
+        cx, cy, _, _ = candidate
+        return (sum(overlap(candidate, box) for box in protected),
+                (cx-x)**2+(cy-y)**2, cy, cx)
+    return min(candidates, key=score)
+
+
+def smart_snap(rect, area, protected):
+    """Prefer normal edge snapping, then move clear of active reader regions."""
+    snapped, corner = snap(rect, area)
+    clear = clear_position(snapped, area, protected)
+    if clear == snapped:
+        return clear, corner, False
+    # An automatic displacement should not magnetically pull back onto a reader.
+    return clear, 'custom', True
+
+
 def tile(size, area, obstacle=None, corner='top-right'):
     """Try adjacent lanes, then corners; minimize obstruction on tiny monitors."""
     base = dock(size, area, corner)

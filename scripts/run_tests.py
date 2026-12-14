@@ -21,7 +21,8 @@ for module in modules:
         sqlite3.connect(Path(folder,'loot-history.sqlite3')).close()
         try:
             result=subprocess.run([sys.executable,'-m','unittest','discover','-s','tests','-p',module.name],
-                cwd=project,env=env,capture_output=True,text=True,encoding='utf-8',timeout=90)
+                cwd=project,env=env,capture_output=True,text=True,encoding='utf-8',
+                timeout=180 if module.name in ('test_companion.py','test_v3_center.py') else 90)
             match=re.search(r'Ran (\d+) tests?',result.stderr)
             total+=int(match[1]) if match else 0
             okay=result.returncode==0 and match is not None

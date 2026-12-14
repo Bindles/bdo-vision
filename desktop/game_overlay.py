@@ -2,7 +2,7 @@
 import ctypes
 from ctypes import wintypes
 import tkinter as tk
-from overlay_layout import preferences, dock, snap, tile
+from overlay_layout import preferences, dock, tile, smart_snap, clear_position
 
 INK = '#0c0e16'
 PANEL = '#151924'
@@ -91,6 +91,7 @@ class OverlaySurface:
         self.window.attributes('-alpha', .98)
         self.body = tk.Frame(self.window, bg=INK);self.body.pack(fill='both', expand=True, padx=1, pady=1)
         self.rect = None;self.drag = None;self.feedback = None;self.follow = None
+        self.protected = tuple
 
     def place(self, obstacle=None):
         p = self.options
@@ -98,6 +99,7 @@ class OverlaySurface:
             geometry(self.window, (*p['position'], *self.size));self.window.update_idletasks()
         area = work_area(self.window)
         self.rect = tile(self.size, area, obstacle, p['corner']) if obstacle else dock(self.size, area, p['corner'], p.get('position'))
+        self.rect = clear_position(self.rect, area, self.protected())
         geometry(self.window, self.rect)
 
     def show(self, interactive=False):
@@ -117,14 +119,20 @@ class OverlaySurface:
             sx, sy, x, y = self.drag;self.rect = (x+event.x_root-sx, y+event.y_root-sy, *self.size)
             geometry(self.window, self.rect)
             if self.follow:self.follow()
-            target, corner = snap(self.rect, work_area(self.window))
+            target, corner, moved_clear = smart_snap(self.rect, work_area(self.window), self.protected())
             near = target != self.rect or corner != 'custom'
             self.window.configure(bg=TEAL if near else LINE)
-            if self.feedback:self.feedback(('RELEASE TO DOCK · '+corner.replace('-', ' ').upper()) if near and corner!='custom' else 'RELEASE TO SNAP TO EDGE' if near else 'DRAG · EDGES SNAP')
+            if self.feedback:
+                if moved_clear:self.feedback('AVOID READER')
+                elif near and corner!='custom':self.feedback('DOCK '+corner.replace('-', ' ').upper())
+                elif near:self.feedback('SNAP TO EDGE')
+                else:self.feedback('DRAG')
 
     def release(self, event):
         if self.drag:
-            self.drag = None;self.rect, corner = snap(self.rect, work_area(self.window));geometry(self.window, self.rect)
+            self.drag = None
+            self.rect, corner, _ = smart_snap(self.rect, work_area(self.window), self.protected())
+            geometry(self.window, self.rect)
             self.options.update(corner=corner, position=list(self.rect[:2]))
             self.window.configure(bg=LINE)
             if self.feedback:self.feedback('◇  VISION / GRIND')

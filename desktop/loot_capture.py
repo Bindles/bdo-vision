@@ -92,7 +92,8 @@ def recognize_feed(image,tess,kind,crafting,folder,resolve_name=None,diagnostics
                 (notification_ink(image,135,prepared=prepared),6),
                 (notification_ink(image,135,False,prepared=prepared),6)]
     else:
-        gray=ImageOps.autocontrast(ImageOps.grayscale(image.resize((image.width*3,image.height*3))))
+        enlarged=image.convert('RGB').resize((image.width*3,image.height*3))
+        gray=ImageOps.autocontrast(ImageOps.grayscale(enlarged))
         passes=[(gray,6),(ImageOps.invert(gray),6),(gray,11)]
     readings=[];logs=[];raws=[];slots=[];inset_slots=[]
     normal_passes=len(passes)
@@ -164,25 +165,41 @@ def recognize_feed(image,tess,kind,crafting,folder,resolve_name=None,diagnostics
         for word in csv.DictReader(io.StringIO(tsv.stdout.decode('utf-8','replace') if tsv else ''),delimiter='\t'):
             if word.get('text','').strip() and word.get('level')=='5':
                 groups[(word['block_num'],word['par_num'],word['line_num'])].append(word)
-        verified=[[],[]]
+        verified=[];checked=0
         for words in groups.values():
-            if deadline-time.monotonic()<1:break
+            if deadline-time.monotonic()<1 or checked>=6:break
             line=' '.join(word['text'] for word in words)
             if not parse_events(line,crafting=crafting,rare_feed=kind=='rare',bare_items=True):continue
+            checked+=1
             left=max(0,min(int(w['left']) for w in words)-8);top=max(0,min(int(w['top']) for w in words)-8)
             right=min(gray.width,max(int(w['left'])+int(w['width']) for w in words)+8)
             bottom=min(gray.height,max(int(w['top'])+int(w['height']) for w in words)+8)
-            crop=gray.crop((left,top,right,bottom))
-            for index,variant in enumerate((crop,ImageOps.invert(crop))):
+            # On a full-width popup, sparse OCR can split off only the end of
+            # the item and its count. Expand that crop to the text gutter.
+            gutter=round(gray.width*.16)
+            if image.width>=300 and left>gutter and right>=gray.width*.5:
+                left=gutter
+            # Keep the original letter colors. Whole-panel contrast can wash
+            # out the text when bright scenery fills most of the capture.
+            crop=enlarged.crop((left,top,right,bottom))
+            ink=crop.convert('L')
+            variants=(crop,ink.point(lambda p:255 if p>170 else 0),
+                      ink.point(lambda p:255 if p>190 else 0))
+            votes=[]
+            for variant in variants:
                 blob=io.BytesIO();variant.save(blob,format='PNG')
                 try:result=recognize([tess,'stdin','stdout','--psm','7','-l','eng'],input=blob.getvalue(),capture_output=True,timeout=1)
                 except (TimeoutError,subprocess.TimeoutExpired):break
                 raw=result.stdout.decode('utf-8','replace')
-                verified[index].extend(parse_events(raw,crafting=crafting,rare_feed=kind=='rare',bare_items=True))
+                parsed=parse_events(raw,crafting=crafting,rare_feed=kind=='rare',bare_items=True)
+                votes.append(parsed if len(parsed)==1 else [])
                 logs.append('Notification line: '+raw)
-            if sum(map(len,verified))>=12:break
-        readings.extend(verified)
-        verified_events=agreed_events(verified)
+                if len(votes)==2 and votes[0] and votes[0]==votes[1]:break
+            # Compare votes within this physical row. Different rows can never
+            # lend each other a vote for an item or an exact quantity.
+            verified.extend(agreed_events(votes))
+        readings.append(verified)
+        verified_events=verified
     # Tightly isolated notification text takes precedence over scenery-contaminated
     # whole-panel words (e.g. "Flixir" versus "Elixir"). Don't save both names.
     events=[]

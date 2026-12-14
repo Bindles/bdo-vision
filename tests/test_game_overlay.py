@@ -4,12 +4,25 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'desktop'))
-from overlay_layout import preferences, dock, clamp, snap, tile, overlap, RevealQueue, compact_silver
+from overlay_layout import preferences, dock, clamp, snap, tile, overlap, RevealQueue, compact_silver, smart_snap
 from game_overlay import passive, native_handle
 from app import App
 
 
 class OverlayLayoutTests(unittest.TestCase):
+    def test_smart_snap_avoids_reader_and_preserves_clear_manual_positions(self):
+        work=(-1920,0,0,1040)
+        feed=(-370,10,360,280)
+        quest=(-370,310,360,280)
+        parent=(-330,12,320,268)
+        position,corner,avoided=smart_snap(parent,work,(feed,quest))
+        self.assertTrue(avoided)
+        self.assertEqual(corner,'custom')
+        self.assertEqual(overlap(position,feed)+overlap(position,quest),0)
+        self.assertEqual(clamp(position,work),position)
+        clear=(-920,350,320,268)
+        self.assertEqual(smart_snap(clear,work,(feed,quest)),(clear,'custom',False))
+
     def test_saved_settings_validate_untrusted_types(self):
         for raw in (None, [], 'x', {'seconds':True,'sound':'yes','position':[float('nan'),0]}):
             self.assertEqual(preferences(raw)['seconds'],7);self.assertFalse(preferences(raw)['sound'])

@@ -18,6 +18,8 @@ class CraftPanel:
     def open(self,show=True):
         if self.surface:return
         self.surface=OverlaySurface(self.app.root,'Vision · Craft companion',(380,580),{'corner':'top-right'})
+        from live_dock import reader_areas
+        self.surface.protected = lambda: reader_areas(self.app.loot)
         outer=self.surface.body
         actions=tk.Frame(outer,bg=PANEL);actions.pack(fill='x',side='bottom')
         canvas=tk.Canvas(outer,bg=INK,highlightthickness=0);scroll=ttk.Scrollbar(outer,orient='vertical',command=canvas.yview);scroll.pack(side='right',fill='y');canvas.pack(fill='both',expand=True);canvas.configure(yscrollcommand=scroll.set)

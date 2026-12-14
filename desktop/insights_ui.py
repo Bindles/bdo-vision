@@ -94,8 +94,8 @@ class LootInsights:
                 self.last_lite_mode=True
                 self.tracker.auto_craft.tick(False)
                 self.tracker.grind.live.refresh()
-                home=getattr(self.tracker,'home',None)
-                if home and home.frame.winfo_exists() and home.frame.winfo_ismapped():home.refresh()
+                center=getattr(self.tracker,'command_center',None)
+                if center:center.tick()
                 return
             availability=self.tracker.capture_availability()
             ready,reason=availability
@@ -108,8 +108,6 @@ class LootInsights:
             if big:big.refresh_pending()
             craft_snapshot=self.tracker.refresh_shared_loot(availability)
             self.last_lite_mode=False
-            home=getattr(self.tracker,'home',None)
-            if home and home.frame.winfo_exists() and home.frame.winfo_ismapped():home.refresh()
             workshop=getattr(self.tracker,'craft_dashboard',None)
             if workshop and workshop.recipe_frame.winfo_ismapped():workshop.session_cost.refresh()
             if self.frame and self.frame.winfo_exists() and self.frame.winfo_ismapped():self.refresh()
@@ -120,6 +118,8 @@ class LootInsights:
             if big and big.frame and big.frame.winfo_ismapped():big.refresh()
             guild=getattr(self.tracker,'guild',None)
             if guild and guild.frame and guild.frame.winfo_exists() and guild.frame.winfo_ismapped():guild.refresh()
+            center=getattr(self.tracker,'command_center',None)
+            if center:center.tick()
         except Exception as exc:self.state.set('Tracking paused; automatic retry pending: '+str(exc))
         finally:
             if not self.closed:self.root.after(1000,self.tick)

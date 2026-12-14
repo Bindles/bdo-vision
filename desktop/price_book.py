@@ -19,7 +19,7 @@ class PriceBook:
         self._noticed_items=set()
         self.revision=0;self._quote_cache={};self._quote_lock=threading.RLock()
         self._catalog_lock=threading.Lock();self._recipe_lock=threading.Lock();self._recipe_cache={}
-        with closing(sqlite3.connect(self.path)) as db,db:
+        with closing(self._connect()) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS market_quotes (region TEXT NOT NULL, item TEXT NOT NULL, unit_price INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(region,item))')
             db.execute('CREATE TABLE IF NOT EXISTS market_context (id INTEGER PRIMARY KEY CHECK(id=1), region TEXT NOT NULL)')
             db.execute("INSERT OR IGNORE INTO market_context VALUES (1,'NA')")
@@ -27,6 +27,11 @@ class PriceBook:
             db.execute('CREATE TABLE IF NOT EXISTS market_quote_details (region TEXT NOT NULL, id INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(region,id))')
             db.execute('CREATE TABLE IF NOT EXISTS vendor_quotes (id INTEGER PRIMARY KEY,name TEXT NOT NULL,unit_price INTEGER NOT NULL,updated_at TEXT NOT NULL,source_url TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS vendor_checks (id INTEGER PRIMARY KEY,checked_at REAL NOT NULL)')
+
+    def _connect(self):
+        db=sqlite3.connect(self.path,timeout=5)
+        db.execute('PRAGMA busy_timeout=5000')
+        return db
 
     def all(self,region=None):
         # Callers treat snapshots as immutable. Own writes invalidate immediately;
@@ -44,7 +49,7 @@ class PriceBook:
         return result
 
     def _all_uncached(self,region=None):
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(self._connect()) as db:
             region=(str(region).upper() if region else db.execute('SELECT region FROM market_context WHERE id=1').fetchone()[0])
             quotes={r[0]:{'unit_price':r[1],'source':'Central Market ('+region+')','updated_at':r[2],'market_name':r[0],'region':region} for r in db.execute('SELECT item,unit_price,updated_at FROM market_quotes WHERE region=? ORDER BY item',(region,))}
             catalog=[{'id':r[0],'name':r[1]} for r in db.execute('SELECT id,name FROM market_items WHERE region=?',(region,))]
@@ -84,7 +89,7 @@ class PriceBook:
             if value>0:quotes.append((region,name,value,stamp))
             ident=item.get('id')
             if isinstance(ident,int) and not isinstance(ident,bool) and ident>0:identities.append((region,ident,name,item.get('category')))
-        with closing(sqlite3.connect(self.path)) as db,db:
+        with closing(self._connect()) as db,db:
             db.executemany('INSERT INTO market_quotes VALUES (?, ?, ?, ?) ON CONFLICT(region,item) DO UPDATE SET unit_price=excluded.unit_price,updated_at=excluded.updated_at',quotes)
             if activate:db.execute('UPDATE market_context SET region=? WHERE id=1',(region,))
             db.executemany('INSERT INTO market_items VALUES (?, ?, ?, ?) ON CONFLICT(region,id) DO UPDATE SET name=excluded.name,category=excluded.category',identities)
@@ -99,7 +104,7 @@ class PriceBook:
     def _refresh(self):
         errors=[]
         try:
-            with closing(sqlite3.connect(self.path)) as db:
+            with closing(self._connect()) as db:
                 region=db.execute('SELECT region FROM market_context WHERE id=1').fetchone()[0]
                 names=[r[0] for r in db.execute('SELECT DISTINCT item FROM loot')] if db.execute("SELECT 1 FROM sqlite_master WHERE name='loot'").fetchone() else []
             self.ensure_catalog()
@@ -231,7 +236,7 @@ class PriceBook:
             ordered=key[1]
             for start in range(0,len(ordered),40):
                 batch=ordered[start:start+40];visit(self._fetch_quotes(region,batch),set(batch))
-            with closing(sqlite3.connect(self.path)) as db:
+            with closing(self._connect()) as db:
                 prior={ident:json.loads(payload) for ident,payload in db.execute('SELECT id,payload FROM market_quote_details WHERE region=?',(region,)) if ident in ordered}
             for row in items:
                 old=prior.get(row['id'],{})
@@ -239,7 +244,7 @@ class PriceBook:
                     if field in old:row[field]=old[field]
                 if 'daily_volume' in old and 'volume_source_updated_at' not in row:row['volume_source_updated_at']=old.get('source_updated_at')
             self.update_market(items,region,activate=False)
-            with closing(sqlite3.connect(self.path)) as db,db:
+            with closing(self._connect()) as db,db:
                 db.executemany('INSERT INTO market_quote_details VALUES (?,?,?) ON CONFLICT(region,id) DO UPDATE SET payload=excluded.payload',[(region,i['id'],json.dumps(i)) for i in items])
             with self._quote_lock:self._quote_cache.clear()
             if len(self._recipe_cache)>=32:self._recipe_cache.clear()
@@ -258,7 +263,7 @@ class PriceBook:
             stamp=datetime.now().astimezone().isoformat(timespec='seconds')
             for row in items:row['updated_at']=stamp
             self.update_market(items,region,activate=False)
-            with closing(sqlite3.connect(self.path)) as db,db:
+            with closing(self._connect()) as db,db:
                 db.executemany('INSERT INTO market_quote_details VALUES (?,?,?) ON CONFLICT(region,id) DO UPDATE SET payload=excluded.payload',[(region,i['id'],json.dumps(i)) for i in items])
             with self._quote_lock:self._quote_cache.clear()
             if len(self._recipe_cache)>=32:self._recipe_cache.clear()
@@ -267,7 +272,7 @@ class PriceBook:
 
     def _refresh_vendor_values(self,names,region):
         quotes=self.all(region);now=time.time();candidates={}
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(self._connect()) as db:
             checks=dict(db.execute('SELECT id,checked_at FROM vendor_checks'))
         for name in names:
             resolved=self.resolve_name(name)
@@ -283,7 +288,7 @@ class PriceBook:
         for item in list(candidates.values())[:5]:
             try:quote=fetch_vendor_quote(item['id'],item['name'])
             except Exception:quote=None
-            with closing(sqlite3.connect(self.path)) as db,db:
+            with closing(self._connect()) as db,db:
                 db.execute('INSERT INTO vendor_checks VALUES (?,?) ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at',(item['id'],now))
                 if quote:
                     stamp=datetime.now().astimezone().isoformat(timespec='seconds')

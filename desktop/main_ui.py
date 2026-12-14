@@ -98,7 +98,7 @@ def build_main_ui(app):
     planner = app.action(actions, 'PLANNER', app.open_planner, flat=True)
     for index, button in enumerate((app.scan_button, app.send_button, app.tray_button, planner)):
         button.grid(row=index // 2, column=index % 2, sticky='ew', padx=2, pady=2)
-    shortcut_hint = tk.Label(main, text='F5 SCAN  ·  F6 SEND  ·  F7 TRAY',
+    shortcut_hint = tk.Label(main, text='F5 SCAN  ·  F6 SEND  ·  F7 TRAY  ·  CTRL+K COMMANDS',
                              bg=c['bg'], fg=c['muted'], font=('Segoe UI', 7), anchor='w')
     shortcut_hint.pack(fill='x', pady=(2, 0))
     ttk.Checkbutton(main, text='Lite Use · initial scan, then timer only', variable=app.lite_use,
@@ -110,6 +110,7 @@ def build_main_ui(app):
     nav.pack(fill='x')
     for index, (label, action) in enumerate([
         ('HOME', lambda: app.open_activity('home')),
+        ('COMMAND', lambda: app.open_activity('command')),
         ('CRAFT', lambda: app.open_activity('craft')),
         ('GRIND', lambda: app.open_activity('grind')),
     ]):

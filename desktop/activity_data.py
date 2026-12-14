@@ -10,7 +10,8 @@ from silver_loot import silver_snapshot
 
 def timer_earnings(path,prices,after_id=0,before=None,since=None,kind=None):
     after_id=max(0,int(after_id))
-    with closing(sqlite3.connect(str(path))) as db:
+    with closing(sqlite3.connect(str(path),timeout=5)) as db:
+        db.execute('PRAGMA busy_timeout=5000')
         query='SELECT id,recorded_at,item,quantity,source,session,kind FROM loot WHERE id>?'
         args=[after_id]
         if kind=='craft':
@@ -48,8 +49,8 @@ def timer_earnings(path,prices,after_id=0,before=None,since=None,kind=None):
 
 def grind_session_detail(path,prices,session_id):
     from grind_ui import grind_summary
-    with closing(sqlite3.connect(str(path))) as db:
-        db.row_factory=sqlite3.Row
+    with closing(sqlite3.connect(str(path),timeout=5)) as db:
+        db.execute('PRAGMA busy_timeout=5000');db.row_factory=sqlite3.Row
         meta=db.execute('SELECT * FROM insight_sessions WHERE id=?',(session_id,)).fetchone()
         if not meta or meta['activity'] not in ('Grinding','Treasure hunt'):return None
         meta=dict(meta);detail=db.execute('SELECT spot,goal FROM grind_details WHERE session=?',(session_id,)).fetchone()

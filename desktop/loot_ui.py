@@ -27,6 +27,12 @@ class LootTracker:
     def __init__(self,app,root_path,settings):
         self.app=app;self.root=app.root;self.path=root_path
         self.ledger=LootLedger(root_path/'loot-history.sqlite3')
+        try:
+            from v3_analytics import ensure_indexes
+            ensure_indexes(self.ledger.db)
+        except Exception:
+            pass
+        self.command_center=None
         self.capture_clock=CaptureClock(self.ledger.db)
         self.ledger.db.execute('CREATE TABLE IF NOT EXISTS notification_baselines (feed TEXT PRIMARY KEY, items TEXT NOT NULL, saved_at REAL NOT NULL)')
         self.ledger.db.execute('CREATE TABLE IF NOT EXISTS uncertain_observations (item TEXT NOT NULL, quantity INTEGER NOT NULL, feed TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL, sightings INTEGER NOT NULL, PRIMARY KEY(item,quantity,feed))');self.ledger.db.commit()
@@ -117,12 +123,13 @@ class LootTracker:
             return
         self._history_display_cache={};self._totals_cache=None;self._crafts_cache=None;self._last_refresh_key=None
         c=self.app.colors
-        win=self.window=tk.Toplevel(self.root);win.title('BDO Vision · Workspaces');win.geometry('1000x680+24+60');win.minsize(820,520);win.configure(bg=c['bg'])
+        win=self.window=tk.Toplevel(self.root);win.title('BDO Vision · Live workspace');win.geometry('1000x680+24+60');win.minsize(820,520);win.configure(bg=c['bg'])
         main=tk.Frame(win,bg=c['bg'],padx=12,pady=10);main.pack(fill='both',expand=True)
         header=tk.Frame(main,bg=c['bg']);header.pack(fill='x')
-        tk.Label(header,text='Workspaces',bg=c['bg'],fg=c['text'],font=('Segoe UI Semibold',20)).pack(side='left')
+        tk.Label(header,text='BDO Vision',bg=c['bg'],fg=c['text'],font=('Segoe UI Semibold',20)).pack(side='left')
         self.app.text_button(header,'OPEN VISION DOCK',self.app.open_dock).pack(side='left',padx=14)
         self.tracker_setup_button=self.app.text_button(header,'CAPTURE SETUP',self.toggle_setup);self.tracker_setup_button.pack(side='right')
+        self.app.text_button(header,'PLANNER',self.app.open_planner).pack(side='right',padx=(0,8))
         tk.Label(main,textvariable=self.summary,bg=c['bg'],fg=c['bright'],font=('Segoe UI',10)).pack(anchor='w',pady=(4,14))
         setup_holder=tk.Frame(main,bg=c['bg']);setup_holder.pack(fill='x')
         self.setup_frame=tk.Frame(setup_holder,bg=c['bg']);self.setup_frame.pack(fill='x')
@@ -185,6 +192,8 @@ class LootTracker:
         self.imperial.build(tabs)
         from platform_home import PlatformHome
         self.home=PlatformHome(self,tabs)
+        from v3_center import CommandCenter
+        self.command_center=CommandCenter(self,tabs)
         reader=tk.Frame(tabs,bg=c['bg']);tabs.add(reader,text='OCR reader')
         self.preview=tk.Label(reader,bg=c['panel'],fg=c['muted'],text='Latest capture will appear here.');self.preview.pack(fill='x',pady=8)
         self.debug_text=tk.Text(reader,height=10,bg=c['panel'],fg=c['text'],font=('Consolas',10),wrap='word',relief='flat',state='disabled');self.debug_text.pack(fill='both',expand=True)
@@ -251,6 +260,45 @@ class LootTracker:
     def toggle_recording(self):
         self.toggle()
         self.last_saved.set('Recording ON — identified popup items will save locally.' if self.recording.get() else 'Preview only — recording OFF; saved history is retained.')
+
+    def palette_commands(self):
+        from v3_commands import palette_commands
+        return palette_commands(self)
+
+    def refresh_goal_views(self):
+        """Keep every built goal editor on the one persisted preference set."""
+        prefs=self.platform_preferences
+        daily=prefs.get('daily_goal',1000)
+        weekly=prefs.get('weekly_goal',int(daily)*7)
+        silver=prefs.get('grind_silver_goal',0)
+        home=getattr(self,'home',None)
+        if home is not None:
+            home.goal.set(str(daily))
+        grind=getattr(self,'grind',None)
+        if grind is not None:
+            grind.silver_goal.set(str(silver))
+        center=getattr(self,'command_center',None)
+        if center is not None:
+            center.daily_goal.set(str(daily));center.weekly_goal.set(str(weekly));center.silver_goal.set(str(silver))
+
+    def save_goal_preferences(self,*,daily=None,weekly=None,silver=None):
+        """Validate and persist goals once; all visible editors then re-render."""
+        prefs=self.platform_preferences
+        if daily is not None:
+            value=int(daily)
+            if not 1<=value<=100_000_000:raise ValueError('Daily goal must be between 1 and 100,000,000 units.')
+            prefs['daily_goal']=value
+        if weekly is not None:
+            value=int(weekly)
+            if not 1<=value<=1_000_000_000:raise ValueError('Weekly goal must be between 1 and 1,000,000,000 units.')
+            prefs['weekly_goal']=value
+        if silver is not None:
+            value=int(silver)
+            if not 0<=value<=1_000_000_000_000_000:raise ValueError('Silver goal must be nonnegative and at most 1,000,000,000,000,000.')
+            prefs['grind_silver_goal']=value
+        self.app.save_quietly()
+        self.refresh_goal_views()
+        return prefs
 
     def capture_regions(self):
         if not self.region:return {}
@@ -561,16 +609,33 @@ class LootTracker:
         if holes:self.status.set(self.status.get()+f' · {holes} unreadable message rows; retrying automatically')
         if skipped:self.status.set(self.status.get()+' · feed overlap lost; some drops could not be counted safely')
         self.last_result_health={'saved':saved,'recognized':recognized,'uncertain':skipped,'unmatched':unresolved,'holes':holes,'errors':len(errors)}
+        monitor=getattr(self.app,'performance',None)
+        if monitor is not None:
+            monitor.record_reader(duration,saved=saved,recognized=recognized,uncertain=skipped+unresolved)
+            monitor.record_capture_gap(self.last_capture_gap)
         self.refresh()
 
     def close(self):
-        inventory=getattr(self.app,'inventory',None)
-        if inventory:inventory.close()
-        self.grind.live.close_craft_metrics()
-        self.grind.live.craft_panel.close()
-        self.auto_craft.save()
-        self.big_drops.close_toast()
-        self.closed=True;self.generation+=1;self.guild.close();self.capture_clock.tick(False,'Application closing');self.capture_clock.save();self.silver.close();self.insights.close();self.ledger.close()
+        # Mark closed first so queued callbacks cannot re-enter capture work.
+        self.closed=True;self.generation=getattr(self,'generation',0)+1
+        steps=(
+            lambda: getattr(self.app,'inventory',None).close() if getattr(self.app,'inventory',None) else None,
+            lambda: self.grind.live.close_craft_metrics(),
+            lambda: self.grind.live.craft_panel.close(),
+            lambda: self.auto_craft.save(),
+            lambda: self.big_drops.close_toast(),
+            lambda: self.command_center.close() if getattr(self,'command_center',None) else None,
+            lambda: self.guild.close(),
+            lambda: self.capture_clock.tick(False,'Application closing'),
+            lambda: self.capture_clock.save(),
+            lambda: self.silver.close(),
+            lambda: self.insights.close(),
+        )
+        for step in steps:
+            try:step()
+            except Exception:pass
+        try:self.ledger.close()
+        except Exception:pass
 
     def planner_loot_snapshot(self, availability=None):
         prices=self.insights.prices

@@ -7,8 +7,9 @@ import json
 
 
 def stream_page():
-    js=(Path(__file__).parent/'assets/stream-overlay.js').read_text(encoding='utf-8')
-    return ('<!doctype html><html lang="en"><meta charset="utf-8"><title>Vision OBS</title><style>body{margin:0;background:transparent;color:#faf7ff;font:14px system-ui}main{border:1px solid #675480;border-top:3px solid #63d9cf;border-radius:12px;background:#14101eeb;padding:14px;max-width:440px}h1{font-size:14px;color:#63d9cf;margin:0 0 10px}section{display:grid;grid-template-columns:1fr 1fr;gap:12px}small{display:block;color:#cbbbdc}b{display:block;font-size:20px}p{font-size:12px}progress{width:100%;accent-color:#63d9cf}ul{font-size:12px;padding-left:18px}</style><main><h1>BDO VISION · LIVE</h1><div id="status" role="status">Connecting…</div><section><div><small>Recorded value</small><b id="value">—</b></div><div><small>Silver / observed hour</small><b id="rate">—</b></div><div><small>Observed / excluded</small><b id="time">—</b></div><div id="clockBox"><small>Local clock</small><b id="clock">—</b></div></section><p id="goal"></p><progress id="progress" max="1" value="0"></progress><ul id="loot"></ul></main><script>'+js+'</script></html>').encode('utf-8')
+    assets=Path(__file__).parent/'assets'
+    js=(assets/'stream-overlay.js').read_text(encoding='utf-8')
+    return (assets/'stream-overlay.html').read_text(encoding='utf-8').replace('<!-- stream-overlay.js -->',js).encode('utf-8')
 
 
 class LiveGrind:
@@ -90,14 +91,22 @@ class LiveGrind:
 
     def refresh(self,availability=None,craft_snapshot=None):
         visible=self.window and self.window.winfo_exists() and self.window.winfo_ismapped()
-        enabled=bool(self.grind.tracker.platform_preferences.get('obs_enabled',False));bridge=getattr(self.grind.tracker.app,'bridge',None)
+        tracker=self.grind.tracker
+        home=getattr(tracker,'home',None)
+        show_home=bool(home and home.frame.winfo_exists() and home.frame.winfo_ismapped())
+        enabled=bool(tracker.platform_preferences.get('obs_enabled',False));bridge=getattr(tracker.app,'bridge',None)
         if bridge:
             with bridge._lock:bridge.stream_enabled=enabled
-        if visible or enabled:
+        if visible or enabled or show_home:
             data=self.payload()
             if bridge:
                 with bridge._lock:bridge.stream_snapshot=data if enabled else {}
             if visible:self.hud.update(data)
+            if show_home:
+                if craft_snapshot is None and not data.get('sessionActive'):
+                    ready=availability[0] if availability else tracker.capture_clock.available
+                    craft_snapshot=tracker.auto_craft.snapshot(ready)
+                home.refresh(data,craft_snapshot)
         self.craft_panel.refresh()
         self.refresh_craft_metrics(availability,craft_snapshot)
 

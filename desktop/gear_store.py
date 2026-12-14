@@ -1,7 +1,8 @@
 """Explicit Windows backup of browser gear builds; separate from loot history."""
 from pathlib import Path
-import json,os,shutil,uuid
+import json,shutil
 from datetime import datetime,timezone
+from storage import atomic_write_text
 
 
 def validate(data):
@@ -19,14 +20,10 @@ def validate(data):
 
 def save(root,data):
     validate(data);root=Path(root);root.mkdir(parents=True,exist_ok=True)
-    target=root/'gear-builds.json';temporary=root/('gear-builds-'+uuid.uuid4().hex+'.tmp')
+    target=root/'gear-builds.json'
     payload={'saved_at':datetime.now(timezone.utc).isoformat(),'data':data}
-    try:
-        temporary.write_text(json.dumps(payload,ensure_ascii=False),encoding='utf-8')
-        if target.exists():shutil.copyfile(target,root/'gear-builds.previous.json')
-        os.replace(temporary,target)
-    finally:
-        if temporary.exists():temporary.unlink()
+    if target.exists():shutil.copyfile(target,root/'gear-builds.previous.json')
+    atomic_write_text(target,json.dumps(payload,ensure_ascii=False))
     return {'ok':True,'saved_at':payload['saved_at'],'builds':len(data['builds'])}
 
 

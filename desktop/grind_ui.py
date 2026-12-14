@@ -178,7 +178,7 @@ class GrindTracker:
             value=int(self.silver_goal.get().replace(',',''))
             if not 0<=value<=10**15:raise ValueError()
         except ValueError:self.state.set('Enter a silver goal from 0 to 1,000,000,000,000,000.');return
-        self.tracker.platform_preferences['grind_silver_goal']=value
+        self.tracker.save_goal_preferences(silver=value)
         session=self.insights.session
         if session.id and not session.ended:
             meta=session.db.execute('SELECT activity FROM insight_sessions WHERE id=?',(session.id,)).fetchone()

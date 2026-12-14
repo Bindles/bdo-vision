@@ -127,6 +127,8 @@ class GearTests(unittest.TestCase):
                 self.assertEqual(error.exception.code,400)
                 self.assertTrue(bridge.gear_ocr_gate.acquire(timeout=1));bridge.gear_ocr_gate.release()
                 hostile=Request(bridge.base_url+'/gear/sweep',json.dumps({'catalog':CAT}).encode(),{'Content-Type':'application/json','Origin':'https://untrusted.example'})
-                with self.assertRaises(HTTPError) as error:urlopen(hostile,timeout=3)
-                self.assertEqual(error.exception.code,403)
+                # A rejected request may be answered or reset before the unread
+                # body is consumed; both are bounded refusals, never success.
+                with self.assertRaises((HTTPError,ConnectionError)) as error:urlopen(hostile,timeout=3)
+                if isinstance(error.exception,HTTPError):self.assertEqual(error.exception.code,403)
             finally:bridge.close()

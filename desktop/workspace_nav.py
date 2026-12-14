@@ -14,7 +14,7 @@ class WorkspaceNavigation:
         def destination(label,page):
             self.locations[str(page)]=label
             return lambda:tabs.select(page)
-        primary=[('Home',tracker.home.frame),('Craft',tracker.craft_tab),('Grind',tracker.grind.frame),('Quests',tracker.guild.frame)]
+        primary=[('Home',tracker.home.frame),('Command Center',tracker.command_center.frame),('Craft',tracker.craft_tab),('Grind',tracker.grind.frame),('Quests',tracker.guild.frame)]
         self.primary={name:destination(name,page) for name,page in primary}
         self.groups={
             'Planning':[
@@ -32,8 +32,10 @@ class WorkspaceNavigation:
         self.groups['Craft']=[('OPEN CRAFTING WEBSITE',app.open_planner),('Scan tool + quest',app.rescan_tools),('CP Info',lambda:app.open_planning_page('cp')),('Imperial turn-ins',lambda:app.open_planning_page('imperial')),('Tool reader debug',app.tool_debug.open),('Craft overlay',lambda:(app.open_dock(),app.show_dock_craft(toggle=False))),('Read inventory',app.inventory.read_delayed),('Toggle I-key snapshots',app.inventory.toggle)]
         self.groups['Grind']=[('Live overlay',app.open_dock),('Overlay settings',tracker.grind.live.settings),('Big Drops',destination('Big Drops',tracker.big_drops.frame)),('Loot reader debug',self.groups['Readers'][1][1])]
         self.groups['Quests']=[('Scan tool + quest',app.rescan_tools),('Quest reader debug',tracker.guild.reader_view.open),('Quest reminders',self.primary['Quests'])]
-        for title in ('Home','Craft','Grind','Quests','Planning','History','Readers'):
-            button=app.text_button(row,title.upper(),lambda name=title:self.choose(name));button.pack(side='left',padx=(0,7));self.buttons[title]=button
+        self.groups['Command Center']=[('Open palette',lambda:app.palette.open()),('Export weekly recap',tracker.command_center.export_recap),('Copy recap',tracker.command_center.copy_recap),('Reader health',tracker.command_center.reset_performance),('Open grind',lambda:app.open_activity('grind')),('Open history',tracker.command_center.open_history)]
+        for title in ('Home','Command Center','Craft','Grind','Quests','Planning','History','Readers'):
+            caption='LIVE' if title=='Home' else 'COMMAND' if title=='Command Center' else title.upper()
+            button=app.text_button(row,caption,lambda name=title:self.choose(name));button.pack(side='left',padx=(0,7));self.buttons[title]=button
         self.destinations=tk.Frame(self.frame,bg=c['panel']);self.destinations.pack(fill='x',pady=(5,0))
         self.location=tk.StringVar(value='Home');tk.Label(self.frame,textvariable=self.location,bg=c['bg'],fg=c.get('teal',c['bright']),font=('Segoe UI Semibold',9)).pack(anchor='w',pady=(5,0))
         tabs.bind('<<NotebookTabChanged>>',lambda e:self.sync(),add='+')

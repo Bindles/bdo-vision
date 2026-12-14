@@ -2,6 +2,9 @@
 import time
 import tkinter as tk
 from tkinter import ttk
+from game_overlay import accent_rail
+from guild_summary import guild_summary
+from overlay_layout import compact_silver
 
 
 def progress_totals(rows,today):
@@ -35,6 +38,7 @@ def unlocks(db,units):
 class PlatformHome:
     def __init__(self,tracker,tabs):
         self.tracker=tracker;self.app=tracker.app;c=self.app.colors;self.last_key=None
+        self.last_live={};self.last_craft_snapshot={}
         self.frame=tk.Frame(tabs,bg=c['bg']);tabs.insert(0,self.frame,text='Home')
         canvas=tk.Canvas(self.frame,bg=c['bg'],highlightthickness=0,takefocus=True)
         scroll=ttk.Scrollbar(self.frame,orient='vertical',command=canvas.yview);scroll.pack(side='right',fill='y')
@@ -45,17 +49,40 @@ class PlatformHome:
         canvas.bind('<Next>',lambda event:canvas.yview_scroll(1,'pages'));canvas.bind('<Prior>',lambda event:canvas.yview_scroll(-1,'pages'))
         from ui_scroll import enable_page_wheel
         enable_page_wheel(canvas)
-        tk.Label(content,text='YOUR VISION WORKSPACE',bg=c['bg'],fg=c['text'],font=('Segoe UI Semibold',16)).pack(anchor='w')
-        self.mode=tk.StringVar();tk.Label(content,textvariable=self.mode,bg=c['panel2'],fg=c['bright'],padx=12,pady=10,wraplength=850,justify='left').pack(fill='x',pady=(10,14))
-        tk.Label(content,text='Choose Craft or Grind above. Planning contains the calculators; History contains your saved results.',bg=c['bg'],fg=c['secondary'],wraplength=760,justify='left').pack(anchor='w',pady=5)
-        cards=tk.Frame(content,bg=c['bg']);cards.pack(fill='x',pady=14)
-        self.states={}
-        for index,(key,label) in enumerate([('tool','CURRENT TOOL'),('loot','LOOT CAPTURE'),('guild','GUILD QUEST'),('session','RECORDING SESSION')]):
+        hero=tk.Frame(content,bg=c['panel']);hero.pack(fill='x',pady=(0,9))
+        accent_rail(hero,760)
+        head=tk.Frame(hero,bg=c['panel'],padx=12,pady=8);head.pack(fill='x')
+        tk.Label(head,text='Live overview',bg=c['panel'],fg=c['text'],font=('Segoe UI Semibold',16)).pack(side='left')
+        self.mode=tk.StringVar()
+        tk.Label(head,textvariable=self.mode,bg=c['panel2'],fg=c['bright'],padx=9,pady=4,
+                 font=('Segoe UI Semibold',9)).pack(side='right')
+        controls=tk.Frame(content,bg=c['bg']);controls.pack(fill='x',pady=(0,8))
+        for title,action in [('Scan tool + quest',self.app.rescan_tools),('Pause / resume craft',self.app.toggle_craft_pause),
+                             ('Craft desk',lambda:self.app.open_activity('craft')),('Grind sessions',lambda:self.app.open_activity('grind')),
+                             ('Timer settings',lambda:self.app.show_timer())]:
+            self.app.text_button(controls,title,action).pack(side='left',padx=(0,5))
+
+        cards=tk.Frame(content,bg=c['bg']);cards.pack(fill='x')
+        self.states={};self.numbers={}
+        for index,(key,label) in enumerate([('tool','CRAFT COUNTDOWN'),('guild','GUILD QUEST'),
+                                           ('session','RECORDED SILVER'),('loot','CAPTURE HEALTH')]):
             box=tk.Frame(cards,bg=c['panel'],padx=12,pady=12,highlightthickness=1,highlightbackground=c['line'])
-            box.grid(row=index//2,column=index%2,sticky='nsew',padx=4,pady=4);cards.columnconfigure(index%2,weight=1)
+            box.grid(row=index//2,column=index%2,sticky='nsew',padx=4,pady=4)
+            cards.columnconfigure(index%2,weight=1,uniform='live')
             tk.Label(box,text=label,bg=c['panel'],fg=c['muted'],font=('Segoe UI Semibold',9)).pack(anchor='w')
+            number=self.numbers[key]=tk.StringVar()
+            tk.Label(box,textvariable=number,bg=c['panel'],fg=c['teal'] if key in ('loot','session') else c['bright'],
+                     font=('Segoe UI Semibold',19)).pack(anchor='w',pady=(3,2))
             value=self.states[key]=tk.StringVar()
-            tk.Label(box,textvariable=value,bg=c['panel'],fg=c['text'],wraplength=370,justify='left',font=('Segoe UI',10)).pack(anchor='w',pady=(6,0))
+            detail=tk.Label(box,textvariable=value,bg=c['panel'],fg=c['secondary'],wraplength=335,justify='left',font=('Segoe UI',9))
+            detail.pack(anchor='w')
+            box.bind('<Configure>',lambda e,field=detail:field.configure(wraplength=max(100,e.width-24)),add='+')
+            if key=='guild':
+                self.guild_bar=ttk.Progressbar(box,maximum=100,style='Vision.Horizontal.TProgressbar')
+                self.guild_bar.pack(fill='x',pady=(7,0))
+        self.recent=tk.StringVar()
+        tk.Label(content,textvariable=self.recent,bg=c['panel2'],fg=c['text'],padx=12,pady=8,
+                 wraplength=730,justify='left',anchor='w').pack(fill='x',pady=(8,0))
         self.metrics=tk.StringVar();tk.Label(content,textvariable=self.metrics,bg=c['bg'],fg=c['bright'],font=('Segoe UI Semibold',13)).pack(anchor='w',pady=10)
         goal=tk.Frame(content,bg=c['bg']);goal.pack(fill='x')
         tk.Label(goal,text='Daily recorded-unit goal',bg=c['bg'],fg=c['secondary']).pack(side='left')
@@ -72,20 +99,64 @@ class PlatformHome:
         self.refresh()
 
     def save_goal(self):
-        try:value=int(self.goal.get().replace(',',''));assert 1<=value<=100000000
+        try:value=int(self.goal.get().replace(',',''));self.tracker.save_goal_preferences(daily=value)
         except (ValueError,AssertionError):self.goal_text.set('Enter a goal between 1 and 100,000,000 recorded units.');return
-        self.tracker.platform_preferences['daily_goal']=value;self.last_key=None;self.app.save_quietly();self.refresh()
+        self.last_key=None;self.refresh()
 
-    def refresh(self):
-        lite=self.app.lite_use.get();tool=self.app.tool_status.snapshot();guild=self.tracker.guild.model.snapshot()
-        values={'tool':tool['title']+' · '+tool['detail'],
-                'loot':'Paused by Lite Use' if lite else self.tracker.capture_state.get(),
-                'guild':('Tracking off · enable quests to read them' if not self.tracker.guild.enabled.get() else 'Guild quest: Complete · last seen' if guild['complete'] else f"Last seen {guild['current']} / {guild['target']}" if guild['current'] is not None else 'No quest snapshot yet · Scan Tool + Quest'),
-                'session':('No active session · start one in Sessions' if not self.tracker.insights.session.id else 'Finished' if self.tracker.insights.session.ended else 'Recording' if self.tracker.insights.session.clock.running else 'Paused')}
-        if self.tracker.insights.session.clock.running and not self.tracker.capture_clock.available:values['session']='Session armed · capture paused; excluded time does not earn silver/hour'
-        self.mode.set('LITE USE · initial tool scan with optional last-seen guild reading, then all OCR stops. Scan manually for the next tool.' if lite else 'NORMAL TRACKING · confirmed crafting stops tool OCR until the countdown finishes. Guild quests read only with tool scans; loot follows its own setting.')
+    def refresh(self, live=None, craft_snapshot=None):
+        tracker=self.tracker
+        craft=self.app.craft_state()
+        tool=self.app.tool_status.snapshot()
+        guild=tracker.guild.model.snapshot()
+        progress,note=guild_summary(guild,tracker.guild.enabled.get())
+        if live is not None:
+            self.last_live=live
+            self.last_craft_snapshot=craft_snapshot or {}
+        live=self.last_live
+        craft_snapshot=self.last_craft_snapshot
+        grinding=bool(live.get('sessionActive'))
+        crafting=bool(craft_snapshot.get('current')) and not grinding
+        value=live.get('value') if grinding else craft_snapshot.get('recordedValue') if crafting else None
+        rate=live.get('rate') if grinding else craft_snapshot.get('recordedPerHour') if crafting else None
+        latest=live.get('latest') if grinding else craft_snapshot.get('items') if crafting else []
+        ready=bool(live.get('available') if grinding else tracker.capture_clock.available)
+        health=tracker.last_result_health
+        missing=sum(health.get(k,0) for k in ('holes','uncertain','unmatched'))
+        metrics={'tool':self.app.count.get() if craft.remaining is not None else 'Waiting for tool',
+                 'guild':progress, 'session':compact_silver(value),
+                 'loot':'Lite Use' if craft.lite else 'Reading' if ready else 'Paused' if grinding else 'Waiting'}
+        if grinding:
+            session_detail=f"{compact_silver(rate)} / observed hour · {live.get('time','—')} observed / excluded"
+            if rate is None and live.get('earlyRate') is not None:
+                session_detail=f"~{compact_silver(live['earlyRate'])} / h estimated trash pace"
+            if live.get('unpriced'):session_detail+=f" · {live['unpriced']} unpriced"
+        elif crafting:
+            session_detail=f"{craft_snapshot.get('recipe') or 'Craft output'} · {compact_silver(rate)} / observed hour"
+        else:session_detail='Start a grind or verify a craft tool to see live value.'
+        tool_detail=craft.phase.value
+        if craft.remaining is not None:
+            tool_detail+=f" · {craft.remaining:,.0f} uses left"
+            if craft.tool and craft.tool.get('name'):tool_detail+=' · '+craft.tool['name']
+        elif tool['title']:
+            tool_detail=tool['title']
+        capture_detail='Countdown only after the initial read' if craft.lite else tracker.capture_state.get()
+        if missing and not craft.lite:
+            capture_detail+=f' · {missing} unresolved'
+        forecast=tracker.guild.forecast_text()
+        values={'tool':tool_detail, 'loot':capture_detail,
+                'guild':note+(' · '+forecast if forecast else ''),
+                'session':session_detail}
+        mode='GRIND SESSION' if grinding else 'LITE USE' if craft.lite else 'DETAILED CRAFT' if craft.detailed else 'STANDARD TRACKING'
+        if self.mode.get()!=mode:self.mode.set(mode)
+        percent=100 if guild['complete'] else guild['current']*100/guild['target'] if guild['target'] else 0
+        if float(self.guild_bar['value'])!=percent:self.guild_bar['value']=percent
+        for key,value in metrics.items():
+            if self.numbers[key].get()!=value:self.numbers[key].set(value)
         for key,value in values.items():
             if self.states[key].get()!=value:self.states[key].set(value)
+        recent='   ·   '.join(f"{r['item']} × {r['quantity']:,}" for r in (latest or [])[:3])
+        recent=('Loot this session   '+recent) if recent else 'Loot this session   No recorded items'
+        if self.recent.get()!=recent:self.recent.set(recent)
         today=time.strftime('%Y-%m-%d');revision=(self.tracker.ledger.revision,today,self.tracker.platform_preferences.get('daily_goal',1000))
         if revision==self.last_key:return
         self.last_key=revision;totals=ledger_totals(self.tracker.ledger.db,today)

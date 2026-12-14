@@ -3,6 +3,7 @@ import ctypes,json,re,threading,time,io,math
 from pathlib import Path
 from PIL import ImageGrab,ImageOps
 from windows_bdo import foreground_bdo_capture_bounds,item_regions_visible
+from storage import atomic_write_text
 
 
 def parse_weight(text):
@@ -102,8 +103,7 @@ class InventoryReader:
                 if result and (not checks or not item_regions_visible(checks)[0]):self.app.status.set('Inventory labels are covered; snapshot discarded.');return
                 if not result:self.app.status.set('Inventory weight not verified. Show Inventory and its Weight / LT line, then retry.');return
                 self.snapshot=result
-                temporary=self.path.with_suffix('.tmp')
-                try:temporary.write_text(json.dumps(result),encoding='utf-8');temporary.replace(self.path)
+                try:atomic_write_text(self.path,json.dumps(result))
                 except OSError:self.app.status.set('Inventory read in memory; snapshot could not be saved to disk.');return
                 bridge=getattr(self.app,'bridge',None)
                 if bridge:

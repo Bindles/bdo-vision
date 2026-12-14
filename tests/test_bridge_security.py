@@ -33,6 +33,8 @@ class BridgeSecurityTests(unittest.TestCase):
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'],self.bridge.base_url)
             self.assertEqual(reply.headers['X-Frame-Options'],'DENY')
             self.assertEqual(reply.headers['X-Content-Type-Options'],'nosniff')
+            self.assertEqual(reply.headers['Cross-Origin-Opener-Policy'],'same-origin')
+            self.assertEqual(reply.headers['X-Permitted-Cross-Domain-Policies'],'none')
 
     def test_rebinding_host_and_cross_site_fetch_rejected(self):
         for headers in ({'Host':'attacker.example'}, {'Sec-Fetch-Site':'cross-site'}):

@@ -14,6 +14,7 @@ from pathlib import Path
 from functools import lru_cache
 from cp_planner import number, target_plan
 from cp_forecast import payback_days, productive_days
+from storage import atomic_write_text
 
 SOURCE='https://github.com/shrddr/workermanjs'
 FILES={'plantzone.json':700000,'manual/plantzone_drops.json':300000,
@@ -99,7 +100,7 @@ class WorkermanReference:
             try:result=normalize(raw,revision)
             except (KeyError,TypeError,AttributeError,OverflowError) as exc:raise ValueError('Unsupported public reference schema') from exc
             self.path.parent.mkdir(parents=True,exist_ok=True)
-            temporary=self.path.with_suffix('.tmp');temporary.write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8');temporary.replace(self.path)
+            atomic_write_text(self.path,json.dumps(result,ensure_ascii=False))
             return result
         finally:self.lock.release()
 

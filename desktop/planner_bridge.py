@@ -9,12 +9,14 @@ from pathlib import Path
 from threading import Lock, Thread, BoundedSemaphore, Event, Condition
 import socket
 import os
+import sqlite3
 import json
 import time
 import uuid
 import copy
 from urllib.parse import urlsplit,parse_qs
 from activity_data import timer_earnings,grind_session_detail
+from storage import profile_id as profile_fingerprint
 from version import APP_VERSION
 
 PORTS = tuple(range(7283, 7293))
@@ -53,9 +55,10 @@ class ExclusiveHTTPServer(ThreadingHTTPServer):
 
 
 class PlannerBridge:
-    def __init__(self, html_path, current=1000, maximum=3000, seconds_per_craft=1, ports=PORTS, price_book=None):
+    def __init__(self, html_path, current=1000, maximum=3000, seconds_per_craft=1, ports=PORTS, price_book=None, profile_id=None):
         self.html_path = Path(html_path)
         self.price_book = price_book
+        self.profile_id = profile_id if profile_id is not None else (profile_fingerprint(Path(price_book.path).parent) if price_book else '')
         self._lock = Lock()
         self.instance_id = uuid.uuid4().hex
         self.signal = 0
@@ -130,6 +133,10 @@ class PlannerBridge:
                 self.send_header('X-Frame-Options','DENY')
                 self.send_header('Referrer-Policy','no-referrer')
                 self.send_header('Cross-Origin-Resource-Policy','same-origin')
+                self.send_header('Cross-Origin-Opener-Policy','same-origin')
+                self.send_header('X-Permitted-Cross-Domain-Policies','none')
+                self.send_header('X-XSS-Protection','0')
+                self.send_header('Permissions-Policy','camera=(), microphone=(), geolocation=()')
                 self.send_header('Content-Security-Policy',"frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
                 # Opaque/sandboxed origins cannot be distinguished from file://.
                 # Keep personal APIs on the paired local planner's exact origin.
@@ -147,6 +154,9 @@ class PlannerBridge:
                 self.end_headers()
                 if self.command != 'HEAD':
                     self.wfile.write(blob)
+
+            def _database_unavailable(self):
+                self._send({'error':'Local history is busy or unavailable; retained values are unchanged'},503)
 
             def do_OPTIONS(self):
                 self._send(b'', 204)
@@ -208,7 +218,7 @@ class PlannerBridge:
                     try:
                         from gear_catalog import equipment_extras
                         self._send({'items':equipment_extras(Path(bridge.price_book.path).parent)})
-                    except (OSError,ValueError):self._send({'items':[],'notice':'Local equipment index unavailable'})
+                    except (OSError,ValueError,sqlite3.Error):self._send({'items':[],'notice':'Local equipment index unavailable'})
                 elif route == '/gear/builds':
                     if not bridge.price_book:self._send({'error':'Windows profile unavailable'},503);return
                     try:
@@ -241,12 +251,12 @@ class PlannerBridge:
                             'signal': bridge.signal, 'last_ack_signal': bridge.ack_signal,
                             'last_ack_at': bridge.ack_at, 'port': bridge.port,
                             'planner_exists': bridge.html_path.is_file(),
-                            'app_id':'bdo-vision','pid':os.getpid(),
-                            'data_path':str(Path(bridge.price_book.path).resolve().parent) if bridge.price_book else '',
+                            'app_id':'bdo-vision','pid':os.getpid(),'profile_id':bridge.profile_id,
                         })
                 elif route == '/prices':
                     if bridge.price_book:
-                        self._send({'prices':bridge.price_book.all()})
+                        try:self._send({'prices':bridge.price_book.all()})
+                        except (sqlite3.Error,OSError):self._database_unavailable()
                     else:self._send({'error':'Price book unavailable'},503)
                 elif route == '/timer-earnings':
                     with bridge._lock:shared=bridge.data.get('crafting_loot')
@@ -262,7 +272,8 @@ class PlannerBridge:
                         if region not in ('NA','EU'):raise ValueError('Unknown market region')
                         since=query.get('since',[None])[0]
                         kind=query.get('kind',[None])[0]
-                        value=timer_earnings(bridge.price_book.path,bridge.price_book.all(region),after,before,since,kind)
+                        try:value=timer_earnings(bridge.price_book.path,bridge.price_book.all(region),after,before,since,kind)
+                        except (sqlite3.Error,OSError):self._database_unavailable();return
                         self._send({'history_id':shared['history_id'],**value})
                     except (ValueError,OverflowError):self._send({'error':'Invalid timer range'},400)
                 elif route == '/grind-session':
@@ -270,7 +281,8 @@ class PlannerBridge:
                     if not shared or not bridge.price_book:self._send({'error':'Optional loot sharing is off'},403);return
                     query=parse_qs(urlsplit(self.path).query);session=query.get('id',[''])[0]
                     if len(session)>64:self._send({'error':'Invalid session'},400);return
-                    result=grind_session_detail(bridge.price_book.path,bridge.price_book.all(),session)
+                    try:result=grind_session_detail(bridge.price_book.path,bridge.price_book.all(),session)
+                    except (sqlite3.Error,OSError):self._database_unavailable();return
                     self._send(result if result else {'error':'Session not found'},200 if result else 404)
                 elif route == '/favicon.ico':
                     self._send(b'', 204)
@@ -328,7 +340,8 @@ class PlannerBridge:
                         if not job:raise ValueError('Unknown Workerman node')
                         state=body.get('state');assumptions=body.get('assumptions',{})
                         if not isinstance(state,dict) or not isinstance(assumptions,dict):raise ValueError('Invalid CP / worker scenario')
-                        quotes=bridge.price_book.all(body.get('region'))
+                        try:quotes=bridge.price_book.all(body.get('region'))
+                        except (sqlite3.Error,OSError):self._database_unavailable();return
                         self._send(model_job(job,calculate(state,quotes),quotes,assumptions));return
                     if route=='/cp-read':
                         if body.get('instance_id')!=bridge.instance_id:self._send({'error':'Unknown instance'},409);return
@@ -344,7 +357,9 @@ class PlannerBridge:
                         if body.get('instance_id')!=bridge.instance_id:self._send({'error':'Unknown instance'},409);return
                         if not bridge.price_book:self._send({'error':'Price book unavailable'},503);return
                         from craft_economy import save_model
-                        model=save_model(bridge.price_book.path,body)
+                        try:model=save_model(bridge.price_book.path,body)
+                        except (sqlite3.Error,OSError):self._database_unavailable();return
+                        except (ValueError,TypeError,KeyError):self._send({'error':'Invalid price model'},400);return
                         self._send({'ok':True,'model':model});return
                     if route=='/gear/builds':
                         if not bridge.price_book:self._send({'error':'Windows profile unavailable'},503);return
@@ -352,6 +367,7 @@ class PlannerBridge:
                         try:
                             with bridge.gear_store_lock:result=save(Path(bridge.price_book.path).parent,body)
                             self._send(result)
+                        except (ValueError,TypeError,KeyError):self._send({'error':'Invalid gear backup'},400)
                         except OSError:self._send({'error':'Could not save Windows backup; export a JSON backup instead'},503)
                         return
                     if route in ('/gear/ocr','/gear/sweep'):
@@ -395,7 +411,7 @@ class PlannerBridge:
                         try:
                             region=str(body['region']).upper()
                             items=bridge.price_book.recipe_market_snapshot(region) if route=='/craft-market' else bridge.price_book.recipe_id_quotes(body['ids'],region) if 'ids' in body else bridge.price_book.recipe_quotes(body['names'],region)
-                        except (OSError,RuntimeError):self._send({'error':'Market lookup unavailable; cached values retained'},503);return
+                        except (sqlite3.Error,OSError,RuntimeError):self._send({'error':'Market lookup unavailable; cached values retained'},503);return
                         self._send({'items':items,'region':str(body['region']).upper()});return
                     if not isinstance(body,dict):raise ValueError('JSON object required')
                     if route=='/grind-command':
@@ -421,7 +437,8 @@ class PlannerBridge:
                     if route=='/market-prices':
                         if not bridge.price_book:
                             self._send({'error':'Price book unavailable'},503);return
-                        count=bridge.price_book.update_market(body['items'],body['region'])
+                        try:count=bridge.price_book.update_market(body['items'],body['region'])
+                        except (sqlite3.Error,OSError):self._database_unavailable();return
                         self._send({'ok':True,'quotes_received':count});return
                     signal = int(body['signal'])
                     instance_id = str(body['instance_id'])

@@ -10,7 +10,7 @@ from tkinter import ttk, messagebox, filedialog
 import time, threading, subprocess, os, re, json, ctypes, winsound, webbrowser, urllib.request, uuid, shutil
 from planner_bridge import PlannerBridge,PORTS
 from loot_ui import LootTracker
-from storage import prepare_storage,backup_profile,InstanceLock,focus_existing
+from storage import prepare_storage,backup_profile,InstanceLock,focus_existing,atomic_write_text,profile_id
 from version import APP_VERSION
 from pathlib import Path
 from PIL import ImageGrab, Image, ImageOps, ImageEnhance, ImageFilter, ImageTk
@@ -27,7 +27,15 @@ from windows_bdo import foreground_bdo_capture_bounds
 
 ROOT=(Path(sys.executable).resolve().parent if getattr(sys,'frozen',False)
       else Path(__file__).resolve().parent)
-DATA_ROOT=prepare_storage(ROOT)
+try:
+ DATA_ROOT=prepare_storage(ROOT)
+except Exception as storage_error:
+ try:
+  from tkinter import messagebox as startup_message
+  startup_message.showerror('BDO Vision', 'The local history folder could not be prepared. Your existing history was not changed.\n\n'+str(storage_error))
+ except Exception:
+  print('BDO Vision could not prepare the local history folder:',storage_error,file=sys.stderr)
+ raise SystemExit(1)
 CFG=DATA_ROOT/'settings.json'
 DEFAULT={'region':[520,210,520,55],'seconds_per_craft':1.0,'warning':10,'durability':1000,'maximum':3000,'tesseract':r'C:\Program Files\Tesseract-OCR\tesseract.exe','auto_scan':True,'scan_interval':10,'alarm_repeats':5,'quiet_mode':True,'wide_tracking':True}
 try: config={**DEFAULT,**json.loads(CFG.read_text())}
@@ -69,6 +77,8 @@ class App:
   self.tool_title=tk.StringVar(value='Ready to find tools');self.tool_preview=tk.StringVar(value='Visible counters will appear here')
   self.tool_metrics=tk.StringVar(value='No reading yet');self.tool_empty=None
   self.tool_health=tk.StringVar(value='Automatic tool finder · no area selection needed')
+  from v3_performance import PerformanceMonitor
+  self.performance=PerformanceMonitor()
   self.region_target='craft'
   self.selecting_region=False
   self.auto_health=tk.StringVar(value='Auto OCR: waiting for setup')
@@ -126,6 +136,9 @@ class App:
   from main_ui import build_main_ui
   build_main_ui(self)
   self.bind_shortcuts()
+  from v3_palette import CommandPalette
+  self.palette=CommandPalette(self,lambda:self.loot.palette_commands())
+  self.palette.bind(root)
   self.send_button.configure(state='disabled')
   self.tray_button.configure(state='disabled')
   self.root.after(200,self.refresh_action_states)
@@ -304,7 +317,7 @@ class App:
  def open_activity(self,section,*,toggle=False):
   def open_workspace():
    self.loot.open()
-   targets={'home':self.loot.home.frame,'craft':self.loot.craft_tab,'grind':self.loot.grind.frame,'reader':self.loot.preview.master,'sessions':self.loot.insights.sessions_frame,'quests':self.loot.guild.frame,'cp':self.loot.cp_info.frame,'imperial':self.loot.imperial.frame,'silver':self.loot.silver.frame}
+   targets={'home':self.loot.home.frame,'command':self.loot.command_center.frame,'craft':self.loot.craft_tab,'grind':self.loot.grind.frame,'reader':self.loot.preview.master,'sessions':self.loot.insights.sessions_frame,'quests':self.loot.guild.frame,'cp':self.loot.cp_info.frame,'imperial':self.loot.imperial.frame,'silver':self.loot.silver.frame}
    self.loot.tabs.select(targets[section])
    return self.loot.window
   hud=self.loot.grind.live.hud
@@ -378,7 +391,7 @@ class App:
  def save_tool_status(self):
   path=filedialog.asksaveasfilename(parent=self.tool_window,defaultextension='.json',initialfile='vision-tool-status.json',filetypes=[('Reader status','*.json')])
   if path:
-   try:Path(path).write_text(json.dumps({'version':APP_VERSION,**self.tool_status.snapshot()},indent=2),encoding='utf-8')
+   try:atomic_write_text(path,json.dumps({'version':APP_VERSION,**self.tool_status.snapshot()},indent=2))
    except OSError as exc:messagebox.showerror('Save status',str(exc),parent=self.tool_window)
 
  def set_tool_stage(self,stage,detail):
@@ -700,13 +713,13 @@ class App:
   try:
    state=inspect_bdo_visibility()
    if state=='hidden':
-    self.status.set('Ctrl+V delivered; BDO window is hidden/minimized (tray mode likely).')
+    self.notify('Ctrl+V delivered; BDO window is hidden/minimized (tray mode likely).','good',5)
    elif state=='visible':
-    self.status.set('Ctrl+V delivered, but BDO window remains visible. Check the tray keybind.')
+    self.notify('Ctrl+V delivered, but BDO window remains visible. Check the tray keybind.','warning',6)
    else:
-    self.status.set('Ctrl+V delivered. Could not verify BDO tray state; check its tray icon.')
+    self.notify('Ctrl+V delivered. Could not verify BDO tray state; check its tray icon.','warning',6)
   except Exception as exc:
-   self.status.set('Ctrl+V sent; tray verification unavailable: '+str(exc))
+   self.notify('Ctrl+V sent; tray verification unavailable: '+str(exc),'warning',6)
 
  def restore_game(self):
   ok,msg=restore_bdo()
@@ -808,12 +821,17 @@ class App:
    self.bridge.ocr_paused=self.lite_use.get()
    if self.lite_use.get():self.bridge.gear_stop.set()
    if self.bridge_server:
-    runtime=json.dumps({'planner_url':self.bridge.planner_url,'base_url':self.bridge.base_url,'pid':os.getpid(),'data_path':str(DATA_ROOT)})
-    (DATA_ROOT/'runtime-status.json').write_text(runtime)
-    (ROOT/'runtime-status.json').write_text(runtime)
+    runtime=json.dumps({'planner_url':self.bridge.planner_url,'base_url':self.bridge.base_url,'pid':os.getpid(),'profile_id':profile_id(DATA_ROOT)})
+    try:atomic_write_text(DATA_ROOT/'runtime-status.json',runtime)
+    except OSError as exc:self.status.set('Bridge online; runtime-status could not be updated: '+str(exc)[:160])
    if not self.bridge_server:self.status.set(self.bridge.last_error)
   except Exception as exc:
+   bridge=getattr(self,'bridge',None)
+   if bridge:
+    try:bridge.close()
+    except Exception:pass
    self.bridge=None;self.bridge_server=None;self.status.set('Bridge startup failed: '+str(exc))
+   self.set_connection('●  LOCAL SERVER OFFLINE  ·  STARTUP FAILED','danger')
 
  def send_to_planner(self, measurement=None, observed_at=None, source='manual'):
   try:
@@ -866,7 +884,7 @@ class App:
    d,m,s,w=self.parse_inputs();r=[int(v.get()) for v in self.region]
    if r[2]<=0 or r[3]<=0:raise ValueError('Region width and height must be positive.')
    if not (2<=float(self.scan_interval.get())<=600 and 1<=int(self.alarm_repeats.get())<=20):raise ValueError('Auto scan interval must be 2–600 seconds and alarm beeps 1–20.')
-   CFG.write_text(json.dumps({**self.loot.settings(),'lite_use':self.lite_use.get(),'detailed_craft_tracking':self.detailed_craft.get(),'auto_tool_discovery':self.auto_tools.get(),'region_confirmed':self.region_confirmed,'region':r,'seconds_per_craft':s,'warning':w,'durability':d,'maximum':m,'tesseract':self.tess.get(),'auto_scan':self.auto_enabled.get(),'scan_interval':float(self.scan_interval.get()),'alarm_repeats':int(self.alarm_repeats.get()),'wide_tracking':self.wide_tracking.get()},indent=2));self.status.set('Settings saved')
+   atomic_write_text(CFG,json.dumps({**self.loot.settings(),'lite_use':self.lite_use.get(),'detailed_craft_tracking':self.detailed_craft.get(),'auto_tool_discovery':self.auto_tools.get(),'region_confirmed':self.region_confirmed,'region':r,'seconds_per_craft':s,'warning':w,'durability':d,'maximum':m,'tesseract':self.tess.get(),'auto_scan':self.auto_enabled.get(),'scan_interval':float(self.scan_interval.get()),'alarm_repeats':int(self.alarm_repeats.get()),'wide_tracking':self.wide_tracking.get()},indent=2));self.status.set('Settings saved')
   except Exception as e:messagebox.showerror('Settings',str(e))
  def refresh_auto_scan_label(self):
   if self.auto_toggle:
@@ -1386,15 +1404,17 @@ class App:
   if lab is not None and lab.poll() is None:
    try:lab.terminate()
    except OSError:pass
-  self.tool_debug.close()
-  try:self.save()
-  except:pass
-  try:
-   if self.bridge:self.bridge.close()
+  for step in (
+   lambda: self.tool_debug.close(),
+   lambda: self.save(),
+   lambda: self.bridge.close() if self.bridge else None,
+   lambda: self.loot.close(),
+   lambda: self.windows_ocr.close() if getattr(self,'windows_ocr',None) is not None else None,
+  ):
+   try:step()
+   except Exception:pass
+  try:self.root.destroy()
   except Exception:pass
-  self.loot.close()
-  if getattr(self,'windows_ocr',None) is not None:self.windows_ocr.close()
-  self.root.destroy()
 
 if __name__=='__main__':
  if '--self-check' in sys.argv:
@@ -1408,7 +1428,12 @@ if __name__=='__main__':
   if not focus_existing(DATA_ROOT):
    notice=tk.Tk();notice.withdraw();messagebox.showinfo('BDO Vision','Vision is already open. Your shared history is safe; restore its window from the taskbar.');notice.destroy()
   raise SystemExit(0)
+ backup_error=None
  try:
-  backup_profile(DATA_ROOT,'startup')
-  root=tk.Tk();app=App(root);app.start_dock();root.mainloop()
+  backup_profile(DATA_ROOT,'startup',skip_if_unchanged=True)
+ except Exception as exc:backup_error='Startup backup failed; history is unchanged. Use BACK UP HISTORY. ('+str(exc)[:160]+')'
+ try:
+  root=tk.Tk();app=App(root)
+  if backup_error:app.status.set(backup_error)
+  app.start_dock();root.mainloop()
  finally:instance.release()

@@ -69,14 +69,16 @@ def validate_model(body):
 
 def save_model(path,body):
     model=validate_model(body)
-    with closing(sqlite3.connect(path)) as db,db:
+    with closing(sqlite3.connect(path,timeout=5)) as db,db:
+        db.execute('PRAGMA busy_timeout=5000')
         db.execute('CREATE TABLE IF NOT EXISTS craft_models (recipe_id TEXT PRIMARY KEY,payload TEXT NOT NULL)')
         db.execute('INSERT INTO craft_models VALUES (?,?) ON CONFLICT(recipe_id) DO UPDATE SET payload=excluded.payload',(model['recipe_id'],json.dumps(model)))
     return model
 
 
 def load_model(path,ident):
-    with closing(sqlite3.connect(path)) as db:
+    with closing(sqlite3.connect(path,timeout=5)) as db:
+        db.execute('PRAGMA busy_timeout=5000')
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='craft_models'").fetchone():return None
         row=db.execute('SELECT payload FROM craft_models WHERE recipe_id=?',(ident,)).fetchone()
     return validate_model(json.loads(row[0])) if row else None

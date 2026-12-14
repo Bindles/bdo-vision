@@ -93,7 +93,8 @@ class TextFeedSnapshots(LootSnapshots):
 class LootLedger:
     def __init__(self, path):
         self.revision=0
-        self.db = sqlite3.connect(str(path))
+        self.db = sqlite3.connect(str(path),timeout=5)
+        self.db.execute('PRAGMA busy_timeout=5000')
         self.db.execute('CREATE TABLE IF NOT EXISTS loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, session TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL)')
         if 'kind' not in {r[1] for r in self.db.execute('PRAGMA table_info(loot)')}:
             self.db.execute("ALTER TABLE loot ADD COLUMN kind TEXT NOT NULL DEFAULT 'Drop'")

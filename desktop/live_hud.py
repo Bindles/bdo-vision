@@ -2,8 +2,9 @@
 import tkinter as tk
 from tkinter import ttk
 from game_overlay import (OverlaySurface, accent_rail, label, button, INK, PANEL,
-                          LINE, TEXT, MUTED, VIOLET, TEAL, GOLD)
-from overlay_layout import preferences, compact_silver
+                          LINE, TEXT, MUTED, VIOLET, TEAL, GOLD, geometry, work_area)
+from overlay_layout import preferences, compact_silver, clear_position
+from live_dock import reader_areas
 from tracking_core import CraftPhase
 
 
@@ -35,6 +36,8 @@ class LiveHUD:
         self.options = preferences(self.tracker.platform_preferences.get('overlay'))
         wide = self.options['density'] == 'Comfortable';self.width = 380 if wide else 320
         self.surface = OverlaySurface(self.app.root, 'Vision · Grind overlay', (self.width, 284 if wide else 268), self.options, self.save_position)
+        self.surface.protected = lambda: reader_areas(self.tracker)
+        self.last_protected = None
         body = self.surface.body
         accent_rail(body, self.width - 2)
         head = tk.Frame(body, bg=INK)
@@ -87,6 +90,8 @@ class LiveHUD:
         footer.pack(fill='x', side='bottom', padx=10, pady=(2, 5))
         self.pause = hud_button(footer, 'PAUSE / RESUME', self.live.grind.pause, primary=True)
         self.pause.pack(side='left')
+        self.overview_button = hud_button(footer, 'Live', lambda:self.app.open_activity('home',toggle=True))
+        self.overview_button.pack(side='left', padx=(3, 0))
         self.tracking_button = hud_button(footer, 'Tracking', lambda:self.app.show_timer(toggle=True))
         self.tracking_button.pack(side='right')
         self.grind_button = hud_button(footer, 'Grind', lambda:self.app.open_activity('grind',toggle=True))
@@ -148,6 +153,14 @@ class LiveHUD:
         if big and getattr(big, 'reveals', None):big.reveals.retile()
 
     def update(self, data):
+        protected = self.surface.protected()
+        if protected != self.last_protected and self.surface.drag is None and not self.app.selecting_region:
+            self.last_protected = protected
+            safe = clear_position(self.surface.rect, work_area(self.surface.window), protected)
+            if safe != self.surface.rect:
+                self.surface.rect = safe
+                geometry(self.surface.window, safe)
+                self.follow_panels()
         from guild_summary import guild_summary
         quest=self.tracker.guild
         progress,note=guild_summary(quest.model.snapshot(),quest.enabled.get())
