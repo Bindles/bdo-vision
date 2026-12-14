@@ -58,23 +58,23 @@ small list.
 
 The palette builds `PreparedSearch` when it opens. Normalization, duplicate
 removal and character masks happen once; each keystroke scores the prepared
-fields and copies only the returned rows. The page clears the index and the
-command list when the palette closes. The silver goal only loads the price book
-and scans the week when the goal is greater than zero; it stays off by default.
+fields and copies only the returned rows. The page clears the index when the
+palette closes. The silver goal only loads the price book and scans the week
+when the goal is greater than zero; it stays off by default.
 
 The recent-session table uses `v3_analytics.recent_sessions()`, a bounded SQL
 projection of spot, duration and units. Do not call `GrindTracker.summaries()`
 for those three columns: the full path loads every session row and values every
-item. A 100k-row active session measured 2.3 s there versus about 1 ms for a
-3,000-member hour and 19.5 ms for the 100,000-member stress case.
+item. A 100k-row active session measured 2.1 s there versus about 1 ms for a
+3,000-member hour and 19.1 ms for the 100,000-member stress case.
 
 The before/after costs are recorded in [measured performance](../V3-PERFORMANCE.md).
 `python dev.py profile-center` profiles the mapped Tk page on a disposable
 100k-row synthetic grind. It profiles a realistic one-hour session with 3,000
 members, then a 100,000-member stress session. On 14 December 2026 the
-realistic warm refresh took 6.0 ms on the Tk main thread, including 1.0 ms for
+realistic warm refresh took 5.8 ms on the Tk main thread, including 1.0 ms for
 the recent-session query and 1.3 ms for both charts. The stress warm refresh
-took 25.0 ms, with 19.5 ms in the session query. Do not add a second polling
+took 24.6 ms, with 19.1 ms in the session query. Do not add a second polling
 loop. Do not add OCR to make the dashboard richer.
 
 ## Palette

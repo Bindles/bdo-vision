@@ -130,7 +130,6 @@ class _PreparedCommand:
     section: str
     section_mask: int
     keywords: tuple[tuple[str, int], ...]
-    title_sort: str
     order: int
 
 
@@ -152,14 +151,17 @@ def _prepared_score(query: str, query_mask: int, entry: _PreparedCommand) -> int
     )
     # Title evidence dominates; the other fields can still find a command when
     # its title does not contain the user's words.
-    weighted = (
+    best = None
+    for score, weight in (
         (title_score, 3),
         (keyword_score, 2),
         (subtitle_score, 2),
         (section_score, 1),
-    )
-    matches = [score * weight for score, weight in weighted if score is not None]
-    return max(matches) if matches else None
+    ):
+        if score is not None:
+            value = score * weight
+            best = value if best is None else max(best, value)
+    return best
 
 
 class PreparedSearch:
@@ -199,7 +201,6 @@ class PreparedSearch:
                     section=section,
                     section_mask=_char_mask(section),
                     keywords=keywords,
-                    title_sort=str(copied.get("title", "")).casefold(),
                     order=order,
                 )
             )
@@ -210,23 +211,25 @@ class PreparedSearch:
             return []
         normalized = _text(query)
         query_mask = _char_mask(normalized)
-        ranked: list[tuple[int, str, int, dict[str, Any]]] = []
+        ranked: list[tuple[int, str, int, _PreparedCommand]] = []
         for entry in self.entries:
             score = _prepared_score(normalized, query_mask, entry)
-            if score is None:
-                continue
+            if score is not None:
+                ranked.append((score, entry.title, entry.order, entry))
+        ranked.sort(key=lambda row: (-row[0], row[1], row[2]))
+        result = []
+        for score, _title, _order, entry in ranked[: int(limit)]:
             command = dict(entry.command)
             command["_score"] = score
-            ranked.append((score, entry.title_sort, entry.order, command))
-        ranked.sort(key=lambda row: (-row[0], row[1], row[2]))
-        return [item[3] for item in ranked[: int(limit)]]
+            result.append(command)
+        return result
 
 
 def search(commands: Iterable[Mapping[str, Any]], query: Any, limit: int = 8) -> list[dict[str, Any]]:
     """Filter and rank commands, returning copies with an integer ``_score``.
 
     Duplicate ``id`` values keep the first occurrence. The result is stable:
-    score descending, then title casefold, then the original order.
+    score descending, then normalized title, then the original order.
     """
     return PreparedSearch(commands).search(query, limit)
 
@@ -248,7 +251,6 @@ class CommandPalette:
         self.listbox: tk.Listbox | None = None
         self.error = tk.StringVar(value="")
         self.query = tk.StringVar(value="")
-        self.commands: list[Mapping[str, Any]] = []
         self._search_index: PreparedSearch | None = None
         self.results: list[dict[str, Any]] = []
         self._bound_root: Any = None
@@ -448,7 +450,6 @@ class CommandPalette:
                 pass
         self.results = []
         self._search_index = None
-        self.commands.clear()
         self.listbox = None
         self.entry = None
         self.error.set("")
@@ -458,22 +459,20 @@ class CommandPalette:
     def _reload(self) -> None:
         self.error.set("")
         try:
-            commands = list(self.provider() or [])
+            # PreparedSearch owns the one filtered copy of the provider's
+            # mappings. Keep provider iteration and preparation in this guard:
+            # a generator can fail after the provider call returns.
+            index = PreparedSearch(self.provider() or ())
         except Exception as error:  # one bad provider must not kill the palette
-            commands = []
+            index = PreparedSearch(())
             self._show_error(error)
-        # PreparedSearch makes the one owned copy. Keeping the provider's
-        # mappings here avoids a second full copy of a large item catalog.
-        self.commands = [command for command in commands if isinstance(command, Mapping)]
-        self._search_index = PreparedSearch(self.commands)
+        self._search_index = index
         self._filter()
 
     def _filter(self) -> None:
-        if self.listbox is None:
+        if self.listbox is None or self._search_index is None:
             return
         selected = self._selected_index()
-        if self._search_index is None:
-            self._search_index = PreparedSearch(self.commands)
         self.results = self._search_index.search(self.query.get())
         self.listbox.delete(0, "end")
         if not self.results:

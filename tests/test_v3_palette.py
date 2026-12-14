@@ -203,6 +203,25 @@ class PaletteTests(unittest.TestCase):
         self.assertEqual(self.palette.results, [])
         self.assertEqual(self.palette.listbox.get(0), "No matching commands")
 
+    def test_failing_provider_generator_reports_instead_of_raising(self):
+        def broken():
+            yield {"id": "one", "title": "One", "section": "Test"}
+            raise RuntimeError("synthetic provider failure")
+
+        self.palette.provider = broken
+        self.palette.open()
+        self.root.update()
+        self.assertIn("RuntimeError", self.palette.error.get())
+        self.assertIn("synthetic provider failure", self.palette.error.get())
+        self.assertEqual(self.palette.results, [])
+
+    def test_non_iterable_provider_reports_instead_of_raising(self):
+        self.palette.provider = lambda: 7
+        self.palette.open()
+        self.root.update()
+        self.assertIn("TypeError", self.palette.error.get())
+        self.assertEqual(self.palette.results, [])
+
 
 if __name__ == "__main__":
     unittest.main()

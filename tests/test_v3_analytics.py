@@ -188,7 +188,20 @@ class AnalyticsTests(unittest.TestCase):
             self.assertEqual(rows[0]["units"], 3)
             self.assertEqual(rows[1]["observed_seconds"], 99)
             self.assertEqual(rows[1]["units"], 4)
+            self.assertNotIn("ended_at", rows[0])
             self.assertEqual(len(analytics.recent_sessions(db, 1)), 1)
+        finally:
+            db.close()
+
+    def test_recent_sessions_returns_empty_for_older_session_columns(self):
+        db = database()
+        try:
+            db.execute("DROP TABLE insight_sessions")
+            db.execute(
+                "CREATE TABLE insight_sessions "
+                "(id TEXT PRIMARY KEY, created_at REAL NOT NULL, active_seconds REAL NOT NULL)"
+            )
+            self.assertEqual(analytics.recent_sessions(db), [])
         finally:
             db.close()
 

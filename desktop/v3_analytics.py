@@ -324,9 +324,13 @@ def recent_sessions(
     build pulses. The Command Center shows only the spot, duration and units.
     A live session uses the caller's current clock value because the stored
     ``active_seconds`` is persisted less often than the dashboard refresh.
+
+    Requires the current session columns (``label``, ``activity`` and the
+    member/loot links); older tables return an empty list. The caller owns the
+    row limit; the Command Center asks for five.
     """
     try:
-        limit = min(20, max(1, int(limit)))
+        limit = max(1, int(limit))
     except (TypeError, ValueError):
         return []
     if not (
@@ -338,36 +342,25 @@ def recent_sessions(
     session_columns = _columns(db, "insight_sessions")
     member_columns = _columns(db, "insight_members")
     loot_columns = _columns(db, "loot")
-    if not {"id", "created_at", "active_seconds"} <= session_columns:
+    if not {"id", "created_at", "active_seconds", "label", "activity"} <= session_columns:
         return []
     if not {"session", "loot_id"} <= member_columns or "quantity" not in loot_columns:
         return []
-    activity = (
-        "s.activity IN ('Grinding','Treasure hunt')"
-        if "activity" in session_columns
-        else "1=1"
-    )
-    ended = "s.ended_at" if "ended_at" in session_columns else "NULL"
-    label = "s.label" if "label" in session_columns else "NULL"
-    spot = "NULL"
+    spot = "s.label"
     join = ""
     if _has_table(db, "grind_details"):
         detail_columns = _columns(db, "grind_details")
         if {"session", "spot"} <= detail_columns:
             join = "LEFT JOIN grind_details d ON d.session=s.id"
-            spot = "d.spot"
-    if spot != "NULL" and label != "NULL":
-        spot = f"COALESCE({spot}, {label})"
-    elif spot == "NULL":
-        spot = label
+            spot = "COALESCE(d.spot, s.label)"
     sql = f"""
-        SELECT s.id, s.active_seconds, {ended} AS ended_at, {spot} AS spot,
+        SELECT s.id, s.active_seconds, {spot} AS spot,
                COALESCE(SUM(l.quantity),0) AS units
         FROM insight_sessions s
         {join}
         LEFT JOIN insight_members m ON m.session=s.id
         LEFT JOIN loot l ON l.id=m.loot_id
-        WHERE {activity}
+        WHERE s.activity IN ('Grinding','Treasure hunt')
         GROUP BY s.id
         ORDER BY s.created_at DESC
         LIMIT ?
@@ -377,7 +370,7 @@ def recent_sessions(
     except sqlite3.Error:
         return []
     result = []
-    for ident, seconds, ended_at, place, units in rows:
+    for ident, seconds, place, units in rows:
         observed = seconds or 0
         if live_id is not None and ident == live_id and live_seconds is not None:
             try:
@@ -390,7 +383,6 @@ def recent_sessions(
                 "observed_seconds": float(observed),
                 "spot": str(place or ""),
                 "units": int(units or 0),
-                "ended_at": ended_at,
             }
         )
     return result
