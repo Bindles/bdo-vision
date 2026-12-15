@@ -13,6 +13,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod gear_view;
+pub use gear_view::{GearBuild, GearItem, GearPage, slot_label};
+
 /// The planner view that has a native renderer. Each new view also needs its
 /// page type, source method, layout and paint branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,15 +25,17 @@ pub enum PlannerSection {
     Imperial,
     Market,
     Fairy,
+    Gear,
 }
 
 impl PlannerSection {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::BigDrops,
         Self::Cp,
         Self::Imperial,
         Self::Market,
         Self::Fairy,
+        Self::Gear,
     ];
 
     pub fn label(self) -> &'static str {
@@ -40,6 +45,7 @@ impl PlannerSection {
             Self::Imperial => "Imperial",
             Self::Market => "Market",
             Self::Fairy => "Fairy Codex",
+            Self::Gear => "Gear Studio",
         }
     }
 
@@ -50,6 +56,7 @@ impl PlannerSection {
             Self::Imperial => 2,
             Self::Market => 3,
             Self::Fairy => 4,
+            Self::Gear => 5,
         }
     }
 
@@ -2465,6 +2472,7 @@ pub enum PlannerPage {
     Imperial(Box<ImperialPage>),
     Market(Box<MarketPage>),
     Fairy(Box<FairyPage>),
+    Gear(Box<GearPage>),
 }
 
 impl PlannerPage {
@@ -2475,6 +2483,7 @@ impl PlannerPage {
             PlannerSection::Imperial => Self::Imperial(Box::default()),
             PlannerSection::Market => Self::Market(Box::default()),
             PlannerSection::Fairy => Self::Fairy(Box::default()),
+            PlannerSection::Gear => Self::Gear(Box::default()),
         }
     }
 
@@ -2489,6 +2498,7 @@ impl PlannerPage {
             }
             PlannerSection::Market => Self::Market(Box::new(MarketPage::unavailable(message))),
             PlannerSection::Fairy => Self::Fairy(Box::new(FairyPage::unavailable(message))),
+            PlannerSection::Gear => Self::Gear(Box::new(GearPage::unavailable(message))),
         }
     }
 
@@ -2499,6 +2509,7 @@ impl PlannerPage {
             Self::Imperial(page) => &page.state,
             Self::Market(page) => &page.state,
             Self::Fairy(page) => &page.state,
+            Self::Gear(page) => &page.state,
         }
     }
 
@@ -2513,6 +2524,7 @@ impl PlannerPage {
             Self::Imperial(page) => page.rows.len(),
             Self::Market(page) => page.rows.len(),
             Self::Fairy(page) => page.treasures.len(),
+            Self::Gear(page) => page.builds.len(),
         }
     }
 
@@ -2729,40 +2741,58 @@ impl PlannerPage {
                 "recorded_note": page.recorded_note,
                 "basis": page.basis,
             }),
+            Self::Gear(page) => json!({
+                "view": "gear",
+                "state": state,
+                "builds": page.builds.len(),
+                "active": page.active,
+                "slots": page.slot_count(),
+                "basis": page.basis,
+            }),
         }
     }
 
     pub fn as_big_drops(&self) -> Option<&BigDropsPage> {
         match self {
             Self::BigDrops(page) => Some(page.as_ref()),
-            Self::Cp(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::Cp(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) | Self::Gear(_) => {
+                None
+            }
         }
     }
 
     pub fn as_cp(&self) -> Option<&CpPage> {
         match self {
-            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) | Self::Gear(_) => {
+                None
+            }
             Self::Cp(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_cp_mut(&mut self) -> Option<&mut CpPage> {
         match self {
-            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) | Self::Gear(_) => {
+                None
+            }
             Self::Cp(page) => Some(page.as_mut()),
         }
     }
 
     pub fn as_imperial(&self) -> Option<&ImperialPage> {
         match self {
-            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) | Self::Fairy(_) | Self::Gear(_) => {
+                None
+            }
             Self::Imperial(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_imperial_mut(&mut self) -> Option<&mut ImperialPage> {
         match self {
-            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) | Self::Fairy(_) | Self::Gear(_) => {
+                None
+            }
             Self::Imperial(page) => Some(page.as_mut()),
         }
     }
@@ -2770,21 +2800,36 @@ impl PlannerPage {
     pub fn as_market(&self) -> Option<&MarketPage> {
         match self {
             Self::Market(page) => Some(page.as_ref()),
-            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Fairy(_) | Self::Gear(_) => {
+                None
+            }
         }
     }
 
     pub fn as_market_mut(&mut self) -> Option<&mut MarketPage> {
         match self {
             Self::Market(page) => Some(page.as_mut()),
-            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Fairy(_) | Self::Gear(_) => {
+                None
+            }
         }
     }
 
     pub fn as_fairy(&self) -> Option<&FairyPage> {
         match self {
             Self::Fairy(page) => Some(page.as_ref()),
-            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Market(_) => None,
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Market(_) | Self::Gear(_) => {
+                None
+            }
+        }
+    }
+
+    pub fn as_gear(&self) -> Option<&GearPage> {
+        match self {
+            Self::Gear(page) => Some(page.as_ref()),
+            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => {
+                None
+            }
         }
     }
 }
@@ -2846,7 +2891,7 @@ pub struct PlannerModel {
     pub section: PlannerSection,
     /// Every page slot exists; a load replaces its slot and `section` selects
     /// the active one.
-    pub pages: [PlannerPage; 5],
+    pub pages: [PlannerPage; 6],
     pub selected: Option<usize>,
     pub offset: usize,
     pub focus: FocusArea,
@@ -2873,6 +2918,7 @@ impl Default for PlannerModel {
                 PlannerPage::Imperial(Box::default()),
                 PlannerPage::Market(Box::default()),
                 PlannerPage::Fairy(Box::default()),
+                PlannerPage::Gear(Box::default()),
             ],
             selected: None,
             offset: 0,
@@ -2955,6 +3001,10 @@ impl PlannerModel {
 
     pub fn fairy(&self) -> Option<&FairyPage> {
         self.page().as_fairy()
+    }
+
+    pub fn gear(&self) -> Option<&GearPage> {
+        self.page().as_gear()
     }
 
     pub fn row_count(&self) -> usize {
@@ -3201,6 +3251,11 @@ pub trait PlannerSource: Send + Sync {
     /// Every source must supply this page explicitly, so a missing wiring step
     /// cannot silently become an unavailable view.
     fn fairy(&self) -> Result<FairyPage, String>;
+    /// Read the imported `vision-gear-v1` builds. The default keeps test
+    /// sources and older hosts local; the native CLI supplies the real page.
+    fn gear(&self) -> Result<GearPage, String> {
+        Err("Gear Studio is not available in this build.".to_owned())
+    }
     /// Fetch live provider quotes for exact cached IDs and write them through
     /// the shared cache. The default keeps test sources and older hosts local.
     fn refresh_market(&self, _region: String, _ids: Vec<i64>) -> Result<usize, String> {
@@ -3433,7 +3488,7 @@ impl MarketControls {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannerLayout {
     pub nav: Rect,
-    pub nav_items: [Rect; 5],
+    pub nav_items: [Rect; 6],
     pub header: Rect,
     pub imperial_controls: ImperialControls,
     pub market_controls: MarketControls,
@@ -3520,7 +3575,7 @@ impl PlannerLayout {
             main_width,
             footer_height,
         );
-        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 5];
+        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 6];
         for (index, item) in nav_items.iter_mut().enumerate() {
             *item = Rect::new(
                 nav.x + 12.0 * scale,
@@ -5379,11 +5434,11 @@ mod tests {
     }
 
     #[test]
-    fn fairy_is_the_last_section_and_keeps_its_own_selection() {
-        assert_eq!(PlannerSection::ALL.len(), 5);
-        assert_eq!(PlannerSection::Market.next(1), PlannerSection::Fairy);
-        assert_eq!(PlannerSection::Fairy.next(1), PlannerSection::Fairy);
-        assert_eq!(PlannerSection::Fairy.next(-1), PlannerSection::Market);
+    fn gear_is_the_last_section_and_keeps_its_own_selection() {
+        assert_eq!(PlannerSection::ALL.len(), 6);
+        assert_eq!(PlannerSection::Fairy.next(1), PlannerSection::Gear);
+        assert_eq!(PlannerSection::Gear.next(1), PlannerSection::Gear);
+        assert_eq!(PlannerSection::Gear.next(-1), PlannerSection::Fairy);
         let mut model = PlannerModel::default();
         model.select_section(PlannerSection::Fairy);
         let page = FairyPage::from_catalog(
@@ -5405,5 +5460,18 @@ mod tests {
         assert_eq!(model.selected, Some(1));
         assert!(model.fairy().is_some());
         assert!(model.big_drops().is_none());
+
+        let gear = GearPage::from_gear(&json!({
+            "builds": [{
+                "id": "b1", "name": "Main", "current": {}, "target": {},
+                "sheet": {}, "budget": 0
+            }]
+        }));
+        model.select_section(PlannerSection::Gear);
+        model.apply(PlannerSection::Gear, Ok(PlannerPage::Gear(Box::new(gear))));
+        assert_eq!(model.row_count(), 1);
+        assert_eq!(model.selected, Some(0));
+        assert!(model.gear().is_some());
+        assert!(model.fairy().is_none());
     }
 }

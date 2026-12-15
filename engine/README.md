@@ -27,7 +27,7 @@ native planner cutover.
 | `vision-bridge` | P2 transport plus P3/P5 routes and the compiled control center: `/durability` + `/health`, `/app`, CSP, security tests, local price/activity/craft/Workerman/gear contracts, the OBS stream page, the grind command queue and one-shot CP/equipment readers |
 | `vision-planners` | P3 domain: price-book cache, loot valuation, timer/grind sessions, craft models and panel replies, CP/target plan, Workerman jobs, gear backups; P7 rules for Big Drops, Fairy Codex, Imperial and browser-state import |
 | `vision-readers` | P5 explicit readers: bounded two-pass CP HUD OCR, equipment catalog/title parsing, Tesseract child processes and the user-started tooltip sweep; a miss returns no values |
-| `vision-ui` | Native P4/P7 shell preview: Win32 tray, click-through status HUD, configurable global hotkeys, settings window, bounded settings file and the shared planner host with Big Drops, CP, Imperial, Market and Fairy views |
+| `vision-ui` | Native P4/P7 shell preview: Win32 tray, click-through status HUD, configurable global hotkeys, settings window, bounded settings file and the shared planner host with Big Drops, CP, Imperial, Market, Fairy and Gear views |
 
 ## Commands
 
@@ -435,7 +435,7 @@ nothing is downloaded at build or run time.
 
 On this machine, 6–15 Dec 2026:
 
-- `cargo test --workspace`: **465 passed, 0 failed, 8 ignored** (the real-model,
+- `cargo test --workspace`: **471 passed, 0 failed, 8 ignored** (the real-model,
   Windows OCR and desktop-window tests need local assets or a desktop session),
   including the P3 Python
   golden replay (`vision-planners/tests/parity.rs`) and 35 `vision-tools`
@@ -558,9 +558,9 @@ On this machine, 6–15 Dec 2026:
   empty shared-loot rows and never claims a captured drop. The native producer
   writes the ledger, which `/app-state` reads. Craft quote routes serve cached details or
   bridge-written base quotes (and mark missing craft IDs); provider refreshes
-  remain Python's job. The native planner has five views (Big Drops, CP,
-  Imperial, Market and Fairy); the remaining views and the exclusive Python
-  cutover (P6) are not done. The P4 shell is a working preview surface; the full
+  remain Python's job. The native planner has six views (Big Drops, CP,
+  Imperial, Market, Fairy and Gear); the remaining views and the exclusive
+  Python cutover (P6) are not done. The P4 shell is a working preview surface; the full
   overlay/panel scope and the remaining P7 views remain open.
 - **The P1 holdout and live-client checks are still open.** Windows OCR tier 2
   is wired: a row the first reader cannot identify is re-read by the bounded

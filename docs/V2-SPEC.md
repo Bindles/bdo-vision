@@ -30,15 +30,16 @@ At this specification's date the workspace contains:
   private weekly recap, local planners, bridge and disposable benchmarks.
   `python dev.py check` passes **585 tests**.
 - **Rust preview:** engine workspace version 0.2.0 with 15 crates.
-  `cargo test --workspace` passes **465 tests, 0 failed, 8 ignored** (ignored
+  `cargo test --workspace` passes **471 tests, 0 failed, 8 ignored** (ignored
   tests require local model, Windows OCR or desktop-session assets), and
   `cargo clippy --workspace --all-targets -- -D warnings` is clean.
 - **Rust surfaces already present:** verified-window capture, PP-OCRv6 row
   recognition, deterministic replay, profile lock and verified backups, the
   local bridge and security rules, `/durability`, the `/app` control center,
   the native session timer, the tray/HUD/settings shell, the tool-durability
-  reader, the WP1 native loot producer behind `--loot-reader` and five native
-  planner views (Big Drops, CP Intelligence, Imperial, Market, Fairy Codex).
+  reader, the WP1 native loot producer behind `--loot-reader` and six native
+  planner views (Big Drops, CP Intelligence, Imperial, Market, Fairy Codex and
+  Gear Studio).
 - **Still preview-only:** the app does not yet own the complete loot reader,
   the full shell overlays and panels, every native planner, or the final
   cutover. Tesseract is still used by some preview readers. Those gaps are the
@@ -167,7 +168,7 @@ values stay absent/unknown. Provider price fetches remain explicit only.
 
 ### Remaining native view inventory
 
-The native planner currently has five views. These Python/browser surfaces still
+The native planner currently has six views. These Python/browser surfaces still
 need a native view or an explicit compatibility route before RC1:
 
 - Home / live overview.
