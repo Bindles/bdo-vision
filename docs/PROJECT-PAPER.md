@@ -474,12 +474,13 @@ Why does this matter? Because a companion should be quiet. The best optimization
 is to ask for fewer rows, copy fewer results and run the same work less often.
 Reproduce the figures with `python dev.py bench` and
 `python dev.py profile-center`; the full tables and scope are in
-[Measured performance](https://github.com/Bindles/bdo-vision/blob/vision-workspace-rc45/docs/V3-PERFORMANCE.md).
+[Measured performance](https://github.com/Bindles/bdo-vision/blob/main/docs/V3-PERFORMANCE.md).
 
 ## Sources and reproducibility
 
-- [Project source and developer handbook](https://github.com/Bindles/bdo-vision/tree/gear-planner): production modules, tests, builders and editable documentation.
-- [Measured performance](https://github.com/Bindles/bdo-vision/blob/vision-workspace-rc45/docs/V3-PERFORMANCE.md): disposable 100,000-row benchmark and mapped Tk profile behind section 27.
+- [Project source and developer handbook](https://github.com/Bindles/bdo-vision/tree/main): production modules, tests, builders and editable documentation.
+- [Measured performance](https://github.com/Bindles/bdo-vision/blob/main/docs/V3-PERFORMANCE.md): disposable 100,000-row benchmark and mapped Tk profile behind section 27.
+- [BDO Vision 2.0 Rust specification](https://github.com/Bindles/bdo-vision/blob/main/docs/V2-SPEC.md): the build-ready RC1 scope, work packages, automated gates and human-only acceptance checklist for the full native Rust desktop.
 - [BDolytics crafting reference](https://bdolytics.com/en/crafting?category=alchemy): public calculator controls and factual recipe/model data; original Vision implementation.
 - [Public recipe data](https://bdolytics.com/api/trpc/calculator.getCraftingRecipes), [material groups](https://bdolytics.com/api/trpc/calculator.getMaterialGroups), [cooking mastery](https://bdolytics.com/api/trpc/calculator.getMasteryCooking), [alchemy mastery](https://bdolytics.com/api/trpc/calculator.getMasteryAlchemy), [processing mastery](https://bdolytics.com/api/trpc/calculator.getMasteryProcessing): checked November 2, 2026; response hashes recorded in the catalog provenance file.
 - [Arsha API](https://api.arsha.io/): public regional market quotes; exact price basis and timestamps remain part of each snapshot.

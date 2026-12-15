@@ -21,7 +21,7 @@ It turns this phase plan into the RC1 scope, work packages and release gates.
 | Locale | English |
 | Order | OCR first, then shell |
 | Budget | Full parity approved |
-| Web | Public planner site with accounts |
+| Web | Public planner site with accounts (post-2.0, P8) |
 
 ### Estimate revision — read this first
 

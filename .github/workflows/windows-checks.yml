@@ -74,6 +74,20 @@ jobs:
         with:
           name: Windows-test-report
           path: build/test-report.txt
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust lint component
+        run: rustup component add clippy
+      - name: Check Rust workspace
+        run: cargo test --workspace
+      - name: Lint Rust workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
   prerelease:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/gear-planner')
     needs: windows

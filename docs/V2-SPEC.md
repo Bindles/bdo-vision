@@ -1,6 +1,6 @@
 # BDO Vision 2.0 — Rust desktop specification
 
-**Status:** build contract · December 14, 2026
+**Status:** build contract · December 14, 2026 · **Target:** 2.0.0-rc.1
 **Companion plan:** [REWRITE-PLAN.md](REWRITE-PLAN.md) records the research and
 phase decisions. This file is the definition of done for the 2.0 desktop
 release. If the two disagree on scope or release gates, this file wins.
@@ -92,8 +92,9 @@ vision.exe  (Rust, one process; UI thread plus bounded workers)
 
 ### Crate ownership
 
-The existing workspace names remain valid. A new crate is added only when it
-clarifies one of these boundaries; no domain rule moves into `vision-ui`.
+The existing workspace names remain valid. `vision-app` is the planned split
+from the current `vision-cli` entry; it is a release requirement in WP5, not a
+new home for domain rules. No planner rule moves into `vision-ui`.
 
 | Crate | Owns | Must not do |
 | --- | --- | --- |
@@ -111,12 +112,14 @@ clarifies one of these boundaries; no domain rule moves into `vision-ui`.
 | `vision-readers` | Bounded CP, equipment, quest, tooltip and tool readers | Return a value without independent verification |
 | `vision-tools` | Durability parsing and tracker verification | Publish a static full-scene counter as live use |
 | `vision-ui` | Tray, HUD, overlays, panels, settings, tables, charts | Recognize on the UI thread |
-| `vision-cli` | Binary entry, scheduling, wiring, shutdown, package self-check | Contain planner rules |
+| `vision-app` | Lifecycle, scheduling, worker ownership, budgets, shutdown and package self-check | Contain planner rules |
+| `vision-cli` | Thin binary entry and argument parsing; calls `vision-app` | Contain domain rules or own surface lifecycle |
 
-`vision-ui` keeps the native Win32 host for tray, hotkeys, HUD and click-through
-overlays. Dense planner tables and charts may use a toolkit isolated inside
-`vision-ui` if the native host cannot meet the interaction contract; no other
-crate may depend on that choice.
+`vision-ui` keeps the native Win32 host for tray, hotkeys, HUD, overlays and
+planner tables for 2.0. Do not add a second UI toolkit for RC1. Split the
+planner host into `vision-ui/src/planner/` modules per view and keep each view
+module under roughly 1,200 lines; shared focus, scrolling and paint helpers stay
+in a small common module. A file that mixes several views is a review blocker.
 
 ### Threading and lifecycle
 
@@ -151,12 +154,40 @@ reference; the Rust implementation must match their numbers and unknown states.
 | Market | NA/EU cached rows, explicit reload, explicit quote refresh, price history, unknown-price row, detail rail | Python cache/parser parity fixture + live-refresh test |
 | Gear Studio | Equipment/builds, imports, slot and enhancement validation, backups, catalog lookup | Gear rule and backup tests + planner state import tests |
 | Big Drops / Fairy Codex | Accepted-drop journal, heat and rarity shelf; Fairy matching and observations; missing data unavailable, never zero | Python parity tests + native view tests |
+| Sessions, Insights and History | Recorded loot/history rows, grind sessions, insight charts, CSV exports and weekly recap; accepted rows only, no invented values | Python parity on a copied synthetic profile + UI smoke |
+| Capture setup and OCR reader | Capture regions, saved UI map, preview, diagnostics, uncertain rows and last decision evidence; explicit on-demand only | Reader tests + synthetic window + human live check |
+| Screenshot Lab and inventory reader | On-demand screenshot review and inventory/tool reads; memory released on close; every import needs review | Synthetic image tests + human live check |
+| Tool, quest, CP and equipment readers | Bounded two-frame CP HUD, quest and equipment/tooltip readers; reviewed candidates; explicit unavailable/unknown states | Reader tests + synthetic strips + human live check |
 | Bridge compatibility | Every shipped route and security rule, `/durability`, `/health`, `/stream-state`, SSE, planner/Fairy serving and bounded writes | Real loopback socket suite + CLI bridge tests |
 | Packaging | One Rust binary with pinned model/runtime, open-in-place profile, verified backup, rollback path, source manifest | Extracted package self-check on an isolated profile |
 
 Planner state import must consume the browser's `bdo-vision-planner-state/v1`
 file plus raw key maps, gear backups and crafting plans. Missing or malformed
 values stay absent/unknown. Provider price fetches remain explicit only.
+
+### Remaining native view inventory
+
+The native planner currently has five views. These Python/browser surfaces still
+need a native view or an explicit compatibility route before RC1:
+
+- Home / live overview.
+- Command Center: totals, trend, heat, streaks, goals, recent sessions, reader
+  health, weekly recap and goals editors.
+- Sessions, Insights and History: recorded loot, grind history, details and
+  CSV/report export.
+- Capture Setup, OCR reader preview, uncertain observations and saved local
+  diagnostics.
+- Screenshot Lab and the inventory reader, with review before import and memory
+  released on close.
+- The complete Craft suite: recipe planner, chain simulator, production
+  workshop/line, weight planner, economy, timers and detailed craft tracking.
+- CP Intelligence and its Workerman model; Gear Studio and saved builds.
+- Existing tray, HUD, overlays, live panels, dock, settings, palette and OBS
+  stream page.
+
+A surface is covered only when its values, unknown states, writes and keyboard
+behavior have a native test or a golden parity fixture. "Not ported yet" is not
+an acceptable RC1 state for a surface listed here.
 
 ## 6. Scope boundary
 
@@ -170,6 +201,29 @@ remains available through the local compatibility route during migration and as
 a reference demo. It is not required at runtime once the native views pass
 parity. Other UI languages, game automation and a claim of zero FPS impact are
 also out of scope.
+
+### Fixed build decisions
+
+These choices close the alternatives left by the earlier plan:
+
+- **Version:** RC1 is `2.0.0-rc.1` on the Rust line. The shipped Python app stays
+  `3.0.1` and remains the documented rollback until the Rust cutover. No
+  `3.0.1` artifact is renamed or overwritten.
+- **Package shape:** a portable, one-directory ZIP with `vision.exe`, the pinned
+  ONNX Runtime DLL, model/dictionary, licences and a source manifest. Do not
+  attempt a single-file executable in 2.0. An installer wrapper is optional and
+  must not change the extracted layout or trust boundary.
+- **Platform:** Windows 10 22H2 and Windows 11, 64-bit, on x86-64-v3
+  (Haswell/Ryzen or newer). No ARM64 build in 2.0. The minimum machine is listed
+  with the download and tested before RC1.
+- **Signing and updates:** RC1 is unsigned and ships with SHA-256 checksums; do
+  not describe it as signed. There is no auto-update in 2.0. Install and rollback
+  are manual replacement after the verified backup. Code signing needs a real
+  certificate and is not a fake checkbox.
+- **UI:** current Win32 shell for all 2.0 surfaces; no second toolkit for RC1.
+  The planner module split in section 7 is part of the build.
+- **App boundary:** create `vision-app` for lifecycle and scheduling; keep
+  `vision-cli` as the argument parser and thin entry point.
 
 ## 7. Work packages to RC1
 
@@ -201,6 +255,8 @@ may overlap, but none is "done" on an unverified claim.
 
 - Finish the Python shell's reveal/craft overlays, live panels, dock, saved
   snapping, optional sound, snooze/lock and settings.
+- Split `vision-ui` planner code into per-view modules before adding the
+  remaining views; keep shared interaction helpers small and tested.
 - Match keyboard traversal, focus restoration, DPI scaling, multi-monitor
   movement, tray restart behavior and clean shutdown.
 - Keep every visible update on the Tk/Win32 UI thread equivalent: render from
@@ -210,10 +266,13 @@ may overlap, but none is "done" on an unverified claim.
 
 ### WP4 — Complete native planners and Command Center (P7)
 
-- Finish native views for the remaining product surfaces in section 5:
-  Command Center/overview, Grind, Crafting suite, Gear Studio, Workerman
-  comparisons and any shipped planner view not yet covered by the five current
-  views.
+- Finish every surface in the remaining native view inventory: Home, Command
+  Center, Sessions/Insights/History, Capture/OCR diagnostics, Screenshot Lab and
+  inventory reader, the full Craft suite, CP/Workerman, Gear Studio and all
+  shell surfaces. The five existing planner views stay the reference for data
+  and unknown-state handling.
+- Split each new planner view into its own module; no new view is added to the
+  two existing multi-thousand-line files unchanged.
 - Share one planner-state loader and one calculation layer; never duplicate a
   formula in UI code. Reuse `vision-planners` and expose the same unknown
   states as Python/browser.
@@ -223,6 +282,8 @@ may overlap, but none is "done" on an unverified claim.
 
 ### WP5 — Bridge, lifecycle and hardening (P2/P3)
 
+- Create `vision-app` and move lifecycle, worker ownership, scheduling and
+  shutdown out of the CLI entry. Keep `vision-cli` to arguments and one call.
 - Finish every route and write path, including explicit quote refresh and
   bounded profile writes, with no `501` placeholders.
 - Keep the security header/origin/Host/framing suite and path-redaction checks
@@ -239,8 +300,8 @@ may overlap, but none is "done" on an unverified claim.
 - Prove open-in-place profiles: read an existing profile copy, take a verified
   backup before the first write, apply only additive migrations, and restore the
   copy after failure.
-- Build a one-directory or single-file Windows package with pinned PP-OCRv6
-  model, dictionary and ONNX Runtime DLL; include licence notices and a source
+- Build the fixed one-directory Windows package with pinned PP-OCRv6 model,
+  dictionary and ONNX Runtime DLL; include licence notices and a source
   manifest. Never overwrite a published package version; bump the version.
 - Run the extracted package self-check from an isolated profile on a clean
   Windows user account.

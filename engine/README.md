@@ -1,7 +1,8 @@
 # vision engine — P1/P2/P3/P4/P5/P7 preview (not yet the shipped app)
 
 The build-ready target and release gates for the full Rust 2.0 desktop are in
-[the 2.0 specification](../docs/V2-SPEC.md).
+[the 2.0 specification](../docs/V2-SPEC.md). It is authoritative for RC1 scope
+and gates; this README records what the preview measured.
 
 The Rust reader for BDO Vision. It opens the **existing profile in place** and
 writes the same `loot` schema as the Python app. The Python app remains the
