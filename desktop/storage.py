@@ -168,7 +168,13 @@ def _source_signature(root):
         path=Path(root)/name
         try:
             if name=='loot-history.sqlite3':
-                status=path.stat();signature[name]=[status.st_size,status.st_mtime_ns]
+                status=path.stat()
+                counter=None
+                try:
+                    with open(path,'rb') as handle:header=handle.read(100)
+                    if len(header)>=100 and header[:16]==b'SQLite format 3\x00':counter=int.from_bytes(header[24:28],'big')
+                except OSError:pass
+                signature[name]=[status.st_size,status.st_mtime_ns,counter]
             else:
                 signature[name]=[_file_digest(path)]
         except OSError:pass

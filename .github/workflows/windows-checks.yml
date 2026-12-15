@@ -53,6 +53,8 @@ jobs:
           node scripts/test_imperial.js
       - name: Compile sources
         run: python -m compileall -q desktop scripts tests
+      - name: Validate Kanban board and 30-day plan
+        run: python scripts/build_kanban.py --check
       - name: Build and validate Developer Handbook
         run: python scripts/build_handbook.py --check
       - uses: actions/upload-artifact@v4

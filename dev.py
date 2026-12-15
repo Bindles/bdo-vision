@@ -31,6 +31,8 @@ def main():
     profile_center.add_argument('--cycles', type=int, default=5, help='Measured refreshes per session case')
     profile_center.add_argument('--session-rows', type=int, default=3000, help='Member rows in the realistic session')
     commands.add_parser('docs', help='Build the offline Developer Handbook')
+    kanban = commands.add_parser('kanban', help='Validate docs/kanban.json and rebuild docs/KANBAN.md')
+    kanban.add_argument('--check', action='store_true', help='Fail if docs/KANBAN.md is out of date')
     args = parser.parse_args()
     if args.command == 'doctor':
         print('Python:', sys.version.split()[0], sys.executable)
@@ -76,6 +78,8 @@ def main():
             '--session-rows', str(args.session_rows))
     elif args.command == 'docs':
         run(sys.executable, 'scripts/build_handbook.py')
+    elif args.command == 'kanban':
+        run(sys.executable, 'scripts/build_kanban.py', *(['--check'] if args.check else []))
     elif args.command == 'check':
         for command in (
             (sys.executable, 'scripts/run_tests.py'),
@@ -97,6 +101,7 @@ def main():
             ('node', 'scripts/test_idea_desk.js'),
             ('node', 'scripts/test_imperial.js'),
             (sys.executable, '-m', 'compileall', '-q', 'desktop', 'scripts', 'tests', 'dev.py'),
+            (sys.executable, 'scripts/build_kanban.py', '--check'),
             (sys.executable, 'scripts/build_handbook.py', '--check'),
         ):
             run(*command)

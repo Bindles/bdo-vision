@@ -21,13 +21,14 @@ For a persistent sandbox use `python dev.py run --profile build/my-dev-profile`.
 
 ## First navigation route
 
-The Rust 2.0 target is [the 2.0 specification](../V2-SPEC.md); [the engine README](../../engine/README.md) records the WP1 preview commands and evidence. Read [the architecture](02-architecture.md), then [the editing map](03-editing-map.md). If changing recognition, read [OCR contracts](05-ocr.md) before editing. If changing silver calculations, read [valuation](09-economy.md). Finish every behavior change with [testing](11-testing.md), and follow [release and recovery](14-release.md) before packaging.
+The Rust 2.0 target is [the 2.0 specification](../V2-SPEC.md); [the engine README](../../engine/README.md) records the WP1 preview commands and evidence. The current execution plan is [the Kanban board](../KANBAN.md) with its source [kanban.json](../kanban.json). Read [the architecture](02-architecture.md), then [the editing map](03-editing-map.md). If changing recognition, read [OCR contracts](05-ocr.md) before editing. If changing silver calculations, read [valuation](09-economy.md). Finish every behavior change with [testing](11-testing.md), and follow [release and recovery](14-release.md) before packaging.
 
 ## What the developer commands do
 
 | Command | Result |
 | --- | --- |
 | `python dev.py doctor` | Read-only report of interpreter, dependency presence, version and Git status. It does not install anything. |
+| `python dev.py kanban` | Regenerate [the Kanban board](../KANBAN.md) from [kanban.json](../kanban.json); add `--check` to validate without writing. |
 | `python dev.py run` | Native app using a temporary profile. Close it normally when finished. |
 | `python dev.py test` | All Python regression modules, isolated per module. |
 | `python dev.py test tool_reader guild_quest` | Only those modules, still isolated. |

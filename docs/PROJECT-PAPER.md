@@ -385,8 +385,10 @@ security, JavaScript and handbook checks. Its extracted Windows package passed t
 native-widget, bridge, history-integrity and synthetic-OCR checks. Later calculator
 work added further tests; exact current counts belong to the release's check report.
 
-The current engine preview passes 488 Rust tests with 8 ignored local-asset or
-desktop tests. The ignored desktop suite used a real WGC window named
+The current engine preview passes 493 Rust tests with 8 ignored local-asset or
+desktop tests. The native planner shares one Workerman quote index and CP
+completion plan across jobs and keeps its CP catalog cached, so a longer
+reference does not repeat that work for every job. The ignored desktop suite used a real WGC window named
 `BlackDesert64.exe`, PP-OCRv6, the evidence tracker and SQLite to write chat,
 item-log and rare-log rows, check exact ledger contents, refuse a second owner and
 replay every existing frame fixture. A separate Windows OCR smoke test read one

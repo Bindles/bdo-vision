@@ -1,6 +1,8 @@
 # 2.0 engine (P1 preview) — December 15, 2026
 
 The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
+The current execution board and 30-day plan are in [KANBAN.md](KANBAN.md)
+(generated from `docs/kanban.json`); this file keeps the long evidence log.
 
 - [x] One batched recognition per dirty row; a batch must decode exactly the
   same text as single-row calls, and `vision bench` fails otherwise.
@@ -12,7 +14,7 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   frames and peak private memory, with one-object `--json` output.
 - [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
   frames and memory before and after the first inference.
-- [x] Engine 0.2.0; 488 Rust tests passed with 0 failed modules and 8 ignored
+- [x] Engine 0.2.0; 493 Rust tests passed with 0 failed modules and 8 ignored
   local-asset/desktop tests; clippy is clean with warnings denied; `--rows` is bounded to
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
@@ -36,14 +38,15 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
   import.
   Shell hotkeys are configurable with per-action fallback. Workspace gate:
-  488 Rust tests passed, 8 ignored local-asset/desktop tests.
+  493 Rust tests passed, 8 ignored local-asset/desktop tests.
 - [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
   navigation, table, detail rail, focus/DPI handling and a bounded loader
   thread. Its first view is a read-only Big Drops journal from the shared
   `vision_planners::profile` projection; a missing ledger or broken quote cache
   is unavailable, not zero. A disposable-profile window smoke test passes; the
-  remaining planner views (Craft, Grind and Command Center) and the P6
-  cutover remain open.
+  remaining planner views (Home, Command Center, Sessions/Insights/History,
+  Capture/OCR diagnostics, Screenshot Lab, inventory, Craft and Grind), the
+  shell overlays and the P6 cutover remain open.
 - [x] P7 native Workerman view: the **Workerman** rail entry in `vision planner`
   reads the cached `<profile>/workerman-reference.json`, the imported CP plan
   and exact cached quotes through `vision_planners::workerman`. It shows job,
@@ -57,6 +60,15 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   page tests, six source tests and a disposable-profile window smoke test cover
   the ready, missing and invalid states; the layout was not visually reviewed
   at other DPI sizes.
+- [x] P7 planner performance polish: one Workerman refresh now builds the quote
+  index and CP completion plan once, uses a compact job summary that skips the
+  unused bridge payback timeline and builds typed rows without a JSON
+  round-trip. The CP view caches its catalog products and exchange curve per
+  process. The Imperial view now reports an unreadable planner state instead of
+  silently ranking with missing CP, and the Gear view rejects a mixed valid and
+  invalid build list. Parity tests compare the compact Workerman summary with
+  the full bridge model; page tests cover typed rows, missing values and model
+  errors, and window tests check detail scroll clamping.
 - [x] P7 browser-state handoff: CP Intelligence exports the six saved planner
   keys as one `bdo-vision-planner-state/v1` file. `vision import-state` also
   accepts a raw key map, a gear build backup and a crafting-plans export, then
@@ -191,10 +203,11 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   potential totals, mastery editing and layout fit; two source tests cover a real cached quote and a no-ledger profile; a disposable window test clicks
 the mastery field with a real mouse message, types 1500 and applies it, toggles
 Guru-only and Alchemy with real key messages, presses F5 and checks that the
-filters survive while prices stay unknown. The table,
-  cards and selected-box rail were reviewed at 1120 × 720 with synthetic cached
-  quotes. Live BDO, other DPI sizes and an actual in-game delivery count were
-  not reviewed; the Python daily-total verification remains separate.
+  filters survive while prices stay unknown. An unreadable planner-state file
+  shows the page unavailable. The table, cards and selected-box rail were
+  reviewed at 1120 × 720 with synthetic cached quotes. Live BDO, other DPI
+  sizes and an actual in-game delivery count were not reviewed; the Python
+  daily-total verification remains separate.
 - [x] P7-9 native Gear Studio page: the **Gear Studio** rail entry in
   `vision planner` reads the imported `vision-gear-v1` state from
   `<profile>/planner-state.json` on the loader thread. It shows builds, the
@@ -211,7 +224,7 @@ filters survive while prices stay unknown. The table,
   bounded by core count. A synthetic CP pair measured 0.269 → 0.160 s (−40 %).
   Inputs, pass order, agreement and merge rules are unchanged.
 - [x] One flag table now feeds every CLI family (15 families; 41 CLI unit
-  tests, 488 workspace tests passed, 8 ignored).
+  tests, 493 workspace tests passed, 8 ignored).
 - [ ] A 6× row gain over this engine is not reachable with the pinned model: the
   ONNX graph alone is 5.3–5.7 ms/row (P0). It needs a smaller or quantized model
   and a new accuracy gate; dynamic int8 changed decoded text and failed batch
@@ -289,6 +302,13 @@ filters survive while prices stay unknown. The table,
   planner views remain open. `/craft-quotes` and `/craft-market` serve cached details or
   bridge-written base quotes and mark missing craft IDs. The new CP/equipment
   readers have route/parser regressions but no real BDO acceptance run yet.
+
+## 3.0.1 hardening follow-up — December 15, 2026
+
+- [x] Startup backup refresh now includes the SQLite header change counter in
+  its source signature. A same-size database write inside one timestamp tick
+  triggers a fresh verified backup instead of returning the stale copy. The
+  hardening regression passes.
 
 # 3.0.1 hardening — December 6, 2026
 

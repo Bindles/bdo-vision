@@ -406,6 +406,99 @@ pub fn model_job(
     quotes: &Quotes,
     assumptions: Option<&Value>,
 ) -> Result<Value> {
+    let book = quote_ids(quotes);
+    let plan = cp::target_plan(report)?;
+    let completion = &plan["completion"];
+    let modeled = model_job_fields(job, report, &book, assumptions, completion)?;
+    // The shipped response reports the raw modeled day rate, while the
+    // timeline only credits it when the whole job is eligible.
+    let timeline_daily = if modeled.eligible {
+        modeled.daily.unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let days = report["days"].as_f64().unwrap_or(0.0);
+    let delay = report["delay"].as_f64().unwrap_or(0.0);
+    let ramp = report["ramp"].as_f64().unwrap_or(0.0);
+    let timeline: Vec<Value> = (0..25)
+        .map(|index| {
+            let day = days * index as f64 / 24.0;
+            let earned = timeline_daily * cp::productive_days(day, delay, ramp);
+            json!({
+                "day": day,
+                "earned": earned,
+                "difference": modeled.investment.map(|investment| earned - investment),
+            })
+        })
+        .collect();
+    let unassigned = (modeled.gained - modeled.required_cp).max(0);
+    let opportunity_cost = modeled.cost;
+    let operating_cost = modeled.costs;
+    let assumptions = json!({
+        "workSpeed": modeled.speed,
+        "moveSpeed": modeled.movement,
+        "productivity": modeled.productivity * 100.0,
+        "giant": modeled.giant,
+    });
+    let difference_at_horizon = if modeled.eligible && modeled.known {
+        timeline
+            .last()
+            .and_then(|row| row["difference"].as_f64())
+            .map(|value| json!(value))
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let mut result = modeled.into_summary();
+    result.insert("job".to_owned(), job.clone());
+    result.insert("unassignedCp".to_owned(), json!(unassigned));
+    result.insert("opportunityCost".to_owned(), json!(opportunity_cost));
+    result.insert(
+        "shortageItems".to_owned(),
+        completion["shortageItems"].clone(),
+    );
+    result.insert("ownedOnly".to_owned(), completion["ownedOnly"].clone());
+    result.insert("differenceAtHorizon".to_owned(), difference_at_horizon);
+    result.insert("timeline".to_owned(), Value::Array(timeline));
+    result.insert("operatingCost".to_owned(), json!(operating_cost));
+    result.insert("assumptions".to_owned(), assumptions);
+    Ok(Value::Object(result))
+}
+
+/// Report and quote data shared by every job in one native Workerman load.
+///
+/// Building the quote index and CP completion plan once avoids repeating them
+/// for each job. The compact summary skips the bridge's 25-point payback
+/// timeline, which the native list and detail rail never draw.
+pub struct WorkermanContext<'a> {
+    report: &'a Value,
+    book: Map<String, Value>,
+    completion: Value,
+}
+
+impl<'a> WorkermanContext<'a> {
+    pub fn new(report: &'a Value, quotes: &Quotes) -> Result<Self> {
+        let plan = cp::target_plan(report)?;
+        Ok(Self {
+            report,
+            book: quote_ids(quotes),
+            completion: plan["completion"].clone(),
+        })
+    }
+
+    pub fn model_job_summary(&self, job: &Value) -> Result<Value> {
+        let modeled = model_job_fields(job, self.report, &self.book, None, &self.completion)?;
+        Ok(Value::Object(modeled.into_summary()))
+    }
+}
+
+fn model_job_fields(
+    job: &Value,
+    report: &Value,
+    book: &Map<String, Value>,
+    assumptions: Option<&Value>,
+    completion: &Value,
+) -> Result<ModeledJob> {
     let empty = Map::new();
     let assumptions = match assumptions {
         Some(Value::Object(map)) => map,
@@ -439,7 +532,6 @@ pub fn model_job(
     let work = (workload * (2.0 - productivity) / speed).ceil();
     let cycle = 10.0 * work + 2.0 * distance / movement / 60.0;
     let cycles = 1440.0 / cycle;
-    let book = quote_ids(quotes);
     let mut outputs = Vec::new();
     let mut known = true;
     for output in job
@@ -498,8 +590,6 @@ pub fn model_job(
     let net = gross.map(|gross| gross * retention - costs);
     let utilization = report["utilization"].as_f64().unwrap_or(0.0);
     let daily = net.map(|net| net * utilization / 100.0);
-    let plan = cp::target_plan(report)?;
-    let completion = &plan["completion"];
     let gained = completion["result"]["gained"].as_i64().unwrap_or(0);
     let cost = completion["opportunityCost"].as_f64();
     let eligible = required > 0 && gained as f64 >= required as f64;
@@ -519,23 +609,6 @@ pub fn model_job(
     } else {
         None
     };
-    // The shipped response reports the raw modeled day rate, while the timeline
-    // only credits it when the whole job is eligible.
-    let timeline_daily = if eligible { daily.unwrap_or(0.0) } else { 0.0 };
-    let days = report["days"].as_f64().unwrap_or(0.0);
-    let delay = report["delay"].as_f64().unwrap_or(0.0);
-    let ramp = report["ramp"].as_f64().unwrap_or(0.0);
-    let timeline: Vec<Value> = (0..25)
-        .map(|index| {
-            let day = days * index as f64 / 24.0;
-            let earned = timeline_daily * cp::productive_days(day, delay, ramp);
-            json!({
-                "day": day,
-                "earned": earned,
-                "difference": investment.map(|investment| earned - investment),
-            })
-        })
-        .collect();
     let status = if required == 0 {
         "Existing CP can fund this job; do not credit its income to a byproduct turn-in."
     } else if !eligible {
@@ -551,34 +624,73 @@ pub fn model_job(
     } else {
         "Modeled extra income, not recorded loot or guaranteed sales."
     };
-    Ok(json!({
-        "job": job,
-        "cycleMinutes": cycle,
-        "cyclesPerDay": cycles,
-        "outputs": outputs,
-        "grossPerDay": gross,
-        "netPerDay": net,
-        "effectivePerDay": daily,
-        "requiredCp": required,
-        "minimumTarget": report["cp"].as_i64().unwrap_or(0) + required,
-        "unassignedCp": (gained - required).max(0),
-        "eligible": eligible,
-        "investment": investment,
-        "opportunityCost": cost,
-        "shortageItems": completion["shortageItems"],
-        "ownedOnly": completion["ownedOnly"],
-        "breakEvenDays": payback,
-        "status": status,
-        "timeline": timeline,
-        "differenceAtHorizon": if eligible && known { timeline.last().and_then(|row| row["difference"].as_f64()).map(|value| json!(value)) } else { None },
-        "operatingCost": costs,
-        "assumptions": {
-            "workSpeed": speed,
-            "moveSpeed": movement,
-            "productivity": productivity * 100.0,
-            "giant": giant,
-        },
-    }))
+    Ok(ModeledJob {
+        cycle_minutes: cycle,
+        cycles_per_day: cycles,
+        outputs,
+        gross,
+        net,
+        daily,
+        required_cp: required,
+        minimum_target: report["cp"].as_i64().unwrap_or(0) + required,
+        eligible,
+        investment,
+        break_even_days: payback,
+        status,
+        known,
+        gained,
+        cost,
+        costs,
+        speed,
+        movement,
+        productivity,
+        giant,
+    })
+}
+
+struct ModeledJob {
+    cycle_minutes: f64,
+    cycles_per_day: f64,
+    outputs: Vec<Value>,
+    gross: Option<f64>,
+    net: Option<f64>,
+    daily: Option<f64>,
+    required_cp: i64,
+    minimum_target: i64,
+    eligible: bool,
+    investment: Option<f64>,
+    break_even_days: Option<f64>,
+    status: &'static str,
+    known: bool,
+    gained: i64,
+    cost: Option<f64>,
+    costs: f64,
+    speed: f64,
+    movement: f64,
+    productivity: f64,
+    giant: bool,
+}
+
+impl ModeledJob {
+    /// The compact row payload shared by the native planner and the prefix of
+    /// the full bridge response. Consumes the model so outputs move instead of
+    /// cloning the whole JSON tree.
+    fn into_summary(self) -> Map<String, Value> {
+        let mut result = Map::new();
+        result.insert("cycleMinutes".to_owned(), json!(self.cycle_minutes));
+        result.insert("cyclesPerDay".to_owned(), json!(self.cycles_per_day));
+        result.insert("outputs".to_owned(), Value::Array(self.outputs));
+        result.insert("grossPerDay".to_owned(), json!(self.gross));
+        result.insert("netPerDay".to_owned(), json!(self.net));
+        result.insert("effectivePerDay".to_owned(), json!(self.daily));
+        result.insert("requiredCp".to_owned(), json!(self.required_cp));
+        result.insert("minimumTarget".to_owned(), json!(self.minimum_target));
+        result.insert("eligible".to_owned(), json!(self.eligible));
+        result.insert("investment".to_owned(), json!(self.investment));
+        result.insert("breakEvenDays".to_owned(), json!(self.break_even_days));
+        result.insert("status".to_owned(), json!(self.status));
+        result
+    }
 }
 
 #[cfg(test)]
@@ -595,6 +707,37 @@ mod tests {
         let book = quote_ids(&quotes);
         assert!(!book.contains_key("1"));
         assert_eq!(book["2"]["price"], 7.0);
+    }
+
+    #[test]
+    fn shared_quote_book_summary_matches_the_full_model() {
+        let quotes = Quotes::from([("Wheat".to_owned(), json!({"item_id": 1, "unit_price": 100}))]);
+        let report = cp::calculate(&json!({"counts": {}}), &quotes).unwrap();
+        let job = json!({
+            "id": "1", "connectionCp": 2, "distance": 180, "workload": 200,
+            "outputs": [{"id": 1, "name": "Wheat", "quantity": 2.0}]
+        });
+        let context = WorkermanContext::new(&report, &quotes).unwrap();
+        let full = model_job(&job, &report, &quotes, None).unwrap();
+        let summary = context.model_job_summary(&job).unwrap();
+        for key in [
+            "cycleMinutes",
+            "cyclesPerDay",
+            "outputs",
+            "grossPerDay",
+            "netPerDay",
+            "effectivePerDay",
+            "requiredCp",
+            "minimumTarget",
+            "eligible",
+            "investment",
+            "breakEvenDays",
+            "status",
+        ] {
+            assert_eq!(summary[key], full[key], "{key}");
+        }
+        assert!(summary.get("job").is_none());
+        assert!(summary.get("timeline").is_none());
     }
 
     #[test]

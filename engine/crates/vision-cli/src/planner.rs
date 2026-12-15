@@ -16,12 +16,12 @@ use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use vision_store::{Profile, ProfileLock};
 use vision_ui::planner::{
     BigDropsPage, CpPage, CpProduct, CpQuote, FairyFind, FairyPage, GearPage, ImperialPage,
-    MarketPage, PlannerOptions, PlannerSource, WorkermanPage,
+    MarketPage, PlannerOptions, PlannerSource, WorkermanPage, WorkermanRow,
 };
 
 /// The browser's default market sale retention. The native view has no quote
@@ -68,7 +68,7 @@ impl PlannerSource for ProfilePlanner {
                 "No imported planner state. Export native state from CP Intelligence, then run vision import-state.",
             ));
         };
-        let mut page = CpPage::from_state_with_curve(&state, &cp_products(), &cp_curve());
+        let mut page = CpPage::from_state_with_curve(&state, cp_products(), cp_curve());
         if !page.state.is_ready() {
             return Ok(page);
         }
@@ -88,8 +88,7 @@ impl PlannerSource for ProfilePlanner {
             return Err("Mastery must be 0–3,000".to_owned());
         }
         let state = vision_planners::native_state::load(&self.root)
-            .ok()
-            .flatten();
+            .map_err(|error| format!("planner state: {error}"))?;
         let cp = state
             .as_ref()
             .and_then(|state| state.get("cp_plan"))
@@ -195,7 +194,7 @@ impl PlannerSource for ProfilePlanner {
             .and_then(|state| state.get("cp_plan"))
             .filter(|plan| !plan.is_null());
         let (quotes, quote_note) = workerman_quotes(&self.history);
-        let (report, cp_message) = if !has_state {
+        let (report, mut cp_message) = if !has_state {
             (
                 None,
                 Some(
@@ -235,24 +234,35 @@ impl PlannerSource for ProfilePlanner {
                 ),
             )
         };
-        let mut rows = Vec::new();
-        for job in reference
+        let (model_context, model_error) = match report.as_ref() {
+            Some(report) => {
+                match vision_planners::workerman::WorkermanContext::new(report, &quotes) {
+                    Ok(context) => (Some(context), None),
+                    Err(error) => (None, Some(format!("{error}"))),
+                }
+            }
+            None => (None, None),
+        };
+        if let Some(error) = &model_error {
+            cp_message = Some(format!("Imported CP plan cannot be modeled: {error}"));
+        }
+        let rows: Vec<WorkermanRow> = reference
             .get("jobs")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
-            let modeled = report
-                .as_ref()
-                .map(|report| vision_planners::workerman::model_job(job, report, &quotes, None));
-            let (model, error) = match modeled {
-                Some(Ok(model)) => (Some(model), None),
-                Some(Err(error)) => (None, Some(format!("{error}"))),
-                None => (None, cp_message.clone()),
-            };
-            rows.push(workerman_row(job, model.as_ref(), error));
-        }
-        let first = rows.first();
+            .map(|job| {
+                let modeled = model_context
+                    .as_ref()
+                    .map(|context| context.model_job_summary(job));
+                let (model, error) = match modeled {
+                    Some(Ok(model)) => (Some(model), None),
+                    Some(Err(error)) => (None, Some(format!("{error}"))),
+                    None => (None, cp_message.clone()),
+                };
+                WorkermanRow::from_model(job, model.as_ref(), error)
+            })
+            .collect();
         let note = if cp_message.is_some() {
             cp_message
         } else {
@@ -261,8 +271,13 @@ impl PlannerSource for ProfilePlanner {
         let revision = reference
             .get("revision")
             .and_then(Value::as_str)
-            .unwrap_or("");
-        let fetched = reference.get("fetchedAt").and_then(Value::as_f64);
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let fetched = reference
+            .get("fetchedAt")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite());
         let fetched_label = fetched
             .map(|value| format!("{value:.0}"))
             .unwrap_or_else(|| "unknown".to_owned());
@@ -271,30 +286,26 @@ impl PlannerSource for ProfilePlanner {
         } else {
             format!(
                 "Cached Workerman reference · revision {} · fetched {fetched_label}",
-                &revision[..revision.len().min(8)]
+                revision.chars().take(8).collect::<String>()
             )
         };
-        Ok(WorkermanPage::from_snapshot(&json!({
-            "state": "ready",
-            "revision": revision,
-            "fetched_at": fetched,
-            "cp": report.as_ref().and_then(|report| report.get("cp")),
-            "target": report.as_ref().and_then(|report| report.get("target")),
-            "payback": first.and_then(|row| row.get("break_even_days")),
-            "daily": first.and_then(|row| row.get("effective_per_day")),
-            "investment": first.and_then(|row| row.get("investment")),
-            "eligible": first
-                .and_then(|row| row.get("eligible"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            "status": first
-                .and_then(|row| row.get("status"))
-                .cloned()
-                .unwrap_or_else(|| json!("No supported jobs in the cached reference.")),
-            "basis": basis,
-            "note": note,
-            "rows": rows,
-        })))
+        // Summary cards use the same report as the rows. If the CP report
+        // cannot be modeled, leave CP and target unknown instead of showing
+        // values beside rows that all failed.
+        let summary = model_context.as_ref().and(report.as_ref());
+        Ok(WorkermanPage::from_rows(
+            rows,
+            summary
+                .and_then(|report| report.get("cp"))
+                .and_then(Value::as_i64),
+            summary
+                .and_then(|report| report.get("target"))
+                .and_then(Value::as_i64),
+            revision,
+            fetched,
+            basis,
+            note,
+        ))
     }
 
     /// Read the cached market rows for one region. `requested` pins NA/EU;
@@ -384,70 +395,6 @@ fn workerman_quotes(history: &Path) -> (vision_planners::loot::Quotes, Option<St
             )),
         ),
     }
-}
-
-fn workerman_row(job: &Value, model: Option<&Value>, error: Option<String>) -> Value {
-    let object = job.as_object();
-    let mut row = json!({
-        "id": object.and_then(|job| job.get("id")).cloned().unwrap_or(Value::Null),
-        "name": object.and_then(|job| job.get("name")).cloned().unwrap_or(Value::Null),
-        "town": object.and_then(|job| job.get("town")).cloned().unwrap_or(Value::Null),
-        "connection_cp": object.and_then(|job| job.get("connectionCp")).cloned().unwrap_or(Value::Null),
-        "distance": object.and_then(|job| job.get("distance")).cloned().unwrap_or(Value::Null),
-        "workload": object.and_then(|job| job.get("workload")).cloned().unwrap_or(Value::Null),
-        "outputs": [],
-        "cycle_minutes": Value::Null,
-        "cycles_per_day": Value::Null,
-        "gross_per_day": Value::Null,
-        "net_per_day": Value::Null,
-        "effective_per_day": Value::Null,
-        "required_cp": Value::Null,
-        "minimum_target": Value::Null,
-        "eligible": false,
-        "investment": Value::Null,
-        "break_even_days": Value::Null,
-        "status": Value::Null,
-        "error": error,
-    });
-    let Some(model) = model else {
-        return row;
-    };
-    let outputs = model
-        .get("outputs")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .map(|output| {
-                    json!({
-                        "name": output.get("name").cloned().unwrap_or(Value::Null),
-                        "per_day": output.get("perDay").cloned().unwrap_or(Value::Null),
-                        "gross": output.get("gross").cloned().unwrap_or(Value::Null),
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    row["outputs"] = Value::Array(outputs);
-    for (target, source) in [
-        ("cycle_minutes", "cycleMinutes"),
-        ("cycles_per_day", "cyclesPerDay"),
-        ("gross_per_day", "grossPerDay"),
-        ("net_per_day", "netPerDay"),
-        ("effective_per_day", "effectivePerDay"),
-        ("required_cp", "requiredCp"),
-        ("minimum_target", "minimumTarget"),
-        ("investment", "investment"),
-        ("break_even_days", "breakEvenDays"),
-        ("status", "status"),
-    ] {
-        if let Some(value) = model.get(source) {
-            row[target] = value.clone();
-        }
-    }
-    if let Some(value) = model.get("eligible") {
-        row["eligible"] = value.clone();
-    }
-    row
 }
 
 /// Convert the cached quote book to exact-ID inputs. A quote is used only when
@@ -587,29 +534,37 @@ fn cp_quotes(history: &Path) -> std::result::Result<BTreeMap<String, CpQuote>, S
 
 /// The CP display names and batch sizes come from the same bundled asset as
 /// the domain rules. The UI only formats the values that this source supplies.
-fn cp_products() -> Vec<CpProduct> {
-    vision_planners::assets::cp()["products"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|product| {
-            Some(CpProduct {
-                key: product["key"].as_str()?.to_owned(),
-                name: product["name"].as_str()?.to_owned(),
-                batch: product["batch"].as_i64().filter(|batch| *batch > 0),
-                xp: product["xp"].as_i64().filter(|xp| *xp > 0).unwrap_or(0),
+/// Build the three CP catalog products once; every refresh reuses them.
+fn cp_products() -> &'static [CpProduct] {
+    static PRODUCTS: OnceLock<Vec<CpProduct>> = OnceLock::new();
+    PRODUCTS.get_or_init(|| {
+        vision_planners::assets::cp()["products"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|product| {
+                Some(CpProduct {
+                    key: product["key"].as_str()?.to_owned(),
+                    name: product["name"].as_str()?.to_owned(),
+                    batch: product["batch"].as_i64().filter(|batch| *batch > 0),
+                    xp: product["xp"].as_i64().filter(|xp| *xp > 0).unwrap_or(0),
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
 }
 
-/// The exact exchange curve from the same bundled asset. A missing point keeps
-/// the curve empty, so required quantities stay unknown instead of guessed.
-fn cp_curve() -> Vec<i64> {
-    (0..vision_planners::cp::max_cp())
-        .map(vision_planners::cp::xp_per_cp)
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default()
+/// The exact exchange curve from the same bundled asset, built once. A missing
+/// point keeps the curve empty, so required quantities stay unknown instead of
+/// guessed.
+fn cp_curve() -> &'static [i64] {
+    static CURVE: OnceLock<Vec<i64>> = OnceLock::new();
+    CURVE.get_or_init(|| {
+        (0..vision_planners::cp::max_cp())
+            .map(vision_planners::cp::xp_per_cp)
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    })
 }
 
 pub fn run(args: PlannerArgs) -> Result<()> {
@@ -1188,6 +1143,17 @@ mod tests {
                 .as_deref()
                 .is_some_and(|note| note.contains("No imported CP state"))
         );
+    }
+
+    #[test]
+    fn imperial_with_unreadable_planner_state_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("profile");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(vision_planners::native_state::path(&root), "{not json").unwrap();
+        let source = ProfilePlanner::new(root.clone(), root.join("loot-history.sqlite3"));
+        let error = source.imperial(0).unwrap_err();
+        assert!(error.contains("planner state"), "{error}");
     }
 
     #[test]

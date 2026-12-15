@@ -28,9 +28,9 @@ At this specification's date the workspace contains:
 
 - **Production app:** Python/Tk 3.0.1 with the Command Center, Ctrl+K palette,
   private weekly recap, local planners, bridge and disposable benchmarks.
-  `python dev.py check` passes **585 tests**.
+  `python dev.py check` passes **588 tests**.
 - **Rust preview:** engine workspace version 0.2.0 with 15 crates.
-  `cargo test --workspace` passes **488 tests, 0 failed, 8 ignored** (ignored
+  `cargo test --workspace` passes **493 tests, 0 failed, 8 ignored** (ignored
   tests require local model, Windows OCR or desktop-session assets), and
   `cargo clippy --workspace --all-targets -- -D warnings` is clean.
 - **Rust surfaces already present:** verified-window capture, PP-OCRv6 row
@@ -182,6 +182,7 @@ need a native view or an explicit compatibility route before RC1:
   released on close.
 - The complete Craft suite: recipe planner, chain simulator, production
   workshop/line, weight planner, economy, timers and detailed craft tracking.
+- Grind sessions, spots, goals and snapshot controls.
 - Existing tray, HUD, overlays, live panels, dock, settings, palette and OBS
   stream page.
 

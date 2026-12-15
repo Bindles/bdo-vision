@@ -389,7 +389,7 @@ decision and lands first.
 has a working Windows capture path, saved-layout geometry, ink bands, batched
 row recognition, a profile lock with verified backups, and a CLI (`doctor`,
 `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `backup`, `export`). The
-workspace holds **488 passing Rust tests, 0 failed, 8 ignored** plus the local
+workspace holds **493 passing Rust tests, 0 failed, 8 ignored** plus the local
 real-model, Windows OCR and desktop-window regressions (`cargo test -p vision-cli
 --test model_batch -- --ignored`, the tool-reader test, `cargo test -p vision-ocr
 windows_ocr::tests -- --ignored` and `cargo test -p vision-cli --test

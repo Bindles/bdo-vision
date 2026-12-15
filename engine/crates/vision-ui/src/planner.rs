@@ -16,7 +16,7 @@ use std::time::Duration;
 mod gear_view;
 mod workerman_view;
 pub use gear_view::{GearBuild, GearItem, GearPage, slot_label};
-pub use workerman_view::WorkermanPage;
+pub use workerman_view::{WorkermanPage, WorkermanRow};
 
 /// The planner view that has a native renderer. Each new view also needs its
 /// page type, source method, layout and paint branch.

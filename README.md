@@ -99,6 +99,7 @@ live reliability acceptance is still open; no 100% accuracy or FPS claim is made
 
 [Current release downloads](https://github.com/Bindles/bdo-vision/releases) ·
 [Prioritized tasks and honest status](docs/ACTIVE-TASKS.md) ·
+[30-day Kanban board and workflow](docs/KANBAN.md) ·
 [Native planning guide](docs/handbook/24-native-planning.md)
 
 **Crafting Intelligence** now has 990 real recipe variants across cooking, alchemy, processing and imperial packing, 105 substitution groups, mastery models, rare/optional extra outputs, shared-inventory queues, recursive buy/make trees, tax, weight/EXP, market-volume filters and lazy profit graphs. One shared engine supplies the legacy summary and linked native session costs. **CP cash comparisons now use market material exchanges by default**; missing prices are unpriced, and leftovers stay in inventory. [Try the dated market-snapshot demo](demo/bdo-vision-crafting-demo.html), read the [reference coverage matrix](docs/CRAFTING-REFERENCE-MATRIX.md) and [developer guide](docs/handbook/22-crafting-platform.md), or open the [project paper](demo/bdo-vision-project-paper.html) / [editable Markdown](docs/PROJECT-PAPER.md).

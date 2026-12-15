@@ -18,7 +18,7 @@ browser planner remain the shipped UI, and the engine is not the release binary.
 | --- | --- |
 | `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, Market rows with region and unknown states, Fairy catalog, Gear builds and Workerman), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
 | `engine/crates/vision-ui/src/planner/gear_view.rs` | The pure Gear Studio page model: imported builds, active build, current/target slots, enhancement and unknown states. It never opens a profile or writes. |
-| `engine/crates/vision-ui/src/planner/workerman_view.rs` | Read-only Workerman page model, missing-value states, output rows and pure tests. It parses only the source snapshot. |
+| `engine/crates/vision-ui/src/planner/workerman_view.rs` | Read-only Workerman page model, missing-value states, output rows and pure tests. It builds typed rows from source job/model fields and formats them without file or network access. |
 | `engine/crates/vision-ui/src/planner_window.rs` | The Win32 window, GDI drawing, keyboard and mouse input, focus, scrolling and DPI changes. |
 | `engine/crates/vision-planners/src/profile.rs` | The shared read-only journal, Big Drops snapshot projection, grouped treasure totals and the in-memory snapshot cache. |
 | `engine/crates/vision-planners/src/fairy.rs` | Fairy catalog name matching, run receipts and the recorded treasure-family filter used by the desk. |
@@ -210,7 +210,8 @@ The **Imperial** rail entry shows both craft types from the shared
 the imported total CP from `planner-state.json`, exact item IDs from the local
 quote cache, and the bundled recipe and craft catalog. It builds one cooking and
 one alchemy ranking on the loader thread. No network request, OCR pass, timer,
-ledger write or catalog mutation happens.
+ledger write or catalog mutation happens. An unreadable planner-state file makes
+the page unavailable instead of silently ranking with missing CP.
 
 Total CP fixes the possible daily allowance at `CP ÷ 2` boxes. The rankings use
 that whole run, and the table shows each value per box. Without an imported CP,
@@ -394,8 +395,13 @@ never downloads it. A missing, oversized, unreadable or invalid cache shows
 **Workerman cache unavailable** and tells the user to refresh the reference in
 Python. It never shows an empty job list as if the reference were valid.
 
-Each job is modeled with `vision_planners::workerman::model_job` from the
-imported `planner-state.json` CP plan and exact cached quotes. The table lists
+Each job is modeled with the shared Workerman rules from the imported
+`planner-state.json` CP plan and exact cached quotes. One refresh builds the
+quote index and CP completion plan once, uses the compact job summary and skips
+the bridge's unused 25-point payback timeline; the bridge keeps `model_job` for
+its full graph response. Both paths share one typed modeled-job builder, so the
+summary values cannot drift from the bridge values. If the CP plan cannot be
+modeled, the summary CP and target stay unknown beside the row errors. The table lists
 the job name, town, connection CP and modeled net per day. The detail rail shows
 distance, workload, cycle minutes, cycles per day, gross/net/effective income,
 required CP, minimum target, whole-job eligibility, investment, payback and each
@@ -482,8 +488,9 @@ connection, writes the profile, creates a ledger, captures pixels or uses OCR.
   monitor work area. If the DPI-scaled design does not fit there, the whole
   design scales down until it fits; fonts are rebuilt when that scale changes.
 - **Wheel:** a 120-unit wheel step scrolls three rows, or three detail lines
-  over the Imperial ingredient, Fairy part/find or Gear slot rail. Fractional trackpad and
-  precision-wheel steps are collected until they make one full step.
+  over the Imperial ingredient, Fairy part/find, Gear slot or Workerman detail
+  rail. Fractional trackpad and precision-wheel steps are collected until they
+  make one full step.
 - **Work:** the message loop never reads SQLite, `planner-state.json` or OCR.
   One background loader runs a read-only source at a time; F5 is ignored while
   a read is in flight. A separate live-quote worker can run at the same time.
@@ -518,8 +525,9 @@ Fairy tests parse array and object parts, skip unnamed parts, reject an empty or
 nameless catalog, keep positive finds only, and check the seven-entry navigation
 and its last-view clamp. Gear tests cover imported builds, active fallback,
 missing sheet values, invalid items, missing/invalid imports and slot labels.
-Workerman tests parse known values, keep missing values unknown, preserve an
-unavailable message and keep the default page loading.
+Workerman page tests build known values and outputs, keep missing values and
+model errors unknown, preserve an unavailable message and keep the default page
+loading. Window tests check that detail scroll offsets clamp at both ends.
 Big Drops tests cover the heat baseline, burst fallback, unmeasured trophy,
 unknown pace, sparse runs and the full snapshot mapping. Source tests build a
 real SQLite profile with three prior runs, two current events and a saved
@@ -551,8 +559,12 @@ end-to-end test runs `vision import-state` on a browser export, then builds the
 CP page and checks the example flag, target, counts and unknown prices. Import
 tests cover combined, gear and crafting files, malformed values, the dry run and
 the no-ledger guarantee. Workerman source tests cover a cached reference with an
-imported CP plan, a missing cache, a missing CP plan and an invalid cache; they
-also check that no ledger is created.
+imported CP plan, a missing cache, a missing CP plan, an unreadable planner
+state, an invalid CP plan and an invalid cache; they also
+check that no ledger is created. The pure Workerman tests compare the compact
+summary path with the full bridge model; page tests cover typed rows, missing
+values, model errors and the unavailable state, and window tests check detail
+scroll clamping.
 
 The Windows smoke tests open the window on a disposable profile, find the
 window by the child process ID, and verify a clean stop. The window's column

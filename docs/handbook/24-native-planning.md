@@ -47,7 +47,7 @@ payout, daily totals, recipe/ingredient breakdowns and lazy advanced profit grap
 Native current CP shares the CP Info field; it must not use the future target CP.
 The browser has the same Guru filter and independent saved browser-origin state.
 
-The Rust `vision planner` now has a read-only Imperial page on the same rules.
+The Rust `vision planner` has a native Imperial page on the same rules, with local in-memory filters.
 It shows both craft types, a 0–3,000 mastery field, the Guru-only filter, four
 buy/craft and in-stock recommendations, the full ranking table with explicit
 **BUY PROFIT** and **CRAFT PROFIT** headers and unknown stock and price states,
@@ -88,11 +88,15 @@ failure. The lower detail list scrolls at the minimum height. It never writes
 the Fairy vault or claims ownership. The native **Gear Studio** page reads the
 imported `vision-gear-v1` builds from `planner-state.json` and shows the active
 build, current and target slots, enhancement and the sheet AP/AAP/DP; missing
-state, builds, slots and invalid items stay explicit unknown states. It writes
-nothing. The native **Workerman** page reads the cached public reference, the
-imported CP plan and exact cached quotes, and shows modeled net per day, target,
-payback and output yields; missing cache, CP, quote or income stays unknown and
-it never downloads or writes. See [the native planner contract](37-native-planner.md).
+state, builds, slots and invalid items stay explicit unknown states; any invalid
+build makes the page unavailable. It writes nothing. The native **Workerman**
+page reads the cached public reference, the imported CP plan and exact cached
+quotes, and shows modeled net per day, target, payback and output yields; missing
+cache, CP, quote, unreadable state or income stays explicit unknown or
+unavailable, and it never downloads or writes. Long output lists scroll in the
+detail rail. The native loader builds the quote index and CP completion plan
+once per refresh, uses the compact job summary and skips the unused payback
+timeline. See [the native planner contract](37-native-planner.md).
 
 Buy stock must cover all required meals/elixirs. Craft stock reconsiders recipe
 variants/substitutions and verifies each aggregated input quantity. An actual

@@ -95,7 +95,7 @@ It runs with `python dev.py bench`.
 - New focused regressions cover analytics, report privacy/atomic writes, palette
   ranking and UI, performance windows, and Command Center app wiring.
 - Existing workspace navigation and UI smoke tests pass with the new tab.
-- `python dev.py check` passes **585 tests** with 0 failed modules.
+- `python dev.py check` passed **585 tests** with 0 failed modules at the 3.0.1 release; later releases report their own totals in the current test output.
 - A Windows one-directory package was built at
   `dist/BDO-Vision-3.0.1-Windows.zip` (24 MB, 142 entries) with a
   `release-manifest.json` and SHA-256 sidecar. It contains no profile data and

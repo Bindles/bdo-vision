@@ -9,8 +9,8 @@ use crate::UiError;
 use crate::planner::{
     CP_PRESETS, CpCount, CpDetailLayout, CpField, CpFormLayout, CpPage, FocusArea, ImperialKind,
     ImperialOption, ImperialPage, ImperialSort, MarketPage, PageState, PlannerLayout, PlannerModel,
-    PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count, format_cp,
-    format_heat_note, format_market_detail_time, format_market_time, format_mixed_plan,
+    PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, WorkermanRow, format_count,
+    format_cp, format_heat_note, format_market_detail_time, format_market_time, format_mixed_plan,
     format_money, format_observed, format_payback, format_profit, format_recorded, format_route,
     format_silver, slot_label,
 };
@@ -263,20 +263,12 @@ impl PlannerApp {
         let Some(row) = page.selected_row(self.model.selected) else {
             return 0;
         };
-        let lines = 10
-            + usize::from(row.outputs.is_empty())
-            + row.outputs.len()
-            + usize::from(row.error.is_some() || !row.status.is_empty())
-            + usize::from(page.note.is_some());
-        let scale = self.render_scale;
-        let line_height = 17.0 * scale;
-        let body_y = layout.detail.y + 84.0 * scale;
-        let mut visible =
-            (((layout.detail.bottom() - body_y).max(0.0)) / line_height).floor() as usize;
-        if lines > visible {
-            visible = visible.saturating_sub(1);
-        }
-        lines.saturating_sub(visible)
+        let body_height = (layout.detail.height - 84.0 * self.render_scale).max(0.0);
+        workerman_detail_max_scroll_for(
+            body_height,
+            workerman_detail_line_count(row, page.note.is_some()),
+            self.render_scale,
+        )
     }
 
     fn start_refresh(&mut self, force: bool) {
@@ -4977,29 +4969,25 @@ impl PlannerApp {
                         if matches!(self.model.page(), PlannerPage::Imperial(_))
                             && layout.detail.contains(point.x as f32, point.y as f32)
                         {
-                            let max = self.imperial_detail_max_scroll(&layout) as isize;
+                            let max = self.imperial_detail_max_scroll(&layout);
                             self.imperial_detail_scroll =
-                                (self.imperial_detail_scroll as isize - steps as isize)
-                                    .clamp(0, max) as usize;
+                                detail_scroll_offset(self.imperial_detail_scroll, steps, max);
                         } else if matches!(self.model.page(), PlannerPage::Fairy(_))
                             && layout.detail.contains(point.x as f32, point.y as f32)
                         {
                             self.fairy_detail_scroll =
-                                (self.fairy_detail_scroll as isize - steps as isize).clamp(0, 128)
-                                    as usize;
+                                detail_scroll_offset(self.fairy_detail_scroll, steps, 128);
                         } else if matches!(self.model.page(), PlannerPage::Gear(_))
                             && layout.detail.contains(point.x as f32, point.y as f32)
                         {
                             self.gear_detail_scroll =
-                                (self.gear_detail_scroll as isize - steps as isize).clamp(0, 22)
-                                    as usize;
+                                detail_scroll_offset(self.gear_detail_scroll, steps, 22);
                         } else if matches!(self.model.page(), PlannerPage::Workerman(_))
                             && layout.detail.contains(point.x as f32, point.y as f32)
                         {
-                            let max = self.workerman_detail_max_scroll(&layout) as isize;
+                            let max = self.workerman_detail_max_scroll(&layout);
                             self.workerman_detail_scroll =
-                                (self.workerman_detail_scroll as isize - steps as isize)
-                                    .clamp(0, max) as usize;
+                                detail_scroll_offset(self.workerman_detail_scroll, steps, max);
                         } else {
                             self.model
                                 .scroll_by(-(steps as isize) * 3, layout.visible_rows());
@@ -5769,6 +5757,26 @@ fn category_color(category: &str) -> COLORREF {
     }
 }
 
+fn detail_scroll_offset(current: usize, steps: i16, max: usize) -> usize {
+    (current as isize - steps as isize).clamp(0, max as isize) as usize
+}
+
+fn workerman_detail_line_count(row: &WorkermanRow, has_note: bool) -> usize {
+    10 + usize::from(row.outputs.is_empty())
+        + row.outputs.len()
+        + usize::from(row.error.is_some() || !row.status.is_empty())
+        + usize::from(has_note)
+}
+
+fn workerman_detail_max_scroll_for(body_height: f32, lines: usize, scale: f32) -> usize {
+    let line_height = (17.0 * scale).max(f32::EPSILON);
+    let mut visible = (body_height.max(0.0) / line_height).floor() as usize;
+    if lines > visible {
+        visible = visible.saturating_sub(1);
+    }
+    lines.saturating_sub(visible)
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     message: u32,
@@ -5790,10 +5798,12 @@ unsafe extern "system" fn wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_rect, fairy_table_columns, imperial_table_columns, imperial_table_headers,
-        market_table_columns, table_columns,
+        clamp_rect, detail_scroll_offset, fairy_table_columns, imperial_table_columns,
+        imperial_table_headers, market_table_columns, table_columns, workerman_detail_line_count,
+        workerman_detail_max_scroll_for,
     };
-    use crate::planner::{PlannerLayout, PlannerSection};
+    use crate::planner::{PlannerLayout, PlannerSection, WorkermanRow};
+    use serde_json::json;
     use windows::Win32::Foundation::RECT;
 
     #[test]
@@ -5899,6 +5909,31 @@ mod tests {
             assert!(last.bottom() < layout.nav.bottom());
             assert!(last.right() <= layout.nav.right());
         }
+    }
+
+    #[test]
+    fn detail_scroll_steps_clamp_at_both_ends() {
+        assert_eq!(detail_scroll_offset(0, 1, 10), 0);
+        assert_eq!(detail_scroll_offset(0, -1, 10), 1);
+        assert_eq!(detail_scroll_offset(10, -1, 10), 10);
+        assert_eq!(detail_scroll_offset(10, 1, 10), 9);
+        assert_eq!(detail_scroll_offset(5, 2, 10), 3);
+        assert_eq!(detail_scroll_offset(5, -2, 10), 7);
+        assert_eq!(detail_scroll_offset(5, 1, 0), 0);
+    }
+
+    #[test]
+    fn workerman_detail_scroll_counts_outputs_and_reserves_a_hint_line() {
+        let row = WorkermanRow::from_model(
+            &json!({"id": "1", "name": "Job"}),
+            None,
+            Some("model failed".to_owned()),
+        );
+        assert_eq!(workerman_detail_line_count(&row, false), 12);
+        assert_eq!(workerman_detail_line_count(&row, true), 13);
+        assert_eq!(workerman_detail_max_scroll_for(100.0, 13, 1.0), 9);
+        assert_eq!(workerman_detail_max_scroll_for(100.0, 13, 2.0), 12);
+        assert_eq!(workerman_detail_max_scroll_for(1000.0, 13, 1.0), 0);
     }
 
     #[test]
