@@ -12,7 +12,7 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   frames and peak private memory, with one-object `--json` output.
 - [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
   frames and memory before and after the first inference.
-- [x] Engine 0.2.0; 465 Rust tests passed with 0 failed modules and 8 ignored
+- [x] Engine 0.2.0; 471 Rust tests passed with 0 failed modules and 8 ignored
   local-asset/desktop tests; clippy is clean with warnings denied; `--rows` is bounded to
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
@@ -36,7 +36,7 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
   import.
   Shell hotkeys are configurable with per-action fallback. Workspace gate:
-  465 Rust tests passed, 8 ignored local-asset/desktop tests.
+  471 Rust tests passed, 8 ignored local-asset/desktop tests.
 - [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
   navigation, table, detail rail, focus/DPI handling and a bounded loader
   thread. Its first view is a read-only Big Drops journal from the shared
@@ -48,7 +48,8 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   accepts a raw key map, a gear build backup and a crafting-plans export, then
   writes a bounded, atomic `<profile>/planner-state.json`. It never opens the
   ledger; malformed values stay absent and an empty import writes nothing. The
-  native CP view reads this file; the other native views remain open.
+  native CP, Imperial and Gear views consume this file; the remaining native
+  views remain open.
 - [x] P7 native CP consumer view: the **CP Intelligence** rail entry in
   `vision planner` reads `<profile>/planner-state.json` on the loader thread. It
   shows the imported CP, progress, target and byproduct counts. A missing count,
@@ -180,12 +181,23 @@ filters survive while prices stay unknown. The table,
   cards and selected-box rail were reviewed at 1120 × 720 with synthetic cached
   quotes. Live BDO, other DPI sizes and an actual in-game delivery count were
   not reviewed; the Python daily-total verification remains separate.
+- [x] P7-9 native Gear Studio page: the **Gear Studio** rail entry in
+  `vision planner` reads the imported `vision-gear-v1` state from
+  `<profile>/planner-state.json` on the loader thread. It shows builds, the
+  active build, current and target slots, enhancement, Caphras and the sheet
+  AP/AAP/DP. Missing state, empty builds, missing slots and invalid items stay
+  explicit unknown/unavailable states, never zero or a starter build. It opens
+  no ledger, quote cache, network connection or OCR reader and writes nothing.
+  Pure tests cover parsing, active fallback, unknown sheet values and invalid
+  items; a disposable-profile window test switches to Gear with real key
+  messages and checks the trace and that no ledger was created. The view was not
+  visually reviewed; other DPI sizes remain unreviewed.
 - [x] Reader wall time: the two CP HUD passes and the two focused gear crops
   run side by side; the tooltip sweep recognizes up to four frames at once,
   bounded by core count. A synthetic CP pair measured 0.269 → 0.160 s (−40 %).
   Inputs, pass order, agreement and merge rules are unchanged.
 - [x] One flag table now feeds every CLI family (15 families; 41 CLI unit
-  tests, 465 workspace tests passed, 8 ignored).
+  tests, 471 workspace tests passed, 8 ignored).
 - [ ] A 6× row gain over this engine is not reachable with the pinned model: the
   ONNX graph alone is 5.3–5.7 ms/row (P0). It needs a smaller or quantized model
   and a new accuracy gate; dynamic int8 changed decoded text and failed batch

@@ -12,7 +12,7 @@ use crate::planner::{
     PlannerOptions, PlannerPage, PlannerSection, PlannerSource, Rect, format_count, format_cp,
     format_heat_note, format_market_detail_time, format_market_time, format_mixed_plan,
     format_money, format_observed, format_payback, format_profit, format_recorded, format_route,
-    format_silver,
+    format_silver, slot_label,
 };
 use std::mem::size_of;
 use std::sync::Arc;
@@ -138,6 +138,7 @@ pub fn run(source: Arc<dyn PlannerSource>, options: PlannerOptions) -> Result<()
         wheel_remainder: 0,
         imperial_detail_scroll: 0,
         fairy_detail_scroll: 0,
+        gear_detail_scroll: 0,
     };
     unsafe {
         SetWindowLongPtrW(window, GWLP_USERDATA, &mut app as *mut PlannerApp as isize);
@@ -180,6 +181,7 @@ struct PlannerApp {
     wheel_remainder: i16,
     imperial_detail_scroll: usize,
     fairy_detail_scroll: usize,
+    gear_detail_scroll: usize,
 }
 
 impl PlannerApp {
@@ -283,6 +285,9 @@ impl PlannerApp {
                     PlannerSection::Fairy => source
                         .fairy()
                         .map(|page| PlannerPage::Fairy(Box::new(page))),
+                    PlannerSection::Gear => source
+                        .gear()
+                        .map(|page| PlannerPage::Gear(Box::new(page))),
                 };
                 let _ = sender.send((section, page));
             }) {
@@ -391,6 +396,7 @@ impl PlannerApp {
         self.model.cancel_imperial_edit();
         self.imperial_detail_scroll = 0;
         self.fairy_detail_scroll = 0;
+        self.gear_detail_scroll = 0;
         self.model.select_section(section);
         self.receiver = None;
         self.start_refresh(true);
@@ -432,6 +438,9 @@ impl PlannerApp {
                 if section == self.model.section {
                     if section == PlannerSection::Fairy {
                         self.fairy_detail_scroll = 0;
+                    }
+                    if section == PlannerSection::Gear {
+                        self.gear_detail_scroll = 0;
                     }
                     if section == PlannerSection::Imperial
                         && self.model.focus == FocusArea::ImperialMastery
@@ -659,7 +668,7 @@ impl PlannerApp {
                 painter.frame(item, COLOR_FOCUS);
             }
         }
-        let last_item = layout.nav_item(PlannerSection::Fairy);
+        let last_item = layout.nav_item(PlannerSection::Gear);
         let hint_top = (layout.nav.bottom() - 112.0 * scale).max(last_item.bottom());
         painter.text(
             "LOCAL PREVIEW",
@@ -674,7 +683,7 @@ impl PlannerApp {
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         painter.text(
-            "Big Drops reads the ledger.\nCP, Imperial and Market stay\nlocal. Fairy reads the catalog\nand recorded treasure finds.",
+            "Big Drops reads the ledger.\nCP, Imperial and Market stay\nlocal. Fairy reads the catalog.\nGear reads the imported builds.",
             Rect::new(
                 layout.nav.x + 20.0 * scale,
                 hint_top + 22.0 * scale,
@@ -751,6 +760,19 @@ impl PlannerApp {
                 match page.state {
                     PageState::Unavailable(_) => "CATALOG UNAVAILABLE".to_owned(),
                     _ => "READ-ONLY CATALOG".to_owned(),
+                },
+                if page.state.is_ready() {
+                    COLOR_TEAL
+                } else {
+                    COLOR_GOLD
+                },
+            ),
+            PlannerPage::Gear(page) => (
+                "Gear Studio",
+                "Imported builds, current and target slots. Read-only; no profile write.",
+                match page.state {
+                    PageState::Unavailable(_) => "GEAR UNAVAILABLE".to_owned(),
+                    _ => "READ-ONLY IMPORT".to_owned(),
                 },
                 if page.state.is_ready() {
                     COLOR_TEAL
@@ -1103,6 +1125,22 @@ impl PlannerApp {
                     } else {
                         format_count(Some(page.recorded_units()))
                     },
+                ),
+            ],
+            PlannerPage::Gear(page) => [
+                (
+                    "BUILDS".to_owned(),
+                    format_count(Some(page.builds.len() as i64)),
+                ),
+                (
+                    "ACTIVE".to_owned(),
+                    page.active_build()
+                        .map(|build| build.name.clone())
+                        .unwrap_or_else(|| "—".to_owned()),
+                ),
+                (
+                    "SLOTS".to_owned(),
+                    format_count(Some(page.slot_count() as i64)),
                 ),
             ],
             PlannerPage::Imperial(_) | PlannerPage::Market(_) => {
@@ -1529,6 +1567,10 @@ impl PlannerApp {
             self.paint_fairy_table(painter, layout);
             return;
         }
+        if matches!(self.model.page(), PlannerPage::Gear(_)) {
+            self.paint_gear_table(painter, layout);
+            return;
+        }
         let Some(page) = self.model.big_drops() else {
             return;
         };
@@ -1732,6 +1774,10 @@ impl PlannerApp {
         }
         if matches!(self.model.page(), PlannerPage::Fairy(_)) {
             self.paint_fairy_detail(painter, layout);
+            return;
+        }
+        if matches!(self.model.page(), PlannerPage::Gear(_)) {
+            self.paint_gear_detail(painter, layout);
             return;
         }
         let scale = self.render_scale;
@@ -1948,6 +1994,368 @@ impl PlannerApp {
             painter.text(
                 "Measured runs only · no global drop odds.",
                 Rect::new(x, rarity_top + 78.0 * scale, width, 14.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
+    /// Imported gear builds. The table is a build list; the detail rail shows
+    /// the selected build's current and target slots. No row is a profile write.
+    fn paint_gear_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(page) = self.model.gear() else {
+            return;
+        };
+        let scale = self.render_scale;
+        painter.fill(layout.table, COLOR_PANEL);
+        painter.fill(layout.table_header, COLOR_PANEL_ALT);
+        painter.fill(
+            Rect::new(
+                layout.table.x,
+                layout.table_header.bottom() - 1.0 * scale,
+                layout.table.width,
+                1.0 * scale,
+            ),
+            COLOR_LINE,
+        );
+        let columns = table_columns(layout.table.x, layout.table.width);
+        for (label, column, flags) in [
+            ("BUILD", columns[0], DT_LEFT),
+            ("CHARACTER", columns[1], DT_LEFT),
+            ("CURRENT", columns[2], DT_RIGHT),
+            ("TARGET", columns[3], DT_RIGHT),
+        ] {
+            painter.text(
+                label,
+                Rect::new(
+                    column.0 + 10.0 * scale,
+                    layout.table_header.y,
+                    (column.1 - 20.0 * scale).max(0.0),
+                    layout.table_header.height,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        match &page.state {
+            PageState::Loading => {
+                painter.text(
+                    "Reading imported gear state…",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y,
+                        (layout.table.width - 28.0 * scale).max(0.0),
+                        layout.table_rows.height,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                return;
+            }
+            PageState::Unavailable(message) => {
+                painter.text(
+                    "Gear Studio unavailable",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 16.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        24.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    message,
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 44.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        (layout.table_rows.height - 56.0 * scale).max(0.0),
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready if page.builds.is_empty() => {
+                painter.text(
+                    "No imported builds.",
+                    Rect::new(
+                        layout.table.x + 14.0 * scale,
+                        layout.table_rows.y + 18.0 * scale,
+                        layout.table.width - 28.0 * scale,
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                return;
+            }
+            PageState::Ready => {}
+        }
+        let visible = layout.visible_rows();
+        let first = self.model.offset.min(page.builds.len());
+        let count = visible.min(page.builds.len().saturating_sub(first));
+        for slot in 0..count {
+            let index = first + slot;
+            let build = &page.builds[index];
+            let top = layout.table_rows.y + slot as f32 * layout.row_height;
+            let row_rect = Rect::new(
+                layout.table_rows.x,
+                top,
+                layout.table_rows.width,
+                layout.row_height,
+            );
+            if self.model.selected == Some(index) {
+                painter.fill(row_rect, COLOR_SELECTED);
+                painter.fill(
+                    Rect::new(row_rect.x, row_rect.y, 2.0 * scale, row_rect.height),
+                    COLOR_ACCENT,
+                );
+            }
+            painter.fill(
+                Rect::new(row_rect.x, row_rect.bottom() - 1.0, row_rect.width, 1.0),
+                COLOR_LINE,
+            );
+            let text_top = row_rect.y + (layout.row_height - 18.0 * scale) / 2.0;
+            let active = page.active.as_deref() == Some(build.id.as_str());
+            let name = if active {
+                format!("{} · ACTIVE", build.name)
+            } else {
+                build.name.clone()
+            };
+            let cells = [
+                (name.as_str(), columns[0], DT_LEFT, COLOR_TEXT),
+                (
+                    if build.character.is_empty() {
+                        "—"
+                    } else {
+                        build.character.as_str()
+                    },
+                    columns[1],
+                    DT_LEFT,
+                    COLOR_MUTED,
+                ),
+                (
+                    &format_count(Some(build.current.len() as i64)),
+                    columns[2],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+                (
+                    &format_count(Some(build.target.len() as i64)),
+                    columns[3],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+            ];
+            for (text, column, flags, color) in cells {
+                painter.text(
+                    text,
+                    Rect::new(
+                        column.0 + 10.0 * scale,
+                        text_top,
+                        (column.1 - 20.0 * scale).max(0.0),
+                        18.0 * scale,
+                    ),
+                    color,
+                    painter.fonts.small,
+                    flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        if self.has_focus && self.model.focus == FocusArea::Rows {
+            painter.frame(layout.table_rows, COLOR_FOCUS);
+        }
+        if page.builds.len() > visible {
+            let track = Rect::new(
+                layout.table.right() - 6.0 * scale,
+                layout.table_rows.y + 4.0 * scale,
+                3.0 * scale,
+                (layout.table_rows.height - 8.0 * scale).max(1.0),
+            );
+            painter.fill(track, COLOR_LINE);
+            let thumb_height = (track.height * visible as f32 / page.builds.len() as f32)
+                .max(24.0 * scale)
+                .min(track.height);
+            let max_offset = page.builds.len().saturating_sub(visible).max(1);
+            let thumb_y = track.y
+                + (track.height - thumb_height) * self.model.offset as f32 / max_offset as f32;
+            painter.fill(
+                Rect::new(track.x, thumb_y, track.width, thumb_height),
+                COLOR_ACCENT,
+            );
+        }
+    }
+
+    fn paint_gear_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(page) = self.model.gear() else {
+            return;
+        };
+        let scale = self.render_scale;
+        painter.fill(layout.detail, COLOR_PANEL);
+        painter.fill(
+            Rect::new(
+                layout.detail.x,
+                layout.detail.y,
+                3.0 * scale,
+                layout.detail.height,
+            ),
+            COLOR_LINE,
+        );
+        painter.text(
+            "SELECTED BUILD",
+            Rect::new(
+                layout.detail.x + 16.0 * scale,
+                layout.detail.y + 14.0 * scale,
+                layout.detail.width - 32.0 * scale,
+                16.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let Some(build) = page.selected_build(self.model.selected) else {
+            let hint = match page.state {
+                PageState::Loading => "Reading imported gear state…",
+                PageState::Unavailable(_) => "No imported gear builds.",
+                PageState::Ready => "Select a build to see its slots.",
+            };
+            painter.text(
+                hint,
+                Rect::new(
+                    layout.detail.x + 16.0 * scale,
+                    layout.detail.y + 42.0 * scale,
+                    layout.detail.width - 32.0 * scale,
+                    48.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.body,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+            return;
+        };
+        let x = layout.detail.x + 16.0 * scale;
+        let width = layout.detail.width - 32.0 * scale;
+        painter.text(
+            &build.name,
+            Rect::new(x, layout.detail.y + 36.0 * scale, width, 24.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.body,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        let active = page.active.as_deref() == Some(build.id.as_str());
+        let meta = if build.character.is_empty() {
+            if active {
+                "ACTIVE · no character label".to_owned()
+            } else {
+                "No character label".to_owned()
+            }
+        } else if active {
+            format!("ACTIVE · {}", build.character)
+        } else {
+            build.character.clone()
+        };
+        painter.text(
+            &meta,
+            Rect::new(x, layout.detail.y + 62.0 * scale, width, 16.0 * scale),
+            if active { COLOR_TEAL } else { COLOR_MUTED },
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.fill(
+            Rect::new(x, layout.detail.y + 84.0 * scale, width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        let sheet = format!(
+            "AP {}  ·  AAP {}  ·  DP {}",
+            format_count(build.ap),
+            format_count(build.aap),
+            format_count(build.dp)
+        );
+        painter.text(
+            &sheet,
+            Rect::new(x, layout.detail.y + 92.0 * scale, width, 16.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        let budget = build
+            .budget
+            .map(|value| format!("Budget {} silver", format_silver(Some(value))))
+            .unwrap_or_else(|| "Budget unknown".to_owned());
+        painter.text(
+            &budget,
+            Rect::new(x, layout.detail.y + 110.0 * scale, width, 16.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.fill(
+            Rect::new(x, layout.detail.y + 132.0 * scale, width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        let slots = build.slots();
+        let line_height = 18.0 * scale;
+        let list_top = layout.detail.y + 140.0 * scale;
+        let visible = ((layout.detail.bottom() - list_top) / line_height)
+            .floor()
+            .max(0.0) as usize;
+        let max_scroll = slots.len().saturating_sub(visible);
+        let scroll = self.gear_detail_scroll.min(max_scroll);
+        if slots.is_empty() {
+            painter.text(
+                "No imported slots for this build.",
+                Rect::new(x, list_top, width, 32.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+            return;
+        }
+        for (offset, (slot, current, target)) in slots.iter().skip(scroll).take(visible).enumerate() {
+            let y = list_top + offset as f32 * line_height;
+            painter.text(
+                slot_label(slot),
+                Rect::new(x, y, 82.0 * scale, 16.0 * scale),
+                COLOR_MUTED,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            let current = current
+                .map(|item| item.label())
+                .unwrap_or_else(|| "—".to_owned());
+            let target = target
+                .map(|item| item.label())
+                .unwrap_or_else(|| "—".to_owned());
+            painter.text(
+                &format!("{current}  →  {target}"),
+                Rect::new(
+                    x + 82.0 * scale,
+                    y,
+                    (width - 82.0 * scale).max(0.0),
+                    16.0 * scale,
+                ),
+                if current == target { COLOR_TEXT } else { COLOR_TEAL },
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        if max_scroll > 0 {
+            painter.text(
+                &format!("{} / {} slots · wheel to scroll", scroll + 1, slots.len()),
+                Rect::new(
+                    x,
+                    layout.detail.bottom() - 18.0 * scale,
+                    width,
+                    14.0 * scale,
+                ),
                 COLOR_MUTED,
                 painter.fonts.small,
                 DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
@@ -3778,6 +4186,11 @@ impl PlannerApp {
                     .clone()
                     .unwrap_or_else(|| page.basis.clone()),
             },
+            PlannerPage::Gear(page) => match &page.state {
+                PageState::Loading => "Reading imported gear state…".to_owned(),
+                PageState::Unavailable(_) => "Gear Studio unavailable — F5 retries".to_owned(),
+                PageState::Ready => page.basis.clone(),
+            },
         };
         painter.text(
             &left,
@@ -3803,6 +4216,9 @@ impl PlannerApp {
             }
             FocusArea::Rows if self.model.section == PlannerSection::Fairy => {
                 "↑↓ select  ·  wheel detail  ·  F5 refresh  ·  Esc close"
+            }
+            FocusArea::Rows if self.model.section == PlannerSection::Gear => {
+                "↑↓ select  ·  wheel slots  ·  F5 refresh  ·  Esc close"
             }
             FocusArea::Rows => "F5 refresh  ·  ↑↓ select  ·  Tab focus  ·  Esc close",
         };
@@ -3853,6 +4269,7 @@ impl PlannerApp {
             WM_SIZE => {
                 self.imperial_detail_scroll = 0;
                 self.fairy_detail_scroll = 0;
+                self.gear_detail_scroll = 0;
                 let _ = self.refit(false);
                 unsafe {
                     let _ = InvalidateRect(Some(self.window), None, false);
@@ -3953,6 +4370,7 @@ impl PlannerApp {
                     if filters_changed {
                         self.imperial_detail_scroll = 0;
                         self.fairy_detail_scroll = 0;
+                        self.gear_detail_scroll = 0;
                         self.model.remember_imperial_filters();
                         self.model.focus = FocusArea::Rows;
                     }
@@ -3974,6 +4392,7 @@ impl PlannerApp {
                     {
                         self.imperial_detail_scroll = 0;
                         self.fairy_detail_scroll = 0;
+                        self.gear_detail_scroll = 0;
                         self.model.select(index);
                         self.model.focus = FocusArea::Rows;
                         self.model.ensure_visible(layout.visible_rows());
@@ -4031,6 +4450,12 @@ impl PlannerApp {
                             self.fairy_detail_scroll =
                                 (self.fairy_detail_scroll as isize - steps as isize).clamp(0, 128)
                                     as usize;
+                        } else if matches!(self.model.page(), PlannerPage::Gear(_))
+                            && layout.detail.contains(point.x as f32, point.y as f32)
+                        {
+                            self.gear_detail_scroll =
+                                (self.gear_detail_scroll as isize - steps as isize).clamp(0, 22)
+                                    as usize;
                         } else {
                             self.model
                                 .scroll_by(-(steps as isize) * 3, layout.visible_rows());
@@ -4046,6 +4471,7 @@ impl PlannerApp {
                 let key = wparam.0 as u16;
                 self.imperial_detail_scroll = 0;
                 self.fairy_detail_scroll = 0;
+                self.gear_detail_scroll = 0;
                 if self.model.focus == FocusArea::ImperialMastery {
                     let digit = digit_value(key);
                     let mut trace = false;
@@ -4263,7 +4689,7 @@ impl PlannerApp {
                     k if k == VK_HOME.0 && navigation => {
                         self.switch_section(PlannerSection::BigDrops)
                     }
-                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Fairy),
+                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Gear),
                     k if k == VK_HOME.0 => self.model.select_first(),
                     k if k == VK_END.0 => self.model.select_last(),
                     k if k == VK_PRIOR.0 => self.model.move_selection(-(visible.max(1) as isize)),
@@ -4897,7 +5323,7 @@ mod tests {
     }
 
     #[test]
-    fn fairy_columns_and_the_fifth_nav_item_fit_at_the_minimum() {
+    fn fairy_columns_and_the_sixth_nav_item_fit_at_the_minimum() {
         for (width, height) in [(1024.0, 700.0), (1920.0, 1080.0)] {
             let layout = PlannerLayout::for_size(width, height, 1.0);
             let columns = fairy_table_columns(layout.table.x, layout.table.width);
@@ -4917,7 +5343,7 @@ mod tests {
                 (columns[2].0 + columns[2].1 - layout.table.right()).abs() < 0.001,
                 "Fairy columns must end at the table edge"
             );
-            let last = layout.nav_item(PlannerSection::Fairy);
+            let last = layout.nav_item(PlannerSection::Gear);
             assert!(last.height > 0.0);
             assert!(last.bottom() < layout.nav.bottom());
             assert!(last.right() <= layout.nav.right());

@@ -85,7 +85,11 @@ treasure's rarity and part count; the detail rail separates the source parts
 from the recorded findings. A missing ledger still shows the catalog and says
 that finds are empty; an unreadable ledger keeps the catalog and names the read
 failure. The lower detail list scrolls at the minimum height. It never writes
-the Fairy vault or claims ownership. See [the native planner contract](37-native-planner.md).
+the Fairy vault or claims ownership. The native **Gear Studio** page reads the
+imported `vision-gear-v1` builds from `planner-state.json` and shows the active
+build, current and target slots, enhancement and the sheet AP/AAP/DP; missing
+state, builds, slots and invalid items stay explicit unknown states. It writes
+nothing. See [the native planner contract](37-native-planner.md).
 
 Buy stock must cover all required meals/elixirs. Craft stock reconsiders recipe
 variants/substitutions and verifies each aggregated input quantity. An actual

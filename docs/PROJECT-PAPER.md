@@ -383,7 +383,7 @@ security, JavaScript and handbook checks. Its extracted Windows package passed t
 native-widget, bridge, history-integrity and synthetic-OCR checks. Later calculator
 work added further tests; exact current counts belong to the release's check report.
 
-The WP1 engine checkpoint passed 465 Rust tests with 8 ignored local-asset or
+The WP1 engine checkpoint passed 471 Rust tests with 8 ignored local-asset or
 desktop tests. The ignored desktop suite used a real WGC window named
 `BlackDesert64.exe`, PP-OCRv6, the evidence tracker and SQLite to write chat,
 item-log and rare-log rows, check exact ledger contents, refuse a second owner and

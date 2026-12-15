@@ -1,31 +1,33 @@
-# 37 · Native planner host, Big Drops, CP, Imperial, Market and Fairy views
+# 37 · Native planner host, Big Drops, CP, Imperial, Market, Fairy and Gear views
 
 `vision planner` opens the first native planner surface in the Rust engine. Its
 views are **Big Drops** (read-only), **CP Intelligence** (the imported plan,
 cached market quotes and local target and count inputs), **Imperial** (cached
 exact prices, buy/craft rankings and potential delivery totals), **Market**
 (region-scoped cached quotes with unknown-price states and an explicit cache
-reload) and **Fairy Codex** (the bundled treasure catalog plus accepted recorded
-treasure-family finds). It is a preview, not the production planner: the Python app and the
+reload), **Fairy Codex** (the bundled treasure catalog plus accepted recorded
+treasure-family finds) and **Gear Studio** (the imported browser builds with
+current and target slots). It is a preview, not the production planner: the Python app and the
 browser planner remain the shipped UI, and the engine is not the release binary.
 
 ## Ownership
 
 | Layer | Owns |
 | --- | --- |
-| `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, and Market rows with region and unknown states), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
+| `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, Market rows with region and unknown states, Fairy catalog and Gear builds), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
+| `engine/crates/vision-ui/src/planner/gear_view.rs` | The pure Gear Studio page model: imported builds, active build, current/target slots, enhancement and unknown states. It never opens a profile or writes. |
 | `engine/crates/vision-ui/src/planner_window.rs` | The Win32 window, GDI drawing, keyboard and mouse input, focus, scrolling and DPI changes. |
 | `engine/crates/vision-planners/src/profile.rs` | The shared read-only journal, Big Drops snapshot projection, grouped treasure totals and the in-memory snapshot cache. |
 | `engine/crates/vision-planners/src/fairy.rs` | Fairy catalog name matching, run receipts and the recorded treasure-family filter used by the desk. |
 | `engine/crates/vision-planners/src/browser_state.rs` | Sanitizes browser `localStorage` and the combined planner-state export. |
 | `engine/crates/vision-planners/src/native_state.rs` | The bounded, atomic `planner-state.json` reader and writer. |
-| `engine/crates/vision-cli/src/planner.rs` | Supplies all five pages to the host and owns the `vision planner` command; it reads `planner-state.json`, the cached market quote tables and grouped accepted loot for CP, Imperial, Market and Fairy. |
+| `engine/crates/vision-cli/src/planner.rs` | Supplies all six pages to the host and owns the `vision planner` command; it reads `planner-state.json`, the cached market quote tables and grouped accepted loot for CP, Imperial, Market, Fairy and Gear. |
 | `engine/crates/vision-cli/src/state_import.rs` | Owns `vision import-state` and its dry-run report. |
 
-The host shell is shared and has five page types today. A new native view needs
+The host shell is shared and has six page types today. A new native view needs
 a page type, a `PlannerSource` method, a layout region and a paint branch, not
 only a `PlannerSection` variant. The views are Big Drops, CP Intelligence,
-Imperial, Market and Fairy Codex. CP and Imperial input edits are page state; they are never
+Imperial, Market, Fairy Codex and Gear Studio. CP and Imperial input edits are page state; they are never
 a profile write. Market region browsing and cache reload are local page state
 and read only the existing cache. The explicit **REFRESH QUOTES** action is the
 one live path: it asks Arsha for the visible cached IDs and writes only the
@@ -90,8 +92,8 @@ reports without writing. `--json` prints one machine-readable report.
 
 An import with no usable key is an error and writes nothing. A file with more
 than 4 MiB is rejected before it is parsed. A missing state file is `None` for a
-view, and an unknown state schema is an error, not empty data. The CP view and
-the Imperial daily allowance consume this file; the other native views do not.
+view, and an unknown state schema is an error, not empty data. The CP, Imperial and Gear
+views consume this file; the other native views do not.
 
 ## CP view
 
@@ -360,12 +362,29 @@ The wheel does not change the selected treasure. F5 re-reads the ledger and
 catalog; the catalog itself is immutable. The source query creates no table and
 changes no row.
 
+## Gear view
+
+The **Gear Studio** rail entry reads the sanitized `gear` object from
+`<profile>/planner-state.json` on the loader thread. It shows the imported build
+list, the active build, current and target loadouts, slot names, item names,
+enhancement and Caphras when the import carries it. The sheet cards show AP, AAP
+and DP when present; a missing value stays `—`. The build list shows the current
+and target slot counts, and the selected-build rail scrolls through the slot
+pairs with the mouse wheel.
+
+A missing state file, missing gear key, empty build list or invalid build shows
+**Gear Studio unavailable**, not an empty build. A missing active id falls back
+to the first imported build. A missing slot stays `—`; an invalid item is skipped
+rather than shown as `+0`. The page never opens the ledger, a quote cache, a
+network connection or an OCR reader, and it never writes a profile or
+`planner-state.json`.
+
 ## Host contract
 
-- **Navigation:** five rail entries, **Big Drops**, **CP Intelligence**,
-  **Imperial**, **Market** and **Fairy Codex**. A click or Up/Down and Home/End
-  switch views while the rail has focus. The browser planner remains the path for
-  views that are not ported.
+- **Navigation:** six rail entries, **Big Drops**, **CP Intelligence**,
+  **Imperial**, **Market**, **Fairy Codex** and **Gear Studio**. A click or
+  Up/Down and Home/End switch views while the rail has focus. The browser
+  planner remains the path for views that are not ported.
 - **Table:** Big Drops is newest first, with three summary cards and a detail
   rail. The first card is heat with its score, short note and a 0–100 bar; the
   other two are lifetime events and units. A row shows its item, category,
@@ -388,7 +407,9 @@ changes no row.
   the detail rail shows identity, basis and source. NA/EU chips, a Reload cache
   button and a Refresh quotes button sit in the header. The Fairy table lists
   the treasure, rarity and part count; the detail rail separates catalog parts
-  from the recorded observation list.
+  from the recorded observation list. The Gear table lists each build,
+  character and current/target slot counts; the detail rail shows the sheet,
+  budget and current → target slot pairs.
 - **Unknown data:** a missing value shows `Unpriced`, a missing count shows `—`,
   and a missing time shows `Not captured`. A malformed journal is unavailable,
   not a smaller journal. A quote table that cannot be read leaves CP prices
@@ -403,7 +424,8 @@ changes no row.
   Market keeps an unknown price and an unknown stock distinct from zero, and a
   catalog item without a quote stays visible. Fairy keeps a missing ledger and
   an unreadable ledger distinct from an empty recorded-find list, and never
-  labels an observation as owned.
+  labels an observation as owned. Gear keeps a missing import, empty build list,
+  missing slot and invalid item distinct from a real zero or starter build.
 - **Keyboard:** Up/Down, Home/End, PageUp/PageDown, F5, Tab and Esc. When the
   rail has focus, Up/Down and Home/End switch views; otherwise they move the
   row selection. The focus ring shows only while the window has keyboard focus.
@@ -415,13 +437,14 @@ changes no row.
   buy/craft sort. On the Market table, N selects NA, E selects EU, R reloads
   the local cache and L refreshes live quotes. On the Fairy table, Home/End and
   Up/Down select a treasure; the mouse wheel over the detail rail scrolls its
-  part and recorded-find list.
+  part and recorded-find list. On the Gear table, Up/Down selects a build and
+  the mouse wheel over the detail rail scrolls its slot pairs.
 - **DPI:** per-monitor v2 awareness, an arrow cursor, and a minimum size of
   1024 × 700 logical pixels. The first window and the minimum are clamped to the
   monitor work area. If the DPI-scaled design does not fit there, the whole
   design scales down until it fits; fonts are rebuilt when that scale changes.
 - **Wheel:** a 120-unit wheel step scrolls three rows, or three detail lines
-  over the Imperial ingredient or Fairy part/find rail. Fractional trackpad and
+  over the Imperial ingredient, Fairy part/find or Gear slot rail. Fractional trackpad and
   precision-wheel steps are collected until they make one full step.
 - **Work:** the message loop never reads SQLite, `planner-state.json` or OCR.
   One background loader runs a read-only source at a time; F5 is ignored while
@@ -454,8 +477,9 @@ route quantities, the mixed whole-batch allocation, lowest-cash order, unknown
 stock and unpriced cash, the target payback state, selection, scrolling, the
 input draft and bounds, focus order, target presets and layout at scaled sizes.
 Fairy tests parse array and object parts, skip unnamed parts, reject an empty or
-nameless catalog, keep positive finds only, and check the five-entry navigation
-and its last-view clamp.
+nameless catalog, keep positive finds only, and check the six-entry navigation
+and its last-view clamp. Gear tests cover imported builds, active fallback,
+missing sheet values, invalid items, missing/invalid imports and slot labels.
 Big Drops tests cover the heat baseline, burst fallback, unmeasured trophy,
 unknown pace, sparse runs and the full snapshot mapping. Source tests build a
 real SQLite profile with three prior runs, two current events and a saved

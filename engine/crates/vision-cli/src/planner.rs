@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use vision_store::{Profile, ProfileLock};
 use vision_ui::planner::{
-    BigDropsPage, CpPage, CpProduct, CpQuote, FairyFind, FairyPage, ImperialPage, MarketPage,
-    PlannerOptions, PlannerSource,
+    BigDropsPage, CpPage, CpProduct, CpQuote, FairyFind, FairyPage, GearPage, ImperialPage,
+    MarketPage, PlannerOptions, PlannerSource,
 };
 
 /// The browser's default market sale retention. The native view has no quote
@@ -124,6 +124,25 @@ impl PlannerSource for ProfilePlanner {
     /// finds are accepted loot grouped by exact item and filtered through the
     /// shared Big Drops Treasure catalog. A missing or unreadable ledger leaves
     /// the finds empty with a visible note, never a zero that looks measured.
+    /// Read the imported `vision-gear-v1` builds. The state file is already
+    /// sanitized by `vision import-state`; this view re-parses only the shape it
+    /// displays and never opens the ledger or a quote cache.
+    fn gear(&self) -> std::result::Result<GearPage, String> {
+        let state = vision_planners::native_state::load(&self.root)
+            .map_err(|error| format!("planner state: {error}"))?;
+        let Some(state) = state else {
+            return Ok(GearPage::unavailable(
+                "No imported planner state. Export native state from Gear Studio, then run vision import-state.",
+            ));
+        };
+        let Some(gear) = state.get("gear") else {
+            return Ok(GearPage::unavailable(
+                "The imported state has no gear builds. Export native state from Gear Studio, then run vision import-state.",
+            ));
+        };
+        Ok(GearPage::from_gear(gear))
+    }
+
     fn fairy(&self) -> std::result::Result<FairyPage, String> {
         let (totals, note) = match vision_planners::profile::treasure_totals(&self.history) {
             Ok(Some(rows)) => {
@@ -379,7 +398,7 @@ pub fn run(args: PlannerArgs) -> Result<()> {
     let history = args.profile.ledger();
     let root = args.profile.root;
     println!(
-        "planner: local Big Drops, CP, Imperial, Market and Fairy views; Market live refresh is explicit"
+        "planner: local Big Drops, CP, Imperial, Market, Fairy and Gear views; Market live refresh is explicit"
     );
     if !history.is_file() {
         println!("planner: no ledger yet; the Big Drops view will show unavailable");

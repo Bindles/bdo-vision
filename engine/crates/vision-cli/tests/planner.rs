@@ -222,7 +222,7 @@ fn planner_opens_a_big_drops_window_and_stops() {
         "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("planner: local Big Drops, CP, Imperial, Market and Fairy views"),
+        stdout.contains("planner: local Big Drops, CP, Imperial, Market, Fairy and Gear views"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("planner: stopped"), "stdout: {stdout}");
@@ -245,13 +245,13 @@ fn planner_opens_a_big_drops_window_and_stops() {
     );
 }
 
-/// Open the real host on a disposable profile, switch the rail to the last
-/// view, and check the diagnostic Fairy page. The ledger has one Treasure row
-/// and one non-Treasure row; only the exact Treasure family may appear.
+/// Open the real host on a disposable profile, switch the rail to Fairy, and
+/// check the diagnostic Fairy page. The ledger has one Treasure row and one
+/// non-Treasure row; only the exact Treasure family may appear.
 #[cfg(windows)]
 #[test]
 fn planner_reads_the_fairy_catalog_and_recorded_treasure_finds() {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB, VK_UP};
 
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("profile");
@@ -279,6 +279,7 @@ fn planner_reads_the_fairy_catalog_and_recorded_treasure_finds() {
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
     post_key(window, VK_END.0);
+    post_key(window, VK_UP.0); // End is Gear; one step back is Fairy.
     let output = child.wait_with_output().expect("wait for vision planner");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -306,6 +307,75 @@ fn planner_reads_the_fairy_catalog_and_recorded_treasure_finds() {
         3,
         "the Fairy view must not change loot"
     );
+}
+
+/// Import two gear builds into a disposable profile and open the last rail
+/// entry. The page reads only `planner-state.json`; the profile must still hold
+/// no ledger. The second build is active, and the first build keeps one current
+/// and one target slot.
+#[cfg(windows)]
+#[test]
+fn planner_reads_imported_gear_without_a_ledger() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB};
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let mut entries = serde_json::Map::new();
+    entries.insert(
+        vision_planners::browser_state::GEAR_KEY.to_owned(),
+        serde_json::json!({
+            "version": 1,
+            "active": "b2",
+            "builds": [
+                {
+                    "id": "b1", "name": "Main", "character": "Ranger",
+                    "current": {"ring1": {
+                        "id": 123, "name": "Kharazad Ring", "mainCategory": 20,
+                        "subCategory": 1, "enhance": 4, "caphras": 2
+                    }},
+                    "target": {"ring1": {
+                        "id": 123, "name": "Kharazad Ring", "mainCategory": 20,
+                        "subCategory": 1, "enhance": 5
+                    }},
+                    "sheet": {"ap": 280, "aap": null, "dp": 350}, "budget": 1_000_000
+                },
+                {
+                    "id": "b2", "name": "Grind", "character": "",
+                    "current": {}, "target": {}, "sheet": {}, "budget": 0
+                }
+            ]
+        }),
+    );
+    vision_planners::native_state::save(
+        &profile,
+        &vision_planners::browser_state::import_storage(&entries),
+    )
+    .unwrap();
+    let history = profile.join("loot-history.sqlite3");
+    assert!(!history.exists(), "the fixture must not hold a ledger");
+
+    let child = spawn_planner(&profile, 5_000);
+    let window = wait_for_planner_window(child.id());
+    post_key(window, VK_TAB.0);
+    post_key(window, VK_END.0);
+    let output = child.wait_with_output().expect("wait for vision planner");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let trace = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("planner: page "))
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("parse a page summary"))
+        .find(|page| page["view"] == "gear")
+        .expect("the Gear page must trace after loading");
+    assert_eq!(trace["state"], "ready");
+    assert_eq!(trace["builds"], 2);
+    assert_eq!(trace["active"], "b2");
+    assert_eq!(trace["slots"], 1);
+    assert!(!history.exists(), "the Gear view must not create a ledger");
 }
 
 /// Import a CP plan into a disposable profile, launch the real host, switch to
@@ -807,7 +877,8 @@ fn planner_reads_market_regions_and_reloads_the_cache() {
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
     post_key(window, VK_END.0);
-    post_key(window, VK_UP.0); // End is Fairy; one step back is Market.
+    post_key(window, VK_UP.0); // End is Gear; one step back is Fairy.
+    post_key(window, VK_UP.0); // Two steps back is Market.
     std::thread::sleep(std::time::Duration::from_millis(1_200));
     click_market_control(window, "EU");
     std::thread::sleep(std::time::Duration::from_millis(900));
