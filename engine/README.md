@@ -435,7 +435,7 @@ nothing is downloaded at build or run time.
 
 On this machine, 6–15 Dec 2026:
 
-- `cargo test --workspace`: **465 passed, 0 failed, 8 ignored** (the real-model,
+- `cargo test --workspace`: **474 passed, 0 failed, 8 ignored** (the real-model,
   Windows OCR and desktop-window tests need local assets or a desktop session),
   including the P3 Python
   golden replay (`vision-planners/tests/parity.rs`) and 35 `vision-tools`

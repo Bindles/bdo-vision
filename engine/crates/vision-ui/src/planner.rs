@@ -8,6 +8,7 @@
 //! visibly unknown and never becomes a zero.
 
 use crate::UiError;
+pub use crate::workerman_view::WorkermanPage;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -22,15 +23,17 @@ pub enum PlannerSection {
     Imperial,
     Market,
     Fairy,
+    Workerman,
 }
 
 impl PlannerSection {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::BigDrops,
         Self::Cp,
         Self::Imperial,
         Self::Market,
         Self::Fairy,
+        Self::Workerman,
     ];
 
     pub fn label(self) -> &'static str {
@@ -40,6 +43,7 @@ impl PlannerSection {
             Self::Imperial => "Imperial",
             Self::Market => "Market",
             Self::Fairy => "Fairy Codex",
+            Self::Workerman => "Workerman",
         }
     }
 
@@ -50,6 +54,7 @@ impl PlannerSection {
             Self::Imperial => 2,
             Self::Market => 3,
             Self::Fairy => 4,
+            Self::Workerman => 5,
         }
     }
 
@@ -2465,6 +2470,7 @@ pub enum PlannerPage {
     Imperial(Box<ImperialPage>),
     Market(Box<MarketPage>),
     Fairy(Box<FairyPage>),
+    Workerman(Box<WorkermanPage>),
 }
 
 impl PlannerPage {
@@ -2475,6 +2481,7 @@ impl PlannerPage {
             PlannerSection::Imperial => Self::Imperial(Box::default()),
             PlannerSection::Market => Self::Market(Box::default()),
             PlannerSection::Fairy => Self::Fairy(Box::default()),
+            PlannerSection::Workerman => Self::Workerman(Box::default()),
         }
     }
 
@@ -2489,6 +2496,9 @@ impl PlannerPage {
             }
             PlannerSection::Market => Self::Market(Box::new(MarketPage::unavailable(message))),
             PlannerSection::Fairy => Self::Fairy(Box::new(FairyPage::unavailable(message))),
+            PlannerSection::Workerman => {
+                Self::Workerman(Box::new(WorkermanPage::unavailable(message)))
+            }
         }
     }
 
@@ -2499,6 +2509,7 @@ impl PlannerPage {
             Self::Imperial(page) => &page.state,
             Self::Market(page) => &page.state,
             Self::Fairy(page) => &page.state,
+            Self::Workerman(page) => &page.state,
         }
     }
 
@@ -2513,6 +2524,7 @@ impl PlannerPage {
             Self::Imperial(page) => page.rows.len(),
             Self::Market(page) => page.rows.len(),
             Self::Fairy(page) => page.treasures.len(),
+            Self::Workerman(page) => page.rows.len(),
         }
     }
 
@@ -2729,40 +2741,81 @@ impl PlannerPage {
                 "recorded_note": page.recorded_note,
                 "basis": page.basis,
             }),
+            Self::Workerman(page) => json!({
+                "view": "workerman",
+                "state": state,
+                "rows": page.rows.len(),
+                "revision": page.revision,
+                "cp": page.cp,
+                "target": page.target,
+                "payback": page.payback,
+                "daily": page.daily,
+                "priced": page.priced_count(),
+                "first": page.rows.first().map(|row| json!({
+                    "name": row.name,
+                    "town": row.town,
+                    "connection_cp": row.connection_cp,
+                    "effective_per_day": row.effective_per_day,
+                    "break_even_days": row.break_even_days,
+                    "error": row.error,
+                })),
+                "note": page.note,
+                "basis": page.basis,
+            }),
         }
     }
 
     pub fn as_big_drops(&self) -> Option<&BigDropsPage> {
         match self {
             Self::BigDrops(page) => Some(page.as_ref()),
-            Self::Cp(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::Cp(_)
+            | Self::Imperial(_)
+            | Self::Market(_)
+            | Self::Fairy(_)
+            | Self::Workerman(_) => None,
         }
     }
 
     pub fn as_cp(&self) -> Option<&CpPage> {
         match self {
-            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_)
+            | Self::Imperial(_)
+            | Self::Market(_)
+            | Self::Fairy(_)
+            | Self::Workerman(_) => None,
             Self::Cp(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_cp_mut(&mut self) -> Option<&mut CpPage> {
         match self {
-            Self::BigDrops(_) | Self::Imperial(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_)
+            | Self::Imperial(_)
+            | Self::Market(_)
+            | Self::Fairy(_)
+            | Self::Workerman(_) => None,
             Self::Cp(page) => Some(page.as_mut()),
         }
     }
 
     pub fn as_imperial(&self) -> Option<&ImperialPage> {
         match self {
-            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_)
+            | Self::Cp(_)
+            | Self::Market(_)
+            | Self::Fairy(_)
+            | Self::Workerman(_) => None,
             Self::Imperial(page) => Some(page.as_ref()),
         }
     }
 
     pub fn as_imperial_mut(&mut self) -> Option<&mut ImperialPage> {
         match self {
-            Self::BigDrops(_) | Self::Cp(_) | Self::Market(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_)
+            | Self::Cp(_)
+            | Self::Market(_)
+            | Self::Fairy(_)
+            | Self::Workerman(_) => None,
             Self::Imperial(page) => Some(page.as_mut()),
         }
     }
@@ -2770,21 +2823,44 @@ impl PlannerPage {
     pub fn as_market(&self) -> Option<&MarketPage> {
         match self {
             Self::Market(page) => Some(page.as_ref()),
-            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_)
+            | Self::Cp(_)
+            | Self::Imperial(_)
+            | Self::Fairy(_)
+            | Self::Workerman(_) => None,
         }
     }
 
     pub fn as_market_mut(&mut self) -> Option<&mut MarketPage> {
         match self {
             Self::Market(page) => Some(page.as_mut()),
-            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Fairy(_) => None,
+            Self::BigDrops(_)
+            | Self::Cp(_)
+            | Self::Imperial(_)
+            | Self::Fairy(_)
+            | Self::Workerman(_) => None,
         }
     }
 
     pub fn as_fairy(&self) -> Option<&FairyPage> {
         match self {
             Self::Fairy(page) => Some(page.as_ref()),
-            Self::BigDrops(_) | Self::Cp(_) | Self::Imperial(_) | Self::Market(_) => None,
+            Self::BigDrops(_)
+            | Self::Cp(_)
+            | Self::Imperial(_)
+            | Self::Market(_)
+            | Self::Workerman(_) => None,
+        }
+    }
+
+    pub fn as_workerman(&self) -> Option<&WorkermanPage> {
+        match self {
+            Self::Workerman(page) => Some(page.as_ref()),
+            Self::BigDrops(_)
+            | Self::Cp(_)
+            | Self::Imperial(_)
+            | Self::Market(_)
+            | Self::Fairy(_) => None,
         }
     }
 }
@@ -2846,7 +2922,7 @@ pub struct PlannerModel {
     pub section: PlannerSection,
     /// Every page slot exists; a load replaces its slot and `section` selects
     /// the active one.
-    pub pages: [PlannerPage; 5],
+    pub pages: [PlannerPage; 6],
     pub selected: Option<usize>,
     pub offset: usize,
     pub focus: FocusArea,
@@ -2873,6 +2949,7 @@ impl Default for PlannerModel {
                 PlannerPage::Imperial(Box::default()),
                 PlannerPage::Market(Box::default()),
                 PlannerPage::Fairy(Box::default()),
+                PlannerPage::Workerman(Box::default()),
             ],
             selected: None,
             offset: 0,
@@ -2955,6 +3032,10 @@ impl PlannerModel {
 
     pub fn fairy(&self) -> Option<&FairyPage> {
         self.page().as_fairy()
+    }
+
+    pub fn workerman(&self) -> Option<&WorkermanPage> {
+        self.page().as_workerman()
     }
 
     pub fn row_count(&self) -> usize {
@@ -3201,6 +3282,9 @@ pub trait PlannerSource: Send + Sync {
     /// Every source must supply this page explicitly, so a missing wiring step
     /// cannot silently become an unavailable view.
     fn fairy(&self) -> Result<FairyPage, String>;
+    /// Read the cached Workerman reference and model its jobs. The source owns
+    /// profile and quote access; the window only renders the supplied page.
+    fn workerman(&self) -> Result<WorkermanPage, String>;
     /// Fetch live provider quotes for exact cached IDs and write them through
     /// the shared cache. The default keeps test sources and older hosts local.
     fn refresh_market(&self, _region: String, _ids: Vec<i64>) -> Result<usize, String> {
@@ -3433,7 +3517,7 @@ impl MarketControls {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannerLayout {
     pub nav: Rect,
-    pub nav_items: [Rect; 5],
+    pub nav_items: [Rect; 6],
     pub header: Rect,
     pub imperial_controls: ImperialControls,
     pub market_controls: MarketControls,
@@ -3520,7 +3604,7 @@ impl PlannerLayout {
             main_width,
             footer_height,
         );
-        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 5];
+        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 6];
         for (index, item) in nav_items.iter_mut().enumerate() {
             *item = Rect::new(
                 nav.x + 12.0 * scale,
@@ -5379,11 +5463,12 @@ mod tests {
     }
 
     #[test]
-    fn fairy_is_the_last_section_and_keeps_its_own_selection() {
-        assert_eq!(PlannerSection::ALL.len(), 5);
+    fn workerman_is_the_last_section_and_fairy_keeps_its_own_selection() {
+        assert_eq!(PlannerSection::ALL.len(), 6);
         assert_eq!(PlannerSection::Market.next(1), PlannerSection::Fairy);
-        assert_eq!(PlannerSection::Fairy.next(1), PlannerSection::Fairy);
-        assert_eq!(PlannerSection::Fairy.next(-1), PlannerSection::Market);
+        assert_eq!(PlannerSection::Fairy.next(1), PlannerSection::Workerman);
+        assert_eq!(PlannerSection::Workerman.next(1), PlannerSection::Workerman);
+        assert_eq!(PlannerSection::Workerman.next(-1), PlannerSection::Fairy);
         let mut model = PlannerModel::default();
         model.select_section(PlannerSection::Fairy);
         let page = FairyPage::from_catalog(

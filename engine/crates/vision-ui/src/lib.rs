@@ -8,6 +8,7 @@
 mod model;
 pub mod planner;
 mod settings;
+pub mod workerman_view;
 
 #[cfg(windows)]
 mod planner_window;

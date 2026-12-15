@@ -21,7 +21,7 @@ use std::time::Duration;
 use vision_store::{Profile, ProfileLock};
 use vision_ui::planner::{
     BigDropsPage, CpPage, CpProduct, CpQuote, FairyFind, FairyPage, ImperialPage, MarketPage,
-    PlannerOptions, PlannerSource,
+    PlannerOptions, PlannerSource, WorkermanPage,
 };
 
 /// The browser's default market sale retention. The native view has no quote
@@ -157,6 +157,93 @@ impl PlannerSource for ProfilePlanner {
         FairyPage::from_catalog(vision_planners::assets::fairy(), recorded, note)
     }
 
+    /// Read the cached Workerman reference and model each job from the imported
+    /// CP plan and cached quotes. No network, no profile write and no OCR.
+    fn workerman(&self) -> std::result::Result<WorkermanPage, String> {
+        let reference = match vision_planners::workerman::cached_reference(&self.root) {
+            Ok(reference) => reference,
+            Err(error) => {
+                return Ok(WorkermanPage::unavailable(format!(
+                    "{error}. Refresh the Workerman reference in the Python app, then retry."
+                )));
+            }
+        };
+        let state = vision_planners::native_state::load(&self.root)
+            .ok()
+            .flatten();
+        let cp_plan = state
+            .as_ref()
+            .and_then(|state| state.get("cp_plan"))
+            .filter(|plan| {
+                plan.get("cp").and_then(Value::as_i64).is_some()
+                    && plan.get("percent").and_then(Value::as_f64).is_some()
+                    && plan.get("target").and_then(Value::as_i64).is_some()
+            });
+        let (quotes, quote_note) = workerman_quotes(&self.history);
+        let report = cp_plan.and_then(|plan| vision_planners::cp::calculate(plan, &quotes).ok());
+        let mut rows = Vec::new();
+        for job in reference
+            .get("jobs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let modeled = report
+                .as_ref()
+                .map(|report| vision_planners::workerman::model_job(job, report, &quotes, None));
+            let (model, error) = match modeled {
+                Some(Ok(model)) => (Some(model), None),
+                Some(Err(error)) => (None, Some(format!("{error}"))),
+                None => (
+                    None,
+                    Some("Import CP Intelligence state to model this job.".to_owned()),
+                ),
+            };
+            rows.push(workerman_row(job, model.as_ref(), error));
+        }
+        let first = rows.first();
+        let note = if cp_plan.is_none() {
+            Some("No imported CP state. Import CP Intelligence state to model payback.".to_owned())
+        } else {
+            quote_note
+        };
+        let revision = reference
+            .get("revision")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let fetched = reference.get("fetchedAt").cloned().unwrap_or(Value::Null);
+        let basis = if revision.is_empty() {
+            "Cached Workerman reference".to_owned()
+        } else {
+            format!(
+                "Cached Workerman reference · revision {} · fetched {}",
+                &revision[..revision.len().min(8)],
+                fetched
+            )
+        };
+        Ok(WorkermanPage::from_snapshot(&json!({
+            "state": "ready",
+            "revision": revision,
+            "fetched_at": fetched,
+            "cp": cp_plan.and_then(|plan| plan.get("cp")),
+            "target": cp_plan.and_then(|plan| plan.get("target")),
+            "payback": first.and_then(|row| row.get("break_even_days")),
+            "daily": first.and_then(|row| row.get("effective_per_day")),
+            "investment": first.and_then(|row| row.get("investment")),
+            "eligible": first
+                .and_then(|row| row.get("eligible"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            "status": first
+                .and_then(|row| row.get("status"))
+                .cloned()
+                .unwrap_or_else(|| json!("No supported jobs in the cached reference.")),
+            "basis": basis,
+            "note": note,
+            "rows": rows,
+        })))
+    }
+
     /// Read the cached market rows for one region. `requested` pins NA/EU;
     /// `None` follows the saved `market_context`. A missing cache is an empty
     /// ready view, not an invented quote. This never writes and never fetches.
@@ -211,6 +298,103 @@ impl PlannerSource for ProfilePlanner {
         })?;
         market_refresh::store_quotes(&self.history, &region, &quotes)
     }
+}
+
+fn workerman_quotes(history: &Path) -> (vision_planners::loot::Quotes, Option<String>) {
+    use vision_planners::loot::Quotes;
+    if !history.is_file() {
+        return (
+            Quotes::default(),
+            Some(
+                "No profile ledger; modeled income stays unknown until cached quotes exist."
+                    .to_owned(),
+            ),
+        );
+    }
+    let book = match vision_planners::price_book::PriceBook::open_readonly(history) {
+        Ok(book) => book,
+        Err(error) => {
+            return (
+                Quotes::default(),
+                Some(format!(
+                    "Quote cache unavailable: {error}; modeled income stays unknown."
+                )),
+            );
+        }
+    };
+    match book.all(None) {
+        Ok(quotes) => (quotes, None),
+        Err(error) => (
+            Quotes::default(),
+            Some(format!(
+                "Quote cache unavailable: {error}; modeled income stays unknown."
+            )),
+        ),
+    }
+}
+
+fn workerman_row(job: &Value, model: Option<&Value>, error: Option<String>) -> Value {
+    let object = job.as_object();
+    let mut row = json!({
+        "id": object.and_then(|job| job.get("id")).cloned().unwrap_or(Value::Null),
+        "name": object.and_then(|job| job.get("name")).cloned().unwrap_or(Value::Null),
+        "town": object.and_then(|job| job.get("town")).cloned().unwrap_or(Value::Null),
+        "connection_cp": object.and_then(|job| job.get("connectionCp")).cloned().unwrap_or(Value::Null),
+        "distance": object.and_then(|job| job.get("distance")).cloned().unwrap_or(Value::Null),
+        "workload": object.and_then(|job| job.get("workload")).cloned().unwrap_or(Value::Null),
+        "outputs": [],
+        "cycle_minutes": Value::Null,
+        "cycles_per_day": Value::Null,
+        "gross_per_day": Value::Null,
+        "net_per_day": Value::Null,
+        "effective_per_day": Value::Null,
+        "required_cp": Value::Null,
+        "minimum_target": Value::Null,
+        "eligible": false,
+        "investment": Value::Null,
+        "break_even_days": Value::Null,
+        "status": Value::Null,
+        "error": error,
+    });
+    let Some(model) = model else {
+        return row;
+    };
+    let outputs = model
+        .get("outputs")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|output| {
+                    json!({
+                        "name": output.get("name").cloned().unwrap_or(Value::Null),
+                        "per_day": output.get("perDay").cloned().unwrap_or(Value::Null),
+                        "gross": output.get("gross").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    row["outputs"] = Value::Array(outputs);
+    for (target, source) in [
+        ("cycle_minutes", "cycleMinutes"),
+        ("cycles_per_day", "cyclesPerDay"),
+        ("gross_per_day", "grossPerDay"),
+        ("net_per_day", "netPerDay"),
+        ("effective_per_day", "effectivePerDay"),
+        ("required_cp", "requiredCp"),
+        ("minimum_target", "minimumTarget"),
+        ("investment", "investment"),
+        ("break_even_days", "breakEvenDays"),
+        ("status", "status"),
+    ] {
+        if let Some(value) = model.get(source) {
+            row[target] = value.clone();
+        }
+    }
+    if let Some(value) = model.get("eligible") {
+        row["eligible"] = value.clone();
+    }
+    row
 }
 
 /// Convert the cached quote book to exact-ID inputs. A quote is used only when
@@ -379,7 +563,7 @@ pub fn run(args: PlannerArgs) -> Result<()> {
     let history = args.profile.ledger();
     let root = args.profile.root;
     println!(
-        "planner: local Big Drops, CP, Imperial, Market and Fairy views; Market live refresh is explicit"
+        "planner: local Big Drops, CP, Imperial, Market, Fairy and Workerman views; Market live refresh is explicit"
     );
     if !history.is_file() {
         println!("planner: no ledger yet; the Big Drops view will show unavailable");
@@ -415,6 +599,27 @@ mod tests {
                 "target": 500,
                 "counts": {"catalyst": 750_000, "witch": 0}
             }
+        })
+    }
+
+    fn workerman_reference() -> serde_json::Value {
+        serde_json::json!({
+            "schema": 1,
+            "source": "https://github.com/shrddr/workermanjs",
+            "revision": "0123456789abcdef0123456789abcdef01234567",
+            "fetchedAt": 1_700_000_000.0,
+            "jobs": [{
+                "id": "1",
+                "name": "Wheat · Wheat",
+                "town": "Velia",
+                "townKey": "1",
+                "connectionCp": 2,
+                "path": ["1"],
+                "distance": 180.0,
+                "workload": 200.0,
+                "samples": 10,
+                "outputs": [{"id": "1", "name": "Wheat", "quantity": 2.0, "giant": 3.0}]
+            }]
         })
     }
 
@@ -847,5 +1052,106 @@ mod tests {
         assert_eq!(page.recorded_units(), 3);
         assert!(page.recorded_note.is_none());
         assert!(page.basis.contains("1 recorded treasure families"));
+    }
+
+    #[test]
+    fn workerman_reads_the_cached_reference_and_keeps_unpriced_income_unknown() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("profile");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            vision_planners::workerman::reference_path(&root),
+            serde_json::to_string(&workerman_reference()).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            vision_planners::native_state::path(&root),
+            serde_json::to_string(&cp_state()).unwrap(),
+        )
+        .unwrap();
+        let history = root.join("loot-history.sqlite3");
+        let source = ProfilePlanner::new(root.clone(), history.clone());
+        let page = source.workerman().unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.cp, Some(490));
+        assert_eq!(page.target, Some(500));
+        assert_eq!(page.rows.len(), 1);
+        let row = &page.rows[0];
+        assert_eq!(row.name, "Wheat · Wheat");
+        assert_eq!(row.town, "Velia");
+        assert_eq!(row.connection_cp, Some(2));
+        assert_eq!(row.effective_per_day, None);
+        assert_eq!(row.break_even_days, None);
+        assert_eq!(row.error, None);
+        assert_eq!(page.priced_count(), 0);
+        assert!(
+            page.note
+                .as_deref()
+                .is_some_and(|note| note.contains("No profile ledger"))
+        );
+        assert!(
+            !history.exists(),
+            "a Workerman read must not create the ledger"
+        );
+    }
+
+    #[test]
+    fn workerman_without_a_cached_reference_is_unavailable() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = ProfilePlanner::new(
+            folder.path().to_path_buf(),
+            folder.path().join("missing.sqlite3"),
+        );
+        let page = source.workerman().unwrap();
+        assert!(matches!(
+            page.state,
+            vision_ui::planner::PageState::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn workerman_without_imported_cp_marks_each_job_unknown() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("profile");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            vision_planners::workerman::reference_path(&root),
+            serde_json::to_string(&workerman_reference()).unwrap(),
+        )
+        .unwrap();
+        let source = ProfilePlanner::new(root.clone(), root.join("loot-history.sqlite3"));
+        let page = source.workerman().unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.rows.len(), 1);
+        assert!(
+            page.rows[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("Import CP Intelligence state"))
+        );
+        assert_eq!(page.rows[0].effective_per_day, None);
+        assert!(
+            page.note
+                .as_deref()
+                .is_some_and(|note| note.contains("No imported CP state"))
+        );
+    }
+
+    #[test]
+    fn workerman_with_an_invalid_cache_is_unavailable() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("profile");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            vision_planners::workerman::reference_path(&root),
+            "{not json",
+        )
+        .unwrap();
+        let source = ProfilePlanner::new(root.clone(), root.join("loot-history.sqlite3"));
+        let page = source.workerman().unwrap();
+        assert!(matches!(
+            page.state,
+            vision_ui::planner::PageState::Unavailable(_)
+        ));
     }
 }

@@ -283,6 +283,9 @@ impl PlannerApp {
                     PlannerSection::Fairy => source
                         .fairy()
                         .map(|page| PlannerPage::Fairy(Box::new(page))),
+                    PlannerSection::Workerman => source
+                        .workerman()
+                        .map(|page| PlannerPage::Workerman(Box::new(page))),
                 };
                 let _ = sender.send((section, page));
             }) {
@@ -659,7 +662,7 @@ impl PlannerApp {
                 painter.frame(item, COLOR_FOCUS);
             }
         }
-        let last_item = layout.nav_item(PlannerSection::Fairy);
+        let last_item = layout.nav_item(PlannerSection::Workerman);
         let hint_top = (layout.nav.bottom() - 112.0 * scale).max(last_item.bottom());
         painter.text(
             "LOCAL PREVIEW",
@@ -674,7 +677,7 @@ impl PlannerApp {
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         painter.text(
-            "Big Drops reads the ledger.\nCP, Imperial and Market stay\nlocal. Fairy reads the catalog\nand recorded treasure finds.",
+            "Big Drops reads the ledger.\nCP, Imperial and Market stay\nlocal. Fairy reads the catalog.\nWorkerman reads the cached model.",
             Rect::new(
                 layout.nav.x + 20.0 * scale,
                 hint_top + 22.0 * scale,
@@ -751,6 +754,19 @@ impl PlannerApp {
                 match page.state {
                     PageState::Unavailable(_) => "CATALOG UNAVAILABLE".to_owned(),
                     _ => "READ-ONLY CATALOG".to_owned(),
+                },
+                if page.state.is_ready() {
+                    COLOR_TEAL
+                } else {
+                    COLOR_GOLD
+                },
+            ),
+            PlannerPage::Workerman(page) => (
+                "Workerman",
+                "Cached public reference and modeled worker income. No network or profile write.",
+                match page.state {
+                    PageState::Unavailable(_) => "CACHE UNAVAILABLE".to_owned(),
+                    _ => "CACHED MODEL".to_owned(),
                 },
                 if page.state.is_ready() {
                     COLOR_TEAL
@@ -1056,6 +1072,62 @@ impl PlannerApp {
             self.paint_imperial_summary(painter, layout, page);
             return;
         }
+        if let PlannerPage::Workerman(page) = self.model.page() {
+            let scale = self.render_scale;
+            let row = page.selected_row(self.model.selected);
+            let cards = [
+                (
+                    "CP TARGET".to_owned(),
+                    format_count(
+                        page.target
+                            .or_else(|| row.and_then(|row| row.minimum_target)),
+                    ),
+                ),
+                (
+                    "NET / DAY".to_owned(),
+                    format_money(row.and_then(|row| row.effective_per_day)),
+                ),
+                (
+                    "PAYBACK".to_owned(),
+                    row.and_then(|row| row.break_even_days)
+                        .map(|days| format!("{days:.1} days"))
+                        .unwrap_or_else(|| "—".to_owned()),
+                ),
+            ];
+            for (index, (label, value)) in cards.iter().enumerate() {
+                let card = layout.summary[index];
+                painter.fill(card, COLOR_PANEL);
+                painter.fill(
+                    Rect::new(card.x, card.y, 3.0 * scale, card.height),
+                    if index == 2 { COLOR_GOLD } else { COLOR_ACCENT },
+                );
+                painter.text(
+                    label,
+                    Rect::new(
+                        card.x + 16.0 * scale,
+                        card.y + 9.0 * scale,
+                        card.width - 28.0 * scale,
+                        14.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                painter.text(
+                    value,
+                    Rect::new(
+                        card.x + 16.0 * scale,
+                        card.y + 26.0 * scale,
+                        card.width - 28.0 * scale,
+                        28.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.heading,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+            return;
+        }
         let scale = self.render_scale;
         let cards: [(String, String); 3] = match self.model.page() {
             PlannerPage::BigDrops(page) => {
@@ -1105,7 +1177,7 @@ impl PlannerApp {
                     },
                 ),
             ],
-            PlannerPage::Imperial(_) | PlannerPage::Market(_) => {
+            PlannerPage::Imperial(_) | PlannerPage::Market(_) | PlannerPage::Workerman(_) => {
                 unreachable!("handled above")
             }
         };
@@ -1529,6 +1601,10 @@ impl PlannerApp {
             self.paint_fairy_table(painter, layout);
             return;
         }
+        if matches!(self.model.page(), PlannerPage::Workerman(_)) {
+            self.paint_workerman_table(painter, layout);
+            return;
+        }
         let Some(page) = self.model.big_drops() else {
             return;
         };
@@ -1732,6 +1808,10 @@ impl PlannerApp {
         }
         if matches!(self.model.page(), PlannerPage::Fairy(_)) {
             self.paint_fairy_detail(painter, layout);
+            return;
+        }
+        if matches!(self.model.page(), PlannerPage::Workerman(_)) {
+            self.paint_workerman_detail(painter, layout);
             return;
         }
         let scale = self.render_scale;
@@ -2133,6 +2213,208 @@ impl PlannerApp {
                 .max(24.0 * scale)
                 .min(track.height);
             let max_offset = page.treasures.len().saturating_sub(visible).max(1);
+            let thumb_y = track.y
+                + (track.height - thumb_height) * self.model.offset as f32 / max_offset as f32;
+            painter.fill(
+                Rect::new(track.x, thumb_y, track.width, thumb_height),
+                COLOR_ACCENT,
+            );
+        }
+    }
+
+    /// Cached Workerman jobs. The table is read-only; a missing model or price
+    /// stays visible as an unknown value.
+    fn paint_workerman_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let Some(page) = self.model.workerman() else {
+            return;
+        };
+        let scale = self.render_scale;
+        painter.fill(layout.table, COLOR_PANEL);
+        painter.fill(layout.table_header, COLOR_PANEL_ALT);
+        painter.fill(
+            Rect::new(
+                layout.table.x,
+                layout.table_header.bottom() - 1.0 * scale,
+                layout.table.width,
+                1.0 * scale,
+            ),
+            COLOR_LINE,
+        );
+        let columns = workerman_table_columns(layout.table.x, layout.table.width);
+        for (label, column, flags) in [
+            ("JOB", columns[0], DT_LEFT),
+            ("TOWN", columns[1], DT_LEFT),
+            ("CP", columns[2], DT_RIGHT),
+            ("NET / DAY", columns[3], DT_RIGHT),
+        ] {
+            painter.text(
+                label,
+                Rect::new(
+                    column.0 + 8.0 * scale,
+                    layout.table_header.y,
+                    (column.1 - 16.0 * scale).max(0.0),
+                    layout.table_header.height,
+                ),
+                COLOR_MUTED,
+                painter.fonts.small,
+                flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+        match &page.state {
+            PageState::Loading => {
+                painter.text(
+                    "Reading the cached Workerman reference…",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 14.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                return;
+            }
+            PageState::Unavailable(message) => {
+                painter.text(
+                    "Workerman cache unavailable",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 14.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                painter.text(
+                    message,
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 42.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        (layout.table_rows.height - 50.0 * scale).max(0.0),
+                    ),
+                    COLOR_MUTED,
+                    painter.fonts.small,
+                    DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+                );
+                return;
+            }
+            PageState::Ready if page.rows.is_empty() => {
+                painter.text(
+                    "The cached reference has no supported jobs.",
+                    Rect::new(
+                        layout.table.x + 12.0 * scale,
+                        layout.table_rows.y + 16.0 * scale,
+                        (layout.table.width - 24.0 * scale).max(0.0),
+                        22.0 * scale,
+                    ),
+                    COLOR_TEXT,
+                    painter.fonts.body,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                return;
+            }
+            PageState::Ready => {}
+        }
+        let visible = layout.visible_rows();
+        let first = self.model.offset.min(page.rows.len());
+        let count = visible.min(page.rows.len().saturating_sub(first));
+        let clip = painter.clip(layout.table_rows);
+        for slot in 0..count {
+            let index = first + slot;
+            let row = &page.rows[index];
+            let top = layout.table_rows.y + slot as f32 * layout.row_height;
+            let row_rect = Rect::new(
+                layout.table_rows.x,
+                top,
+                layout.table_rows.width,
+                layout.row_height,
+            );
+            if self.model.selected == Some(index) {
+                painter.fill(row_rect, COLOR_SELECTED);
+                painter.fill(
+                    Rect::new(row_rect.x, row_rect.y, 2.0 * scale, row_rect.height),
+                    COLOR_ACCENT,
+                );
+            }
+            painter.fill(
+                Rect::new(row_rect.x, row_rect.bottom() - 1.0, row_rect.width, 1.0),
+                COLOR_LINE,
+            );
+            let text_top = row_rect.y + (layout.row_height - 17.0 * scale) / 2.0;
+            let cells = [
+                (
+                    row.name.clone(),
+                    columns[0],
+                    DT_LEFT,
+                    if row.error.is_some() {
+                        COLOR_GOLD
+                    } else {
+                        COLOR_TEXT
+                    },
+                ),
+                (
+                    if row.town.is_empty() {
+                        "—".to_owned()
+                    } else {
+                        row.town.clone()
+                    },
+                    columns[1],
+                    DT_LEFT,
+                    COLOR_MUTED,
+                ),
+                (
+                    format_count(row.connection_cp),
+                    columns[2],
+                    DT_RIGHT,
+                    COLOR_TEXT,
+                ),
+                (
+                    format_money(row.effective_per_day),
+                    columns[3],
+                    DT_RIGHT,
+                    if row.effective_per_day.is_some() {
+                        COLOR_TEAL
+                    } else {
+                        COLOR_GOLD
+                    },
+                ),
+            ];
+            for (text, column, flags, color) in cells {
+                painter.text(
+                    &text,
+                    Rect::new(
+                        column.0 + 8.0 * scale,
+                        text_top,
+                        (column.1 - 16.0 * scale).max(0.0),
+                        17.0 * scale,
+                    ),
+                    color,
+                    painter.fonts.small,
+                    flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        painter.restore(clip);
+        if self.has_focus && self.model.focus == FocusArea::Rows {
+            painter.frame(layout.table_rows, COLOR_FOCUS);
+        }
+        if page.rows.len() > visible {
+            let track = Rect::new(
+                layout.table.right() - 6.0 * scale,
+                layout.table_rows.y + 4.0 * scale,
+                3.0 * scale,
+                (layout.table_rows.height - 8.0 * scale).max(1.0),
+            );
+            painter.fill(track, COLOR_LINE);
+            let thumb_height = (track.height * visible as f32 / page.rows.len() as f32)
+                .max(24.0 * scale)
+                .min(track.height);
+            let max_offset = page.rows.len().saturating_sub(visible).max(1);
             let thumb_y = track.y
                 + (track.height - thumb_height) * self.model.offset as f32 / max_offset as f32;
             painter.fill(
@@ -3737,6 +4019,192 @@ impl PlannerApp {
         )
     }
 
+    /// The selected Workerman job. Every line is derived from the cached model;
+    /// a missing value is shown as an unknown, never as a zero.
+    fn paint_workerman_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        let scale = self.render_scale;
+        painter.fill(layout.detail, COLOR_PANEL);
+        painter.fill(
+            Rect::new(
+                layout.detail.x,
+                layout.detail.y,
+                3.0 * scale,
+                layout.detail.height,
+            ),
+            COLOR_LINE,
+        );
+        painter.text(
+            "SELECTED JOB",
+            Rect::new(
+                layout.detail.x + 16.0 * scale,
+                layout.detail.y + 14.0 * scale,
+                layout.detail.width - 32.0 * scale,
+                16.0 * scale,
+            ),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let Some(page) = self.model.workerman() else {
+            return;
+        };
+        let Some(row) = page.selected_row(self.model.selected) else {
+            let hint = match page.state {
+                PageState::Loading => "Reading the cached Workerman reference…",
+                PageState::Unavailable(_) => "No Workerman cache is available.",
+                PageState::Ready => "Select a job to see its modeled values.",
+            };
+            painter.text(
+                hint,
+                Rect::new(
+                    layout.detail.x + 16.0 * scale,
+                    layout.detail.y + 42.0 * scale,
+                    layout.detail.width - 32.0 * scale,
+                    48.0 * scale,
+                ),
+                COLOR_MUTED,
+                painter.fonts.body,
+                DT_LEFT | DT_NOPREFIX | DT_WORDBREAK,
+            );
+            return;
+        };
+        let x = layout.detail.x + 16.0 * scale;
+        let width = (layout.detail.width - 32.0 * scale).max(0.0);
+        painter.text(
+            &row.name,
+            Rect::new(x, layout.detail.y + 36.0 * scale, width, 20.0 * scale),
+            COLOR_TEXT,
+            painter.fonts.body,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        painter.text(
+            &if row.town.is_empty() {
+                "Town unknown".to_owned()
+            } else {
+                row.town.clone()
+            },
+            Rect::new(x, layout.detail.y + 58.0 * scale, width, 14.0 * scale),
+            COLOR_MUTED,
+            painter.fonts.small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        let mut lines: Vec<(String, COLORREF)> = vec![
+            (
+                format!("CONNECTION CP · {}", format_count(row.connection_cp)),
+                COLOR_MUTED,
+            ),
+            (
+                format!(
+                    "DISTANCE · {}   WORKLOAD · {}",
+                    row.distance
+                        .map(|value| format!("{value:.0}"))
+                        .unwrap_or_else(|| "—".to_owned()),
+                    row.workload
+                        .map(|value| format!("{value:.0}"))
+                        .unwrap_or_else(|| "—".to_owned())
+                ),
+                COLOR_MUTED,
+            ),
+            (
+                format!(
+                    "CYCLE · {}   CYCLES/DAY · {}",
+                    row.cycle_minutes
+                        .map(|value| format!("{value:.1} min"))
+                        .unwrap_or_else(|| "—".to_owned()),
+                    row.cycles_per_day
+                        .map(|value| format!("{value:.1}"))
+                        .unwrap_or_else(|| "—".to_owned())
+                ),
+                COLOR_MUTED,
+            ),
+            (
+                format!("GROSS / DAY · {}", format_money(row.gross_per_day)),
+                COLOR_TEXT,
+            ),
+            (
+                format!("NET / DAY · {}", format_money(row.net_per_day)),
+                COLOR_TEXT,
+            ),
+            (
+                format!("EFFECTIVE / DAY · {}", format_money(row.effective_per_day)),
+                if row.effective_per_day.is_some() {
+                    COLOR_TEAL
+                } else {
+                    COLOR_GOLD
+                },
+            ),
+            (
+                format!(
+                    "REQUIRED CP · {}   MIN TARGET · {}",
+                    format_count(row.required_cp),
+                    format_count(row.minimum_target)
+                ),
+                COLOR_MUTED,
+            ),
+            (
+                format!(
+                    "INVESTMENT · {}   PAYBACK · {}",
+                    format_money(row.investment),
+                    row.break_even_days
+                        .map(|days| format!("{days:.1} days"))
+                        .unwrap_or_else(|| "—".to_owned())
+                ),
+                COLOR_MUTED,
+            ),
+            (
+                if row.eligible {
+                    "WHOLE JOB ELIGIBLE".to_owned()
+                } else {
+                    "WHOLE JOB NOT ELIGIBLE".to_owned()
+                },
+                if row.eligible { COLOR_TEAL } else { COLOR_GOLD },
+            ),
+            ("OUTPUTS · MODELED".to_owned(), COLOR_MUTED),
+        ];
+        if row.outputs.is_empty() {
+            lines.push(("No modeled outputs.".to_owned(), COLOR_MUTED));
+        }
+        for output in &row.outputs {
+            lines.push((
+                format!(
+                    "• {} · {}/day · {}",
+                    output.name,
+                    format_volume(output.per_day),
+                    format_money(output.gross)
+                ),
+                if output.gross.is_some() {
+                    COLOR_TEXT
+                } else {
+                    COLOR_GOLD
+                },
+            ));
+        }
+        if let Some(error) = &row.error {
+            lines.push((format!("MODEL · {error}"), COLOR_GOLD));
+        } else if !row.status.is_empty() {
+            lines.push((row.status.clone(), COLOR_MUTED));
+        }
+        if let Some(note) = &page.note {
+            lines.push((note.clone(), COLOR_MUTED));
+        }
+        let body_y = layout.detail.y + 84.0 * scale;
+        painter.fill(
+            Rect::new(x, body_y - 5.0 * scale, width, 1.0 * scale),
+            COLOR_LINE,
+        );
+        let line_height = 17.0 * scale;
+        let visible = (((layout.detail.bottom() - body_y).max(0.0)) / line_height).floor() as usize;
+        for (index, (text, color)) in lines.iter().take(visible).enumerate() {
+            painter.text(
+                text,
+                Rect::new(x, body_y + index as f32 * line_height, width, line_height),
+                *color,
+                painter.fonts.small,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
     fn paint_footer(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
         let scale = self.render_scale;
         painter.fill(
@@ -3778,6 +4246,11 @@ impl PlannerApp {
                     .clone()
                     .unwrap_or_else(|| page.basis.clone()),
             },
+            PlannerPage::Workerman(page) => match &page.state {
+                PageState::Loading => "Reading the cached Workerman reference…".to_owned(),
+                PageState::Unavailable(_) => "Workerman cache unavailable — F5 retries".to_owned(),
+                PageState::Ready => page.note.clone().unwrap_or_else(|| page.basis.clone()),
+            },
         };
         painter.text(
             &left,
@@ -3803,6 +4276,9 @@ impl PlannerApp {
             }
             FocusArea::Rows if self.model.section == PlannerSection::Fairy => {
                 "↑↓ select  ·  wheel detail  ·  F5 refresh  ·  Esc close"
+            }
+            FocusArea::Rows if self.model.section == PlannerSection::Workerman => {
+                "↑↓ select  ·  F5 refresh  ·  Esc close"
             }
             FocusArea::Rows => "F5 refresh  ·  ↑↓ select  ·  Tab focus  ·  Esc close",
         };
@@ -4263,7 +4739,9 @@ impl PlannerApp {
                     k if k == VK_HOME.0 && navigation => {
                         self.switch_section(PlannerSection::BigDrops)
                     }
-                    k if k == VK_END.0 && navigation => self.switch_section(PlannerSection::Fairy),
+                    k if k == VK_END.0 && navigation => {
+                        self.switch_section(PlannerSection::Workerman)
+                    }
                     k if k == VK_HOME.0 => self.model.select_first(),
                     k if k == VK_END.0 => self.model.select_last(),
                     k if k == VK_PRIOR.0 => self.model.move_selection(-(visible.max(1) as isize)),
@@ -4640,6 +5118,10 @@ fn market_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 5] {
     columns_with(origin_x, width, [0.32, 0.19, 0.13, 0.15, 0.21])
 }
 
+fn workerman_table_columns(origin_x: f32, width: f32) -> [(f32, f32); 4] {
+    columns_with(origin_x, width, [0.46, 0.24, 0.10, 0.20])
+}
+
 fn format_volume(value: Option<f64>) -> String {
     let Some(value) = value.filter(|value| value.is_finite() && *value >= 0.0) else {
         return "—".to_owned();
@@ -4917,7 +5399,7 @@ mod tests {
                 (columns[2].0 + columns[2].1 - layout.table.right()).abs() < 0.001,
                 "Fairy columns must end at the table edge"
             );
-            let last = layout.nav_item(PlannerSection::Fairy);
+            let last = layout.nav_item(PlannerSection::Workerman);
             assert!(last.height > 0.0);
             assert!(last.bottom() < layout.nav.bottom());
             assert!(last.right() <= layout.nav.right());

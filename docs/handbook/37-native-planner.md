@@ -1,32 +1,36 @@
-# 37 · Native planner host, Big Drops, CP, Imperial, Market and Fairy views
+# 37 · Native planner host, Big Drops, CP, Imperial, Market, Fairy and Workerman views
 
 `vision planner` opens the first native planner surface in the Rust engine. Its
 views are **Big Drops** (read-only), **CP Intelligence** (the imported plan,
 cached market quotes and local target and count inputs), **Imperial** (cached
 exact prices, buy/craft rankings and potential delivery totals), **Market**
 (region-scoped cached quotes with unknown-price states and an explicit cache
-reload) and **Fairy Codex** (the bundled treasure catalog plus accepted recorded
-treasure-family finds). It is a preview, not the production planner: the Python app and the
+reload), **Fairy Codex** (the bundled treasure catalog plus accepted recorded
+treasure-family finds) and **Workerman** (the cached public reference plus modeled
+worker income and CP payback). It is a preview, not the production planner: the Python app and the
 browser planner remain the shipped UI, and the engine is not the release binary.
 
 ## Ownership
 
 | Layer | Owns |
 | --- | --- |
-| `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, and Market rows with region and unknown states), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
+| `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, Market rows with region and unknown states, Fairy and Workerman), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
+| `engine/crates/vision-ui/src/workerman_view.rs` | Read-only Workerman page model, missing-value states, output rows and pure tests. It parses only the source snapshot. |
 | `engine/crates/vision-ui/src/planner_window.rs` | The Win32 window, GDI drawing, keyboard and mouse input, focus, scrolling and DPI changes. |
 | `engine/crates/vision-planners/src/profile.rs` | The shared read-only journal, Big Drops snapshot projection, grouped treasure totals and the in-memory snapshot cache. |
 | `engine/crates/vision-planners/src/fairy.rs` | Fairy catalog name matching, run receipts and the recorded treasure-family filter used by the desk. |
 | `engine/crates/vision-planners/src/browser_state.rs` | Sanitizes browser `localStorage` and the combined planner-state export. |
 | `engine/crates/vision-planners/src/native_state.rs` | The bounded, atomic `planner-state.json` reader and writer. |
-| `engine/crates/vision-cli/src/planner.rs` | Supplies all five pages to the host and owns the `vision planner` command; it reads `planner-state.json`, the cached market quote tables and grouped accepted loot for CP, Imperial, Market and Fairy. |
+| `engine/crates/vision-planners/src/workerman.rs` | Cached public Workerman reference validation, exact quote identities and discrete-job CP payback. It never downloads the reference. |
+| `engine/crates/vision-cli/src/planner.rs` | Supplies all six pages to the host and owns the `vision planner` command; it reads `planner-state.json`, the cached market quote tables, the cached Workerman reference and grouped accepted loot for CP, Imperial, Market, Fairy and Workerman. |
 | `engine/crates/vision-cli/src/state_import.rs` | Owns `vision import-state` and its dry-run report. |
 
-The host shell is shared and has five page types today. A new native view needs
+The host shell is shared and has six page types today. A new native view needs
 a page type, a `PlannerSource` method, a layout region and a paint branch, not
 only a `PlannerSection` variant. The views are Big Drops, CP Intelligence,
-Imperial, Market and Fairy Codex. CP and Imperial input edits are page state; they are never
-a profile write. Market region browsing and cache reload are local page state
+Imperial, Market, Fairy Codex and Workerman. CP and Imperial input edits are page state; they are never
+a profile write. Workerman is a read-only cached model: it never fetches, writes
+or runs OCR. Market region browsing and cache reload are local page state
 and read only the existing cache. The explicit **REFRESH QUOTES** action is the
 one live path: it asks Arsha for the visible cached IDs and writes only the
 shared quote cache.
@@ -360,10 +364,34 @@ The wheel does not change the selected treasure. F5 re-reads the ledger and
 catalog; the catalog itself is immutable. The source query creates no table and
 changes no row.
 
+## Workerman view
+
+The **Workerman** rail entry reads the cached `<profile>/workerman-reference.json`
+through `vision_planners::workerman::cached_reference`. The cache is the
+normalized public reference written by the paired Python app; the native view
+never downloads it. A missing, oversized, unreadable or invalid cache shows
+**Workerman cache unavailable** and tells the user to refresh the reference in
+Python. It never shows an empty job list as if the reference were valid.
+
+Each job is modeled with `vision_planners::workerman::model_job` from the
+imported `planner-state.json` CP plan and exact cached quotes. The table lists
+the job name, town, connection CP and modeled net per day. The detail rail shows
+distance, workload, cycle minutes, cycles per day, gross/net/effective income,
+required CP, minimum target, whole-job eligibility, investment, payback and each
+output's modeled yield. **Unpriced** means a quote or modeled income is missing;
+it never becomes zero. A job with no imported CP plan shows a model error in its
+row and detail rail.
+
+The three summary cards show the imported CP target, the selected job's modeled
+net per day and its payback. Missing CP, target, payback or daily income is
+shown as `—` or **Unpriced**. The footer names the cached revision and fetch
+time, or the missing-CP/missing-quote note. Workerman never opens a network
+connection, writes the profile, creates a ledger, captures pixels or uses OCR.
+
 ## Host contract
 
-- **Navigation:** five rail entries, **Big Drops**, **CP Intelligence**,
-  **Imperial**, **Market** and **Fairy Codex**. A click or Up/Down and Home/End
+- **Navigation:** six rail entries, **Big Drops**, **CP Intelligence**,
+  **Imperial**, **Market**, **Fairy Codex** and **Workerman**. A click or Up/Down and Home/End
   switch views while the rail has focus. The browser planner remains the path for
   views that are not ported.
 - **Table:** Big Drops is newest first, with three summary cards and a detail
@@ -454,8 +482,9 @@ route quantities, the mixed whole-batch allocation, lowest-cash order, unknown
 stock and unpriced cash, the target payback state, selection, scrolling, the
 input draft and bounds, focus order, target presets and layout at scaled sizes.
 Fairy tests parse array and object parts, skip unnamed parts, reject an empty or
-nameless catalog, keep positive finds only, and check the five-entry navigation
-and its last-view clamp.
+nameless catalog, keep positive finds only, and check the six-entry navigation
+and its last-view clamp. Workerman tests parse known values, keep missing values
+unknown, preserve an unavailable message and keep the default page loading.
 Big Drops tests cover the heat baseline, burst fallback, unmeasured trophy,
 unknown pace, sparse runs and the full snapshot mapping. Source tests build a
 real SQLite profile with three prior runs, two current events and a saved
@@ -486,14 +515,20 @@ missing owned count must not gain a cash total or a cheapest-order claim. An
 end-to-end test runs `vision import-state` on a browser export, then builds the
 CP page and checks the example flag, target, counts and unknown prices. Import
 tests cover combined, gear and crafting files, malformed values, the dry run and
-the no-ledger guarantee.
+the no-ledger guarantee. Workerman source tests cover a cached reference with an
+imported CP plan, a missing cache, a missing CP plan and an invalid cache; they
+also check that no ledger is created.
 
 The Windows smoke tests open the window on a disposable profile, find the
 window by the child process ID, and verify a clean stop. The window's column
-test checks the three Fairy columns and the fifth rail target at 1024 × 700 and
+test checks the Fairy columns and the last rail target at 1024 × 700 and
 1920 × 1080. The Fairy smoke test writes a disposable ledger, switches to the
-last rail view with real Tab/End messages, and checks 12 treasures, one exact
-Treasure family, three units and no ledger change. The Big Drops test also
+Fairy rail view with real Tab/End/Up messages, and checks 12 treasures, one
+exact Treasure family, three units and no ledger change. The Workerman smoke
+test writes a cached reference and imported CP plan, switches to the last rail
+view with real Tab/End messages, and checks the job, CP, target, unknown modeled
+income, missing-ledger note and that no ledger was created. The Workerman page
+was not visually reviewed at other DPI sizes. The Big Drops test also
 checks that its loot row is unchanged. The CP test imports a
 `vision-cp-plan-v1` example plan with no leaf count into the profile, posts Tab
 and Down to switch the rail to CP Intelligence, clicks the 510 preset, then
