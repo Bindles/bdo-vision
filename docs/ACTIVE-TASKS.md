@@ -12,7 +12,7 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   frames and peak private memory, with one-object `--json` output.
 - [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
   frames and memory before and after the first inference.
-- [x] Engine 0.2.0; 475 Rust tests passed with 0 failed modules and 8 ignored
+- [x] Engine 0.2.0; 488 Rust tests passed with 0 failed modules and 8 ignored
   local-asset/desktop tests; clippy is clean with warnings denied; `--rows` is bounded to
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
@@ -36,20 +36,34 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
   import.
   Shell hotkeys are configurable with per-action fallback. Workspace gate:
-  475 Rust tests passed, 8 ignored local-asset/desktop tests.
+  488 Rust tests passed, 8 ignored local-asset/desktop tests.
 - [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
   navigation, table, detail rail, focus/DPI handling and a bounded loader
   thread. Its first view is a read-only Big Drops journal from the shared
   `vision_planners::profile` projection; a missing ledger or broken quote cache
   is unavailable, not zero. A disposable-profile window smoke test passes; the
-  remaining planner views and the P6 cutover remain open.
+  remaining planner views (Craft, Grind and Command Center) and the P6
+  cutover remain open.
+- [x] P7 native Workerman view: the **Workerman** rail entry in `vision planner`
+  reads the cached `<profile>/workerman-reference.json`, the imported CP plan
+  and exact cached quotes through `vision_planners::workerman`. It shows job,
+  town, connection CP, modeled net per day, required CP, minimum target,
+  investment, payback and output yields. A missing cache, missing CP plan,
+  missing quote or invalid value stays visibly unknown, never zero. The view
+  never fetches the network, writes the profile, captures pixels or runs OCR.
+  An unreadable planner state makes the page unavailable; a malformed or
+  out-of-range CP plan shows an invalid-plan error instead of using defaults,
+  and long output lists scroll in the detail rail with a line counter. Pure
+  page tests, six source tests and a disposable-profile window smoke test cover
+  the ready, missing and invalid states; the layout was not visually reviewed
+  at other DPI sizes.
 - [x] P7 browser-state handoff: CP Intelligence exports the six saved planner
   keys as one `bdo-vision-planner-state/v1` file. `vision import-state` also
   accepts a raw key map, a gear build backup and a crafting-plans export, then
   writes a bounded, atomic `<profile>/planner-state.json`. It never opens the
   ledger; malformed values stay absent and an empty import writes nothing. The
-  native CP, Imperial and Gear views consume this file; the remaining native
-  views remain open.
+  native CP, Imperial, Gear and Workerman views consume this file; the remaining
+  native views remain open.
 - [x] P7 native CP consumer view: the **CP Intelligence** rail entry in
   `vision planner` reads `<profile>/planner-state.json` on the loader thread. It
   shows the imported CP, progress, target and byproduct counts. A missing count,
@@ -197,7 +211,7 @@ filters survive while prices stay unknown. The table,
   bounded by core count. A synthetic CP pair measured 0.269 → 0.160 s (−40 %).
   Inputs, pass order, agreement and merge rules are unchanged.
 - [x] One flag table now feeds every CLI family (15 families; 41 CLI unit
-  tests, 475 workspace tests passed, 8 ignored).
+  tests, 488 workspace tests passed, 8 ignored).
 - [ ] A 6× row gain over this engine is not reachable with the pinned model: the
   ONNX graph alone is 5.3–5.7 ms/row (P0). It needs a smaller or quantized model
   and a new accuracy gate; dynamic int8 changed decoded text and failed batch

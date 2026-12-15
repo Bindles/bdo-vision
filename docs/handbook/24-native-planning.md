@@ -89,7 +89,10 @@ the Fairy vault or claims ownership. The native **Gear Studio** page reads the
 imported `vision-gear-v1` builds from `planner-state.json` and shows the active
 build, current and target slots, enhancement and the sheet AP/AAP/DP; missing
 state, builds, slots and invalid items stay explicit unknown states. It writes
-nothing. See [the native planner contract](37-native-planner.md).
+nothing. The native **Workerman** page reads the cached public reference, the
+imported CP plan and exact cached quotes, and shows modeled net per day, target,
+payback and output yields; missing cache, CP, quote or income stays unknown and
+it never downloads or writes. See [the native planner contract](37-native-planner.md).
 
 Buy stock must cover all required meals/elixirs. Craft stock reconsiders recipe
 variants/substitutions and verifies each aggregated input quantity. An actual

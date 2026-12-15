@@ -213,16 +213,26 @@ impl GearPage {
                 "No imported gear builds. Export native state from Gear Studio, then run vision import-state.",
             );
         };
-        let builds: Vec<GearBuild> = builds
-            .iter()
-            .take(MAX_BUILDS)
-            .filter_map(GearBuild::from_value)
-            .collect();
-        if builds.is_empty() {
+        if builds.len() > MAX_BUILDS {
+            return Self::unavailable(
+                "Too many gear builds in the imported state. Export native state again.",
+            );
+        }
+        let mut parsed = Vec::with_capacity(builds.len());
+        for build in builds {
+            let Some(build) = GearBuild::from_value(build) else {
+                return Self::unavailable(
+                    "An imported gear build is invalid. Export native state again.",
+                );
+            };
+            parsed.push(build);
+        }
+        if parsed.is_empty() {
             return Self::unavailable(
                 "No usable gear builds in the imported state. Export native state again.",
             );
         }
+        let builds = parsed;
         let active = object
             .get("active")
             .and_then(Value::as_str)
@@ -390,7 +400,12 @@ mod tests {
 
     #[test]
     fn missing_or_invalid_state_is_unavailable_not_an_empty_build() {
-        for value in [json!(null), json!({}), json!({"builds": []}), json!({"builds": [{}]})] {
+        for value in [
+            json!(null),
+            json!({}),
+            json!({"builds": []}),
+            json!({"builds": [{}]}),
+        ] {
             let page = GearPage::from_gear(&value);
             assert!(!page.state.is_ready());
             assert!(page.builds.is_empty());
@@ -417,6 +432,18 @@ mod tests {
         assert!(page.state.is_ready());
         assert_eq!(page.builds[0].current.len(), 1);
         assert_eq!(page.builds[0].current[0].0, "belt");
+    }
+
+    #[test]
+    fn a_mixed_valid_and_invalid_build_list_is_unavailable() {
+        let page = GearPage::from_gear(&json!({
+            "builds": [
+                {"id": "b1", "name": "Main", "current": {}, "target": {}, "sheet": {}},
+                {"name": "No id", "current": {}, "target": {}, "sheet": {}}
+            ]
+        }));
+        assert!(matches!(page.state, PageState::Unavailable(_)));
+        assert!(page.builds.is_empty());
     }
 
     #[test]

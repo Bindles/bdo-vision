@@ -50,8 +50,10 @@ Tesseract for recognition, SQLite for history and a loopback HTTP bridge for the
 browser platform. A standalone Windows package bundles Python; the checked build
 still requires Tesseract English separately. The native reader directory contains
 the Rust 2.0 preview, not the production replacement. Its WP1 checkpoint now runs
-the loot producer inside `vision desktop` behind `--loot-reader`; Python remains
-the production reader until the 300+ labelled holdout and live client checks pass.
+the loot producer inside `vision desktop` behind `--loot-reader`; the native
+planner host also has seven views, including Gear Studio and Workerman. Python
+remains the production reader until the 300+ labelled holdout and live client
+checks pass.
 
 The browser has dependency-free calculator code, local saved plans and small SVG
 graphs. Gear, Fairy, Grind, Big Drops, Crafting and CP share navigation but retain
@@ -383,7 +385,7 @@ security, JavaScript and handbook checks. Its extracted Windows package passed t
 native-widget, bridge, history-integrity and synthetic-OCR checks. Later calculator
 work added further tests; exact current counts belong to the release's check report.
 
-The WP1 engine checkpoint passed 471 Rust tests with 8 ignored local-asset or
+The current engine preview passes 488 Rust tests with 8 ignored local-asset or
 desktop tests. The ignored desktop suite used a real WGC window named
 `BlackDesert64.exe`, PP-OCRv6, the evidence tracker and SQLite to write chat,
 item-log and rare-log rows, check exact ledger contents, refuse a second owner and

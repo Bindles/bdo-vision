@@ -389,7 +389,7 @@ decision and lands first.
 has a working Windows capture path, saved-layout geometry, ink bands, batched
 row recognition, a profile lock with verified backups, and a CLI (`doctor`,
 `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `backup`, `export`). The
-workspace holds **471 passing Rust tests, 0 failed, 8 ignored** plus the local
+workspace holds **488 passing Rust tests, 0 failed, 8 ignored** plus the local
 real-model, Windows OCR and desktop-window regressions (`cargo test -p vision-cli
 --test model_batch -- --ignored`, the tool-reader test, `cargo test -p vision-ocr
 windows_ocr::tests -- --ignored` and `cargo test -p vision-cli --test
@@ -458,8 +458,9 @@ routes open SQLite read-only and never create the price schema. `workerman.norma
 is ported, while the GitHub refresh download stays Python-only. P7's rule ports
 now include Big Drops classification/heat/journal, Fairy Codex observations,
 Imperial box comparisons with a Python golden fixture, and browser-state import.
-The shared native planner host and its Big Drops, CP, Imperial, Market, Fairy and Gear
-views are `vision planner`; the remaining native views and the cutover remain open.
+The shared native planner host and its Big Drops, CP, Imperial, Market, Fairy,
+Gear and Workerman views are `vision planner`; the remaining native views and
+the cutover remain open.
 Market region browsing and cache reload do not fetch provider prices. The
 explicit **REFRESH QUOTES** action uses the existing Arsha provider path and
 writes only positive quotes and provider details; unknown prices stay unknown.
@@ -474,7 +475,7 @@ reader worker, but it still has no tool capture producer unless started with
 `/durability` live. The native session owner is timer-only: it applies start,
 pause and finish and publishes no invented loot. The separate
 `--loot-reader` producer writes accepted ledger rows. The native shell (P4) is a
-working preview, the native planner host (P7) has six views, and Python remains
+working preview, the native planner host (P7) has seven views, and Python remains
 the production reader until P6.
 
 P7 now has a browser-state handoff. CP Intelligence exports the saved
@@ -486,8 +487,8 @@ map, the gear **Export builds** file and the crafting **Export plans** file. It
 sanitizes the values with the existing browser-state rules and writes only a
 bounded, atomic `<profile>/planner-state.json`; it never opens or creates the
 ledger. A malformed value stays absent, an empty import writes nothing, and a
-native view must treat a missing state as unknown. The CP, Imperial and Gear
-views read this file today; the remaining native views stay open, so "open in
+native view must treat a missing state as unknown. The CP, Imperial, Gear and
+Workerman views read this file today; the remaining native views stay open, so "open in
 place" covers browser state and not only
 SQLite.
 
@@ -564,7 +565,7 @@ and crafting. Both are usable, under these rules:
 
 ## 8. Open decisions
 
-1. **P7 scope order:** which planner view first after the loot/grind dashboard?
+1. **P7 remaining order:** Craft, Grind or Home/Command Center next after the seven exported views?
 2. **P8 launch shape:** read-only share links first, or accounts and sync together?
 3. **UI look:** egui default styling, or invest in a custom theme in P4?
 4. **Minimum CPU:** which oldest machine must still run it?

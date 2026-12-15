@@ -30,16 +30,16 @@ At this specification's date the workspace contains:
   private weekly recap, local planners, bridge and disposable benchmarks.
   `python dev.py check` passes **585 tests**.
 - **Rust preview:** engine workspace version 0.2.0 with 15 crates.
-  `cargo test --workspace` passes **471 tests, 0 failed, 8 ignored** (ignored
+  `cargo test --workspace` passes **488 tests, 0 failed, 8 ignored** (ignored
   tests require local model, Windows OCR or desktop-session assets), and
   `cargo clippy --workspace --all-targets -- -D warnings` is clean.
 - **Rust surfaces already present:** verified-window capture, PP-OCRv6 row
   recognition, deterministic replay, profile lock and verified backups, the
   local bridge and security rules, `/durability`, the `/app` control center,
   the native session timer, the tray/HUD/settings shell, the tool-durability
-  reader, the WP1 native loot producer behind `--loot-reader` and six native
-  planner views (Big Drops, CP Intelligence, Imperial, Market, Fairy Codex and
-  Gear Studio).
+  reader, the WP1 native loot producer behind `--loot-reader` and seven native
+  planner views (Big Drops, CP Intelligence, Imperial, Market, Fairy Codex,
+  Gear Studio and Workerman).
 - **Still preview-only:** the app does not yet own the complete loot reader,
   the full shell overlays and panels, every native planner, or the final
   cutover. Tesseract is still used by some preview readers. Those gaps are the
@@ -168,7 +168,7 @@ values stay absent/unknown. Provider price fetches remain explicit only.
 
 ### Remaining native view inventory
 
-The native planner currently has six views. These Python/browser surfaces still
+The native planner currently has seven views. These Python/browser surfaces still
 need a native view or an explicit compatibility route before RC1:
 
 - Home / live overview.
@@ -182,7 +182,6 @@ need a native view or an explicit compatibility route before RC1:
   released on close.
 - The complete Craft suite: recipe planner, chain simulator, production
   workshop/line, weight planner, economy, timers and detailed craft tracking.
-- CP Intelligence and its Workerman model; Gear Studio and saved builds.
 - Existing tray, HUD, overlays, live panels, dock, settings, palette and OBS
   stream page.
 
@@ -281,9 +280,8 @@ desktop E2E uses `--no-tier2`, so a live tier-2 run is part of that human check.
 
 - Finish every surface in the remaining native view inventory: Home, Command
   Center, Sessions/Insights/History, Capture/OCR diagnostics, Screenshot Lab and
-  inventory reader, the full Craft suite, CP/Workerman, Gear Studio and all
-  shell surfaces. The five existing planner views stay the reference for data
-  and unknown-state handling.
+  inventory reader, the full Craft suite and all shell surfaces. The seven
+  existing planner views stay the reference for data and unknown-state handling.
 - Split each new planner view into its own module; no new view is added to the
   two existing multi-thousand-line files unchanged.
 - Share one planner-state loader and one calculation layer; never duplicate a

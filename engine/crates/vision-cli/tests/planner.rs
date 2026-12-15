@@ -222,7 +222,9 @@ fn planner_opens_a_big_drops_window_and_stops() {
         "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("planner: local Big Drops, CP, Imperial, Market, Fairy and Gear views"),
+        stdout.contains(
+            "planner: local Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views"
+        ),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("planner: stopped"), "stdout: {stdout}");
@@ -278,8 +280,9 @@ fn planner_reads_the_fairy_catalog_and_recorded_treasure_finds() {
     let child = spawn_planner(&profile, 6_000);
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
-    post_key(window, VK_END.0);
-    post_key(window, VK_UP.0); // End is Gear; one step back is Fairy.
+    post_key(window, VK_END.0); // Workerman is last.
+    post_key(window, VK_UP.0); // Gear.
+    post_key(window, VK_UP.0); // Fairy.
     let output = child.wait_with_output().expect("wait for vision planner");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -309,14 +312,14 @@ fn planner_reads_the_fairy_catalog_and_recorded_treasure_finds() {
     );
 }
 
-/// Import two gear builds into a disposable profile and open the last rail
+/// Import two gear builds into a disposable profile and open the Gear rail
 /// entry. The page reads only `planner-state.json`; the profile must still hold
 /// no ledger. The second build is active, and the first build keeps one current
 /// and one target slot.
 #[cfg(windows)]
 #[test]
 fn planner_reads_imported_gear_without_a_ledger() {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB, VK_UP};
 
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("profile");
@@ -357,7 +360,8 @@ fn planner_reads_imported_gear_without_a_ledger() {
     let child = spawn_planner(&profile, 5_000);
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
-    post_key(window, VK_END.0);
+    post_key(window, VK_END.0); // Workerman is last.
+    post_key(window, VK_UP.0); // Gear.
     let output = child.wait_with_output().expect("wait for vision planner");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -876,9 +880,10 @@ fn planner_reads_market_regions_and_reloads_the_cache() {
     let child = spawn_planner(&profile, 12_000);
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
-    post_key(window, VK_END.0);
-    post_key(window, VK_UP.0); // End is Gear; one step back is Fairy.
-    post_key(window, VK_UP.0); // Two steps back is Market.
+    post_key(window, VK_END.0); // Workerman is last.
+    post_key(window, VK_UP.0); // Gear.
+    post_key(window, VK_UP.0); // Fairy.
+    post_key(window, VK_UP.0); // Market.
     std::thread::sleep(std::time::Duration::from_millis(1_200));
     click_market_control(window, "EU");
     std::thread::sleep(std::time::Duration::from_millis(900));
@@ -1148,6 +1153,92 @@ fn sampled_browser_mixed_plans_match_native() {
             }
         }
     }
+}
+
+/// The Workerman view reads the cached reference and imported CP plan, shows
+/// unknown modeled income without inventing a price, and leaves the profile
+/// without a ledger.
+#[cfg(windows)]
+#[test]
+fn planner_reads_the_cached_workerman_page() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_TAB};
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let reference = serde_json::json!({
+        "schema": 1,
+        "source": "https://github.com/shrddr/workermanjs",
+        "revision": "0123456789abcdef0123456789abcdef01234567",
+        "fetchedAt": 1_700_000_000.0,
+        "jobs": [{
+            "id": "1",
+            "name": "Wheat · Wheat",
+            "town": "Velia",
+            "townKey": "1",
+            "connectionCp": 2,
+            "path": ["1"],
+            "distance": 180.0,
+            "workload": 200.0,
+            "samples": 10,
+            "outputs": [{"id": "1", "name": "Wheat", "quantity": 2.0, "giant": 3.0}]
+        }]
+    });
+    std::fs::write(
+        vision_planners::workerman::reference_path(&profile),
+        serde_json::to_string(&reference).unwrap(),
+    )
+    .unwrap();
+    let state = serde_json::json!({
+        "schema": 1,
+        "imported_at": "2026-12-09T12:00:00Z",
+        "accepted": ["vision-cp-plan-v1"],
+        "cp_plan": {
+            "cp": 490,
+            "percent": 19.26,
+            "target": 500,
+            "counts": {"catalyst": 750_000, "witch": 0}
+        }
+    });
+    std::fs::write(
+        vision_planners::native_state::path(&profile),
+        serde_json::to_string(&state).unwrap(),
+    )
+    .unwrap();
+
+    let child = spawn_planner(&profile, 5_000);
+    let window = wait_for_planner_window(child.id());
+    post_key(window, VK_TAB.0);
+    post_key(window, VK_END.0);
+    let output = child.wait_with_output().expect("wait for vision planner");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let trace = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("planner: page "))
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("parse page summary"))
+        .find(|page| page["view"] == "workerman")
+        .expect("the Workerman page must trace after loading");
+    assert_eq!(trace["state"], "ready");
+    assert_eq!(trace["rows"], 1);
+    assert_eq!(trace["cp"], 490);
+    assert_eq!(trace["target"], 500);
+    assert_eq!(trace["first"]["name"], "Wheat · Wheat");
+    assert!(trace["first"]["effective_per_day"].is_null());
+    assert!(trace["first"]["error"].is_null());
+    assert!(
+        trace["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("No profile ledger"))
+    );
+    assert!(
+        !profile.join("loot-history.sqlite3").exists(),
+        "a Workerman read must not create a ledger"
+    );
 }
 
 /// The native route uses the same whole-bundle arithmetic as the CP domain.

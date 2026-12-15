@@ -27,7 +27,7 @@ native planner cutover.
 | `vision-bridge` | P2 transport plus P3/P5 routes and the compiled control center: `/durability` + `/health`, `/app`, CSP, security tests, local price/activity/craft/Workerman/gear contracts, the OBS stream page, the grind command queue and one-shot CP/equipment readers |
 | `vision-planners` | P3 domain: price-book cache, loot valuation, timer/grind sessions, craft models and panel replies, CP/target plan, Workerman jobs, gear backups; P7 rules for Big Drops, Fairy Codex, Imperial and browser-state import |
 | `vision-readers` | P5 explicit readers: bounded two-pass CP HUD OCR, equipment catalog/title parsing, Tesseract child processes and the user-started tooltip sweep; a miss returns no values |
-| `vision-ui` | Native P4/P7 shell preview: Win32 tray, click-through status HUD, configurable global hotkeys, settings window, bounded settings file and the shared planner host with Big Drops, CP, Imperial, Market, Fairy and Gear views |
+| `vision-ui` | Native P4/P7 shell preview: Win32 tray, click-through status HUD, configurable global hotkeys, settings window, bounded settings file and the shared planner host with Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views |
 
 ## Commands
 
@@ -101,7 +101,7 @@ when a model set can be found, and opens the compiled control center. The page
 polls `/app-state` once a second for the verified tool row, recent local loot
 and bridge identity; it is read-only, uses no external assets and stores no
 browser state. If no model set exists it starts the dashboard and P3 routes
-without a live reader instead of failing the whole app. The legacy planner is still served at `/planner`; the native planner views are `vision planner` (Big Drops, CP Intelligence, Imperial and Market), while the remaining planner views and the P6 cutover stay open. Imperial reads exact cached item IDs and the imported CP, ranks buy and craft boxes for both craft types, applies the Guru-only filter, and separates potential daily profit from unrecorded actual deliveries. Unknown stock and price stay unknown. Market reads NA/EU cached rows without changing the saved region; an item without a quote stays UNKNOWN, and Reload re-reads only the local cache, not a provider. Big Drops reads accepted loot plus the saved insight sessions and grind spots read-only: it shows heat, the prior same-spot sample, and owned trophies with a personal observed hours-per-event pace. A missing session schema shows **TROPHY SECURED**, never an invented rate. CP Intelligence lets the user edit the imported target and byproduct counts in memory; the table shows the single-product NEED, whole BUNDLES, SHORT / LEFT and owned complete-batch VALUE, updates them live, and is not saved. A CP progress line and bar show the exact position and bundle cost. The selected row has ROUTE, STOCK and PAYBACK panels for the single-product exchange and stock split. A fourth MIXED PLAN panel spends owned whole batches from the lowest priced cash value per 900 EXP first, uses catalog order without a complete price set, and shows the target mix opportunity cost. PAYBACK reports that cost; break-even stays unknown until an income plan exists. The CP view reads the cached market quote tables read-only from the profile ledger when it exists, creates no ledger, and never invents a missing price. `vision import-state` saves the browser's combined planner export as a bounded, read-only-friendly `planner-state.json`; the CP view consumes that file plus the local quote cache.
+without a live reader instead of failing the whole app. The legacy planner is still served at `/planner`; the native planner views are `vision planner` (Big Drops, CP Intelligence, Imperial, Market, Fairy, Gear Studio and Workerman), while the remaining planner views and the P6 cutover stay open. Imperial reads exact cached item IDs and the imported CP, ranks buy and craft boxes for both craft types, applies the Guru-only filter, and separates potential daily profit from unrecorded actual deliveries. Unknown stock and price stay unknown. Market reads NA/EU cached rows without changing the saved region; an item without a quote stays UNKNOWN, and Reload re-reads only the local cache, not a provider. Big Drops reads accepted loot plus the saved insight sessions and grind spots read-only: it shows heat, the prior same-spot sample, and owned trophies with a personal observed hours-per-event pace. A missing session schema shows **TROPHY SECURED**, never an invented rate. CP Intelligence lets the user edit the imported target and byproduct counts in memory; the table shows the single-product NEED, whole BUNDLES, SHORT / LEFT and owned complete-batch VALUE, updates them live, and is not saved. A CP progress line and bar show the exact position and bundle cost. The selected row has ROUTE, STOCK and PAYBACK panels for the single-product exchange and stock split. A fourth MIXED PLAN panel spends owned whole batches from the lowest priced cash value per 900 EXP first, uses catalog order without a complete price set, and shows the target mix opportunity cost. PAYBACK reports that cost; break-even stays unknown until an income plan exists. The CP view reads the cached market quote tables read-only from the profile ledger when it exists, creates no ledger, and never invents a missing price. `vision import-state` saves the browser's combined planner export as a bounded, read-only-friendly `planner-state.json`; the CP view consumes that file plus the local quote cache.
 If the legacy planner is absent, `vision app` still serves `/app` and the P3
 routes; the planner button is disabled instead of making the app unlaunchable.
 
@@ -435,13 +435,14 @@ nothing is downloaded at build or run time.
 
 On this machine, 6–15 Dec 2026:
 
-- `cargo test --workspace`: **471 passed, 0 failed, 8 ignored** (the real-model,
+- `cargo test --workspace`: **488 passed, 0 failed, 8 ignored** (the real-model,
   Windows OCR and desktop-window tests need local assets or a desktop session),
   including the P3 Python
   golden replay (`vision-planners/tests/parity.rs`) and 35 `vision-tools`
   parser/verifier tests. The native shell adds 19 `vision-ui` settings/HUD/hotkey tests,
-  three desktop host-mapping tests and three lifecycle tests (one opens and
-  closes the native settings window; one drives the first HUD hotkey). The
+  three `desktop` host tests (one opens and closes the native settings window;
+  one drives the first HUD hotkey) and four `lifecycle` process tests for the
+  profile lock and listener release. The
   real-model regressions are separate and ignored by
   default because their assets are gitignored: `cargo test -p vision-cli --test
   model_batch -- --ignored`, `cargo test -p vision-cli tool_reader --
@@ -558,8 +559,8 @@ On this machine, 6–15 Dec 2026:
   empty shared-loot rows and never claims a captured drop. The native producer
   writes the ledger, which `/app-state` reads. Craft quote routes serve cached details or
   bridge-written base quotes (and mark missing craft IDs); provider refreshes
-  remain Python's job. The native planner has six views (Big Drops, CP,
-  Imperial, Market, Fairy and Gear); the remaining views and the exclusive
+  remain Python's job. The native planner has seven views (Big Drops, CP,
+  Imperial, Market, Fairy, Gear and Workerman); the remaining views and the exclusive
   Python cutover (P6) are not done. The P4 shell is a working preview surface; the full
   overlay/panel scope and the remaining P7 views remain open.
 - **The P1 holdout and live-client checks are still open.** Windows OCR tier 2
