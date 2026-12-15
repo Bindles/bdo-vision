@@ -25,8 +25,8 @@ with tempfile.TemporaryDirectory(prefix='vision-portable-check-') as folder:
     started=time.monotonic()
     result=subprocess.run([str(stage/'desktop/BDO-Vision.exe'),'--self-check','--self-check-report',str(report),
                            '--ocr-fixture',str(folder/'generated/tests/fixtures/item-drop-log.png')],
-                          env=env,cwd=stage,timeout=30)
-    assert result.returncode==0,'Executable self-check failed'
+                          env=env,cwd=stage,timeout=30,capture_output=True,text=True)
+    assert result.returncode==0,'Executable self-check failed:\n'+result.stdout+result.stderr
     details=json.loads(report.read_text());assert details['ok'],details
     assert details['version']==manifest['version']==version,'Executable, manifest and source release versions differ'
     details['seconds']=round(time.monotonic()-started,3);details['zip_bytes']=archive.stat().st_size
