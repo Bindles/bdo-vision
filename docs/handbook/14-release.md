@@ -4,7 +4,7 @@
 
 The canonical repository is [Bindles/bdo-vision](https://github.com/Bindles/bdo-vision). The previous `bindlez/bdo-vision` repository remains as a legacy snapshot. The first stable release is [v1.12.0](https://github.com/Bindles/bdo-vision/releases/tag/v1.12.0). At that release, `gear-planner` was the active release branch. Older documents describing only `main` are historical; inspect the current workflow before assuming a branch will publish.
 
-The build-ready Rust desktop target is [the 2.0 specification](../V2-SPEC.md). It is the scope and gate authority for 2.0; the phase history stays in [the rewrite plan](../REWRITE-PLAN.md).
+The build-ready Rust desktop target is [the 2.0 specification](../V2-SPEC.md). It is the scope and gate authority for 2.0; the phase history stays in [the rewrite plan](../REWRITE-PLAN.md). The WP1 native loot producer is implemented in the preview and its automated gate passes, but the 300+ labelled holdout and live client checks remain open; do not describe it as the production reader.
 
 Use focused branches, small meaningful commits and reviewable diffs. Commit code and tests together when they define one behavior. Keep documentation contracts in step with changes. A checkpoint is an annotated tag of clean source; it is not a history backup. Never force-update a published version tag or silently replace its ZIP.
 

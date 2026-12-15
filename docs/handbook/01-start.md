@@ -1,6 +1,6 @@
 # 01 · Start here
 
-This handbook describes the app that exists in this checkout. BDO Vision combines a Python/Tk Windows desktop app, local SQLite history, a local HTTP bridge and a browser planner. Python orchestrates capture and recognition; Tesseract performs production OCR. Pillow handles images. The C++ reader is an experiment, not the production recognizer. A Windows ZIP bundles Python but currently still requires Tesseract English separately. Do not advertise it as dependency-free.
+This handbook describes the app that exists in this checkout. BDO Vision combines a Python/Tk Windows desktop app, local SQLite history, a local HTTP bridge and a browser planner. Python orchestrates capture and recognition; Tesseract performs production OCR. Pillow handles images. The Rust 2.0 preview is an experiment, not the production recognizer; its WP1 checkpoint now runs a native loot producer behind `vision desktop --loot-reader`, but the 300+ holdout and live client checks remain open. A Windows ZIP bundles Python but currently still requires Tesseract English separately. Do not advertise it as dependency-free.
 
 ## Your first safe edit
 
@@ -21,7 +21,7 @@ For a persistent sandbox use `python dev.py run --profile build/my-dev-profile`.
 
 ## First navigation route
 
-The Rust 2.0 target is [the 2.0 specification](../V2-SPEC.md). Read [the architecture](02-architecture.md), then [the editing map](03-editing-map.md). If changing recognition, read [OCR contracts](05-ocr.md) before editing. If changing silver calculations, read [valuation](09-economy.md). Finish every behavior change with [testing](11-testing.md), and follow [release and recovery](14-release.md) before packaging.
+The Rust 2.0 target is [the 2.0 specification](../V2-SPEC.md); [the engine README](../../engine/README.md) records the WP1 preview commands and evidence. Read [the architecture](02-architecture.md), then [the editing map](03-editing-map.md). If changing recognition, read [OCR contracts](05-ocr.md) before editing. If changing silver calculations, read [valuation](09-economy.md). Finish every behavior change with [testing](11-testing.md), and follow [release and recovery](14-release.md) before packaging.
 
 ## What the developer commands do
 

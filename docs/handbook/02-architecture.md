@@ -6,6 +6,8 @@
 
 The normal path is: verify the visible BDO window, capture a bounded region, recognize in a background worker, validate a result, deliver it to Tk with `root.after`, commit accepted facts, update a bounded bridge snapshot and refresh the visible UI. Capturing a frame is not proof it was readable. Reading a counter is not proof the tool is in use. Sending an HTTP update is not proof a browser applied it.
 
+The Rust 2.0 preview is a separate runtime in `engine/`, not a second production owner. Its WP1 checkpoint runs capture → pipeline → evidence → SQLite inside `vision desktop --loot-reader`; the bridge takes the profile lock before listening, and native Start/Pause/Stop controls change scheduling only. Python remains the production reader until the 300+ labelled holdout and live client checks pass. Do not run the preview and the Python app against the same profile at the same time.
+
 ## Ownership boundaries
 
 | Layer | Owns | Must not do |

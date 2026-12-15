@@ -1,4 +1,4 @@
-# 2.0 engine (P1 preview) — December 14, 2026
+# 2.0 engine (P1 preview) — December 15, 2026
 
 The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
 
@@ -12,8 +12,8 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   frames and peak private memory, with one-object `--json` output.
 - [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
   frames and memory before and after the first inference.
-- [x] Engine 0.2.0; 455 Rust tests passed with 0 failed modules and 4 ignored
-  local-asset tests; clippy is clean with warnings denied; `--rows` is bounded to
+- [x] Engine 0.2.0; 465 Rust tests passed with 0 failed modules and 8 ignored
+  local-asset/desktop tests; clippy is clean with warnings denied; `--rows` is bounded to
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
   recognizer caps each batch at three rows internally.
@@ -36,7 +36,7 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
   import.
   Shell hotkeys are configurable with per-action fallback. Workspace gate:
-  455 Rust tests passed, 4 ignored local-asset tests.
+  465 Rust tests passed, 8 ignored local-asset/desktop tests.
 - [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
   navigation, table, detail rail, focus/DPI handling and a bounded loader
   thread. Its first view is a read-only Big Drops journal from the shared
@@ -185,18 +185,30 @@ filters survive while prices stay unknown. The table,
   bounded by core count. A synthetic CP pair measured 0.269 → 0.160 s (−40 %).
   Inputs, pass order, agreement and merge rules are unchanged.
 - [x] One flag table now feeds every CLI family (15 families; 41 CLI unit
-  tests, 455 workspace tests passed, 4 ignored).
+  tests, 465 workspace tests passed, 8 ignored).
 - [ ] A 6× row gain over this engine is not reachable with the pinned model: the
   ONNX graph alone is 5.3–5.7 ms/row (P0). It needs a smaller or quantized model
   and a new accuracy gate; dynamic int8 changed decoded text and failed batch
   parity, so it stays unshipped.
+- [x] WP1 native loot producer (`vision desktop --loot-reader`): the bridge
+  owns the profile lock before listening; Start/Pause/Stop change scheduling
+  only. Chat, item-log and rare-log use the existing capture → pipeline →
+  evidence → SQLite path. Ignored desktop tests cover all three feeds, exact
+  ledger contents, a second-owner refusal and every existing frame fixture with
+  its own feed and expected events.
+- [x] WP1 tier 2: bounded Windows.Media.Ocr second reader (three rows per scan,
+  300 ms per call), two-frame slot hold inside 900 ms, first-sighting timestamp,
+  extra-receipt rejection and expiry without a late write. The reader lives in
+  `vision-ocr`; a real-row smoke test passes.
 - [ ] P1's 300-drop labelled corpus and live BDO acceptance; no accuracy claim yet.
+  The desktop E2E uses `--no-tier2`; a live tier-2 run remains part of this check.
 - [x] Peak private memory is 113 MB with the shipped three-row batch (77 MB
   after one row, 43 MB after model load), inside the ≤120 MB target. Batch 4
   peaks near 180 MB and batch 8 near 313 MB, so the pipeline cap is three.
 - [ ] The batch-3 cap and 113 MB peak are measured on this host/model/runtime;
   a different export must be re-measured before any wider claim.
-- [ ] Windows OCR escalation (tier 2) is not wired into the pipeline.
+- [x] Windows OCR escalation (tier 2) is wired into the pipeline and bounded;
+  see the WP1 tier-2 entry above.
 - [x] P2 bridge transport (`vision-bridge`, `vision bridge`): paired
   Host/Origin + CSP, `/durability`, `/health`, planner/Fairy, snapshots,
   acks/show, SSE takeover, eight-worker and framing/timeout limits;
@@ -208,12 +220,13 @@ filters survive while prices stay unknown. The table,
   is not the native tray/HUD shell.
 - [x] Native session owner (`vision app`, `vision bridge`, `vision desktop`):
   publishes a no-run/live `/stream-state` snapshot, publishes an empty-loot
-  `crafting_loot` snapshot and consumes start/pause/finish commands. It is a
-  timer only; no native loot capture or invented values.
+  `crafting_loot` snapshot and consumes start/pause/finish commands. It remains
+  a timer only; the separate `--loot-reader` producer writes accepted ledger
+  rows and never invents values.
 - [x] P4 native shell preview (`vision desktop`): Win32 notification-area icon,
   click-through status HUD anchored to the verified BDO client, global
-  hotkeys, native settings window, bounded atomic preferences and clean
-  bridge/tool-reader shutdown. A hidden-window smoke test, a native settings
+  hotkeys, native settings window, bounded atomic preferences, Start/Pause/Stop
+  for the optional loot producer and clean bridge/tool-reader shutdown. A hidden-window smoke test, a native settings
   test and a synthetic game-window HUD check pass; paused/closed readers stay
   visibly historical, and the settings/tray paths handle keyboard traversal
   and Explorer restart. Full reveal/craft overlays, live panels and live BDO
@@ -233,9 +246,10 @@ filters survive while prices stay unknown. The table,
   are served; a miss is `rejected`/unknown with no values.
 - [ ] The P5 app loop beyond the standalone bridge (native shell scheduling,
   Lite Use/detailed-craft policy, guild/loot coordination) remains P4/P6 work.
-  The native session controller now consumes `/grind-command` and publishes
-  timer-only stream/loot snapshots, but it has no loot capture. The CP/equipment
-  readers still need live-BDO/Tesseract acceptance.
+  The native session controller consumes `/grind-command` and publishes
+  timer-only stream/loot snapshots; the separate WP1 producer now supplies
+  native loot capture. The CP/equipment readers still need live-BDO/Tesseract
+  acceptance.
 - [x] P3 local domain contracts (`vision-planners` + bridge): price cache and
   market writes, timer/grind valuation, craft model/panel validation, CP and
   target plan, cached Workerman modeling, gear backup save/load. A Python

@@ -2,7 +2,7 @@
 
 ## A BDO Vision engineering field paper
 
-December 14, 2026 · Living project report · Editable Markdown source
+December 15, 2026 · Living project report · Editable Markdown source
 
 **Narrative disclosure:** The first-person narrator is a fictional learning human,
 as requested by the project's owner. This is a literary frame around actual design
@@ -49,7 +49,9 @@ The production desktop application uses Python and Tk, Pillow for image work,
 Tesseract for recognition, SQLite for history and a loopback HTTP bridge for the
 browser platform. A standalone Windows package bundles Python; the checked build
 still requires Tesseract English separately. The native reader directory contains
-an experiment, not the production replacement.
+the Rust 2.0 preview, not the production replacement. Its WP1 checkpoint now runs
+the loot producer inside `vision desktop` behind `--loot-reader`; Python remains
+the production reader until the 300+ labelled holdout and live client checks pass.
 
 The browser has dependency-free calculator code, local saved plans and small SVG
 graphs. Gear, Fairy, Grind, Big Drops, Crafting and CP share navigation but retain
@@ -381,6 +383,13 @@ security, JavaScript and handbook checks. Its extracted Windows package passed t
 native-widget, bridge, history-integrity and synthetic-OCR checks. Later calculator
 work added further tests; exact current counts belong to the release's check report.
 
+The WP1 engine checkpoint passed 465 Rust tests with 8 ignored local-asset or
+desktop tests. The ignored desktop suite used a real WGC window named
+`BlackDesert64.exe`, PP-OCRv6, the evidence tracker and SQLite to write chat,
+item-log and rare-log rows, check exact ledger contents, refuse a second owner and
+replay every existing frame fixture. A separate Windows OCR smoke test read one
+real row. These are path tests, not the labelled holdout or a live-client run.
+
 In a private saved-pair replay, initial tool acquisition used six OCR calls and about
 1.019 seconds; the subsequent changed-field read used four calls and about 0.494
 seconds. A focused quest replay took about 1.091 seconds compared with about 1.977
@@ -420,6 +429,8 @@ while a safe installed-app restart waits for the player.
   public planning formula as an observed distribution.
 - A native BDO-specific recognition experiment compared against the same labeled
   scenes before replacing the established production reader.
+- A 300+ labelled drop holdout and live-client run for the native `--loot-reader`
+  path, including tier 2, before it replaces Python.
 - Automated consistency checks for data-source changes, recipe identities and CP
   exchange rewards after game patches.
 
@@ -476,11 +487,52 @@ Reproduce the figures with `python dev.py bench` and
 `python dev.py profile-center`; the full tables and scope are in
 [Measured performance](https://github.com/Bindles/bdo-vision/blob/main/docs/V3-PERFORMANCE.md).
 
+## 28. Why the loot producer moved inside the app
+
+The Python app still owns production capture. The Rust 2.0 preview had a reader,
+but the desktop shell could not feed it, so the session published empty loot. That
+split was a risk: two owners, two locks, and an interface that could look alive
+while no producer existed.
+
+WP1 moved the existing capture → pipeline → evidence → store path into a
+`vision-loot-reader` thread inside `vision desktop`, behind `--loot-reader`. The
+bridge takes the profile lock before it listens; the capture thread does not take
+it again. A second process is refused. The tray menu and the settings window both
+carry Start, Pause/Resume and Stop; those controls change scheduling only, and the
+lock stays owned. A closed window marks the producer failed instead of leaving a
+dead Running state.
+
+The abstain rule did not change. A rejected, damaged, ambiguous or unreadable row
+never becomes loot. Tier 2 is on by default for the producer; `--no-tier2` turns
+off the Windows OCR second reader for a run. When it is on, tier 2 is bounded to
+three rows per scan and 300 ms per Windows OCR call. A candidate is accepted only when the same item and quantity
+appear at the same slot on two frames inside 900 ms. The confirmation keeps the
+first sighting timestamp; extra receipts reject the band; expiry publishes
+nothing. Stop and pause reset evidence so a resumed capture starts from a fresh
+baseline.
+
+The evidence is synthetic, not live. The ignored desktop tests use a real WGC
+window named `BlackDesert64.exe`, PP-OCRv6, the evidence tracker and SQLite. They
+cover chat, item-log and rare-log, exact ledger contents, a second-owner refusal,
+and every existing frame fixture with its own feed and expected events. The
+Windows OCR smoke test reads one real row. The 300+ labelled holdout and live
+client checks remain open. Python remains the production reader.
+
+The session snapshot remains timer-only; it does not read the ledger. The
+producer writes accepted rows directly, so there is one capture path and one
+writer, not a second in-memory copy.
+
+Why this matters: a native app that cannot produce loot is a shell. Moving the
+producer inside the app makes the lock, controls, abstain policy and ledger one
+producer path. It also makes the next acceptance work honest: the tests can fail
+on a duplicate, a late write or a second owner before a player sees a wrong row.
+
 ## Sources and reproducibility
 
 - [Project source and developer handbook](https://github.com/Bindles/bdo-vision/tree/main): production modules, tests, builders and editable documentation.
 - [Measured performance](https://github.com/Bindles/bdo-vision/blob/main/docs/V3-PERFORMANCE.md): disposable 100,000-row benchmark and mapped Tk profile behind section 27.
 - [BDO Vision 2.0 Rust specification](https://github.com/Bindles/bdo-vision/blob/main/docs/V2-SPEC.md): the build-ready RC1 scope, work packages, automated gates and human-only acceptance checklist for the full native Rust desktop.
+- [Rust engine README](https://github.com/Bindles/bdo-vision/blob/main/engine/README.md): WP1 commands, the ignored desktop and Windows OCR tests, and the open holdout/live-client checks.
 - [BDolytics crafting reference](https://bdolytics.com/en/crafting?category=alchemy): public calculator controls and factual recipe/model data; original Vision implementation.
 - [Public recipe data](https://bdolytics.com/api/trpc/calculator.getCraftingRecipes), [material groups](https://bdolytics.com/api/trpc/calculator.getMaterialGroups), [cooking mastery](https://bdolytics.com/api/trpc/calculator.getMasteryCooking), [alchemy mastery](https://bdolytics.com/api/trpc/calculator.getMasteryAlchemy), [processing mastery](https://bdolytics.com/api/trpc/calculator.getMasteryProcessing): checked November 2, 2026; response hashes recorded in the catalog provenance file.
 - [Arsha API](https://api.arsha.io/): public regional market quotes; exact price basis and timestamps remain part of each snapshot.

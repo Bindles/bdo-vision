@@ -1,9 +1,10 @@
 # BDO Vision 2.0 — rewrite plan
 
-Status: **decided**, 2026-12-06. P0–P3 and the P5 tool-durability producer live
-in `engine/`; P4 has a working native tray/HUD/settings shell preview. P6
-cutover and the remaining P7 planner views remain open. The Python app remains the
-production reader until the P1 gate passes.
+Status: **decided**, 2026-12-06. P0–P3, the P5 tool-durability producer and the
+WP1 native loot producer live in `engine/`; P4 has a working native
+tray/HUD/settings shell preview. P6 cutover and the remaining P7 planner views
+remain open. The Python app remains the production reader until the P1 gate
+passes.
 
 The build-ready definition of done is [the 2.0 Rust specification](V2-SPEC.md).
 It turns this phase plan into the RC1 scope, work packages and release gates.
@@ -388,9 +389,11 @@ decision and lands first.
 has a working Windows capture path, saved-layout geometry, ink bands, batched
 row recognition, a profile lock with verified backups, and a CLI (`doctor`,
 `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `backup`, `export`). The
-workspace holds **455 passing Rust tests, 0 failed, 4 ignored** plus the local
-real-model and Tesseract regressions (`cargo test -p vision-cli --test
-model_batch -- --ignored` and the tool-reader test) —
+workspace holds **465 passing Rust tests, 0 failed, 8 ignored** plus the local
+real-model, Windows OCR and desktop-window regressions (`cargo test -p vision-cli
+--test model_batch -- --ignored`, the tool-reader test, `cargo test -p vision-ocr
+windows_ocr::tests -- --ignored` and `cargo test -p vision-cli --test
+desktop_loot -- --ignored`) —
 `vision-core`, `vision-catalog`, `vision-ocr`, `vision-receipt`, `vision-frame`,
 `vision-store`, `vision-pipeline`, `vision-evidence`, `vision-capture` and
 `vision-cli`. WGC matched painted pixels exactly and copied 240×160 in 0.90 ms;
@@ -407,9 +410,14 @@ rejected and the ledger stayed five rows. `capture --record` shares the same
 empty-baseline gate. A second replay backed up the ledger before appending. `--feed item-log` is explicit, so a chat trade line
 cannot become loot; rare-log bare rows are accepted as `Rare drop`.
 
-This remains a **P1 preview**. The 300-drop accuracy corpus is open, so no
-accuracy claim is made; reviewing frames is still manual, but `vision label`
-and `vision replay --labels --gate` now produce and score `labels.json`.
+This remains a **P1 preview**. WP1 now runs the same capture → pipeline →
+evidence → SQLite path inside `vision desktop --loot-reader`; the bridge owns
+the profile lock and native Start/Pause/Stop controls change scheduling only. The ignored desktop
+tests cover chat, item-log and rare-log rows, exact ledger contents, a
+second-owner refusal and every existing frame fixture. The 300-drop accuracy
+corpus is still open, so no accuracy claim is made; reviewing frames is still
+manual, but `vision label` and `vision replay --labels --gate` now produce and
+score `labels.json`.
 
 **P2 status:** the bridge transport is ported in `vision-bridge` and exposed as
 `vision bridge`: paired Host/Origin rules, CSP and the shipped protective
@@ -463,9 +471,11 @@ Domain writes take the advisory profile lock, so a concurrent Python owner gets 
 of a racing write. The standalone bridge now owns the explicit CP/equipment
 reader worker, but it still has no tool capture producer unless started with
 `--tool-reader`; a native app must call `Bridge::publish_reading` to make
-`/durability` live. The native session owner is timer-only: it applies start, pause and finish and
-publishes no invented loot. The native shell (P4) is a working preview, the native planner host (P7) has five views, and Python remains the production reader
-until P6.
+`/durability` live. The native session owner is timer-only: it applies start,
+pause and finish and publishes no invented loot. The separate
+`--loot-reader` producer writes accepted ledger rows. The native shell (P4) is a
+working preview, the native planner host (P7) has five views, and Python remains
+the production reader until P6.
 
 P7 now has a browser-state handoff. CP Intelligence exports the saved
 `vision-gear-v1`, `vision.craft.studio.v1`, `vision.craft.roadmap.v1`,
@@ -492,12 +502,16 @@ Settings support keyboard traversal, the tray survives Explorer restarts, hotkey
 bindings are configurable in `shell-settings.json` with per-action fallback, and a
 browser `/show` request opens the dashboard through the native host. `vision
 app` remains the browser-dashboard path. Both paths start the native session
-owner, so `/stream-state` and `/grind-command` work outside bridge tests. Its
-loot snapshot is explicitly empty because the native app has no loot producer.
+owner, so `/stream-state` and `/grind-command` work outside bridge tests. With
+`--loot-reader`, the desktop-owned producer writes the ledger; the session
+snapshot stays timer-only and does not read it. Without the flag, the loot
+snapshot stays explicitly empty.
+The tray and settings window expose Start/Pause/Stop for that producer, and a
+second process is refused while the bridge owns the profile lock.
 
 The full P4 surface is not complete: the Python app's reveal/craft overlays,
-live panels, native planners and configurable shortcuts, plus complete
-settings-DPI parity, are still open. The shell has been exercised against a
+live panels, the remaining native planners, plus complete settings-DPI parity,
+are still open. The shell has been exercised against a
 synthetic BDO-named window and a disposable profile; live BDO placement,
 multi-monitor movement and full overlay behavior still need game testing.
 `/planner` continues to serve the legacy browser planner.

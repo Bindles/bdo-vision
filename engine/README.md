@@ -433,18 +433,21 @@ nothing is downloaded at build or run time.
 
 ## What was verified
 
-On this machine, 6–14 Dec 2026:
+On this machine, 6–15 Dec 2026:
 
-- `cargo test --workspace`: **455 passed, 0 failed, 4 ignored** (the real-model
-  and Tesseract tests need local assets), including the P3 Python
+- `cargo test --workspace`: **465 passed, 0 failed, 8 ignored** (the real-model,
+  Windows OCR and desktop-window tests need local assets or a desktop session),
+  including the P3 Python
   golden replay (`vision-planners/tests/parity.rs`) and 35 `vision-tools`
   parser/verifier tests. The native shell adds 19 `vision-ui` settings/HUD/hotkey tests,
   three desktop host-mapping tests and three lifecycle tests (one opens and
   closes the native settings window; one drives the first HUD hotkey). The
   real-model regressions are separate and ignored by
   default because their assets are gitignored: `cargo test -p vision-cli --test
-  model_batch -- --ignored` and `cargo test -p vision-cli tool_reader --
-  --ignored`. `cargo clippy --workspace --all-targets`: no warnings. `python
+  model_batch -- --ignored`, `cargo test -p vision-cli tool_reader --
+  --ignored`, `cargo test -p vision-ocr windows_ocr::tests -- --ignored` and
+  `cargo test -p vision-cli --test desktop_loot -- --ignored`. `cargo clippy
+  --workspace --all-targets`: no warnings. `python
   dev.py doctor` passes; the Python regression suite is a separate gate and is
   not claimed by this engine commit.
 - WGC on a painted test window matched the painted pixels exactly; copying a

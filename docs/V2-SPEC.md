@@ -30,15 +30,15 @@ At this specification's date the workspace contains:
   private weekly recap, local planners, bridge and disposable benchmarks.
   `python dev.py check` passes **585 tests**.
 - **Rust preview:** engine workspace version 0.2.0 with 15 crates.
-  `cargo test --workspace` passes **455 tests, 0 failed, 4 ignored** (ignored
-  tests require local model or Tesseract assets), and
+  `cargo test --workspace` passes **465 tests, 0 failed, 8 ignored** (ignored
+  tests require local model, Windows OCR or desktop-session assets), and
   `cargo clippy --workspace --all-targets -- -D warnings` is clean.
 - **Rust surfaces already present:** verified-window capture, PP-OCRv6 row
   recognition, deterministic replay, profile lock and verified backups, the
   local bridge and security rules, `/durability`, the `/app` control center,
   the native session timer, the tray/HUD/settings shell, the tool-durability
-  reader and five native planner views (Big Drops, CP Intelligence, Imperial,
-  Market, Fairy Codex).
+  reader, the WP1 native loot producer behind `--loot-reader` and five native
+  planner views (Big Drops, CP Intelligence, Imperial, Market, Fairy Codex).
 - **Still preview-only:** the app does not yet own the complete loot reader,
   the full shell overlays and panels, every native planner, or the final
   cutover. Tesseract is still used by some preview readers. Those gaps are the
@@ -145,7 +145,7 @@ reference; the Rust implementation must match their numbers and unknown states.
 | Tool durability | Two-frame whole-label verification, explicit live-use confirmation, stale `signal` preserved, Lite Use stops OCR | `vision-tools` tests + synthetic two-frame test + live human check |
 | Quests and CP/equipment readers | Bounded two-pass readers; agreement required; explicit rejected/unknown states; no Tesseract in the shipped binary | Reader tests + synthetic strips + live human check |
 | Command Center | Today, 7-day and lifetime totals, trend, heat strip, streaks, top items, daily/weekly/silver goals, recent sessions, reader health, weekly recap export/copy, Ctrl+K palette | Parity against Python queries on copied synthetic profiles + UI smoke |
-| Grind/session owner | Start, pause, finish, timer-only ownership, observed/excluded time, label and goal handling, no invented loot when no loot producer is active | Session lifecycle tests + bridge command tests |
+| Grind/session owner | Start, pause, finish, timer-only ownership, observed/excluded time, label and goal handling, no invented loot; the separate `--loot-reader` producer writes accepted rows | Session lifecycle tests + bridge command tests |
 | Native shell | Tray, click-through HUD, global hotkeys, settings, startup/backup/restore, single-instance lock, keyboard focus, DPI and multi-monitor behavior | Win32 UI tests + synthetic-window capture + human DPI/placement check |
 | Overlays and live panels | Big Drop reveal, crafting status, live dock/panels, timer feedback, optional sound, saved snapping, snooze/lock, OBS stream page | Geometry/model tests + human live placement check |
 | Crafting suite | Recipe planner, chain simulator, production workshop/line, weight planner, economy/costs, timers, detailed craft tracking, saved state import/export | Golden parity against shipped planner formulas + JSON fixtures |
@@ -239,6 +239,18 @@ may overlap, but none is "done" on an unverified claim.
   hold path without changing the abstain rule.
 - Add a synthetic end-to-end app capture test and replay every existing fixture.
 - Leave only the 300+ labelled drop holdout and live client checks to the human.
+
+**Status (15 Dec 2026):** the automated WP1 path is implemented and committed.
+`vision desktop --loot-reader` starts the native producer, the bridge takes the
+profile lock before listening, and the tray/settings controls change scheduling
+without releasing it. Tier 2 is bounded to three rows per scan and 300 ms per
+Windows OCR call; a candidate is accepted only when the same item and quantity
+appear at the same slot on two frames inside 900 ms, with the first sighting
+timestamp. The ignored desktop tests cover chat, item-log and rare-log capture,
+exact ledger contents, a second-owner refusal and every existing frame fixture
+with its own feed and expected events. The Windows OCR smoke test reads one real
+row. The 300+ labelled holdout and live client checks remain human-only; the
+desktop E2E uses `--no-tier2`, so a live tier-2 run is part of that human check.
 
 ### WP2 — Finish readers without Tesseract (P5)
 
