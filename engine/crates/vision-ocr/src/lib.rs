@@ -4,6 +4,19 @@
 //! the final class to a space. Input is RGB, height 48, `value / 127.5 - 1`,
 //! planar CHW — the exact preprocessing the P0 spike verified.
 
+use image::RgbImage;
+
+pub mod windows_ocr;
+
+pub use windows_ocr::WindowsOcr;
+
+/// A second, independent row reader. `WindowsOcr` implements this on Windows;
+/// tests use a deterministic fake. `None` means unavailable or unreadable and
+/// leaves the row unknown.
+pub trait RowEscalator {
+    fn read_row(&mut self, row: &RgbImage) -> Option<String>;
+}
+
 /// Character dictionary, one entry per line (the Paddle `character_dict`).
 #[derive(Debug, Default, Clone)]
 pub struct Dictionary {

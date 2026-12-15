@@ -21,6 +21,9 @@ const BOOLEAN_FLAGS: &[&str] = &[
     "--uncapped",
     "--no-arena",
     "--text",
+    "--tier2",
+    "--no-tier2",
+    "--loot-reader",
     "--low-memory",
     "--tool-reader",
     "--tool-background",
@@ -90,6 +93,23 @@ const DESKTOP_ONLY: &[&str] = &[
     "--run-for-ms",
 ];
 
+/// Flags that only configure the desktop loot producer. Without
+/// `--loot-reader` they would be silently ignored, so the desktop arm rejects
+/// them unless the producer is enabled.
+pub const LOOT_OPTIONS: &[&str] = &[
+    "--loot-reader",
+    "--background",
+    "--feed",
+    "--region",
+    "--bands",
+    "--rows",
+    "--scan-ms",
+    "--session",
+    "--catalog",
+    "--verbose",
+    "--no-tier2",
+];
+
 fn joined(blocks: &[&[&'static str]]) -> Vec<&'static str> {
     blocks
         .iter()
@@ -104,9 +124,14 @@ impl Family {
             Family::ToolReader => TOOL_READER.to_vec(),
             Family::Bridge => joined(&[BRIDGE_COMMON, TOOL_READER, HELP]),
             Family::App => joined(&[BRIDGE_COMMON, TOOL_READER, APP_COMMON, HELP]),
-            Family::Desktop => {
-                joined(&[BRIDGE_COMMON, TOOL_READER, APP_COMMON, DESKTOP_ONLY, HELP])
-            }
+            Family::Desktop => joined(&[
+                BRIDGE_COMMON,
+                TOOL_READER,
+                APP_COMMON,
+                DESKTOP_ONLY,
+                LOOT_OPTIONS,
+                HELP,
+            ]),
             Family::Planner => joined(&[&["--profile", "--run-for-ms"], HELP]),
             Family::ImportState => joined(&[&["--file", "--profile", "--dry-run", "--json"], HELP]),
             Family::Doctor => joined(&[&["--profile", "--json", "--check"], HELP]),
@@ -132,6 +157,7 @@ impl Family {
                     "--catalog",
                     "--verbose",
                     "--json",
+                    "--tier2",
                 ],
                 HELP,
             ]),
@@ -409,6 +435,7 @@ mod tests {
                     "--catalog",
                     "--verbose",
                     "--json",
+                    "--tier2",
                     "--help",
                     "-h",
                 ],
@@ -558,6 +585,17 @@ mod tests {
                     "--no-hud",
                     "--open-settings",
                     "--run-for-ms",
+                    "--loot-reader",
+                    "--background",
+                    "--feed",
+                    "--region",
+                    "--bands",
+                    "--rows",
+                    "--scan-ms",
+                    "--session",
+                    "--catalog",
+                    "--verbose",
+                    "--no-tier2",
                     "--help",
                     "-h",
                 ],

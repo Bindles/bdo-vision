@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 use vision_catalog::Catalog;
 use vision_core::ItemEvent;
-use vision_evidence::{PopupSnapshots, Slots, TextFeedSnapshots};
+use vision_evidence::{PendingOutcome, PopupSnapshots, SlotHolds, Slots, TextFeedSnapshots};
 use vision_frame::{RowCache, fingerprint};
 use vision_ocr::{Dictionary, batch_chw, ctc_greedy, normalize_chw};
 use vision_receipt::{ParseOptions, is_quantity_line, parse_events};
@@ -29,6 +29,16 @@ pub const LINE_WIDTH: u32 = 480;
 /// flattens (7.1 ms single, 6.2 ms/row at 3). Three keeps the whole reader inside
 /// the original ≤120 MB peak budget; a six-row cold frame is two batches.
 pub const MAX_BATCH_ROWS: usize = 3;
+
+/// Most unresolved rows escalated to the second reader in one scan. The first
+/// reader already ran, so each extra call is a bounded cost: a frame with many
+/// damaged rows can never turn into an unbounded OCR queue.
+pub const MAX_TIER2_ROWS: usize = 3;
+
+/// A tier-2 candidate must be seen twice, at the same slot, inside this window.
+/// The hold keeps the first timestamp, so a late confirmation still writes the
+/// first sighting time, and an expired hold never writes late.
+pub const TIER2_HOLD_MS: u64 = 900;
 
 /// A feed cannot have more rows than this. Real panels are well under it; the
 /// bound stops a mistyped `--rows` from allocating an enormous row cache.
@@ -81,9 +91,15 @@ impl FeedKind {
     }
 }
 
+pub use vision_ocr::RowEscalator;
+
 #[derive(Debug, Default, Clone)]
 pub struct FrameOutcome {
     pub events: Vec<ItemEvent>,
+    /// First-sighting time in Unix milliseconds for each event. `None` means
+    /// the row was accepted on the first pass and uses the frame time; a
+    /// tier-2 confirmation carries its first sighting, not the later frame.
+    pub event_at_ms: Vec<Option<u64>>,
     pub ambiguous: bool,
     pub recognized: usize,
     pub resolved: usize,
@@ -96,6 +112,11 @@ pub struct FrameOutcome {
     pub items: Vec<Option<String>>,
     /// How many row bands the frame was cut into (equal or detected).
     pub bands: usize,
+    /// Rows accepted after the second reader confirmed the same candidate on a
+    /// second frame. These never bypass the normal tracker.
+    pub escalated: usize,
+    /// Rows waiting for the second-frame confirmation. They are not events.
+    pub held: usize,
 }
 
 /// The pure part of one row: parse, resolve, and count. It depends only on the
@@ -268,6 +289,7 @@ pub struct FeedPipeline {
     /// cap is part of the key so a changed limit cannot reuse stale cuts.
     ink_bands: Option<(u64, usize, Vec<RgbImage>)>,
     tracker: Tracker,
+    holds: SlotHolds,
 }
 
 impl FeedPipeline {
@@ -293,7 +315,14 @@ impl FeedPipeline {
             last_scan: None,
             ink_bands: None,
             tracker: Tracker::for_kind(kind),
+            holds: SlotHolds::new(TIER2_HOLD_MS),
         }
+    }
+
+    /// Change the confirmation window. The capture path uses the default; a
+    /// caller with a slower scan cadence can widen it explicitly.
+    pub fn set_tier2_window(&mut self, window_ms: u64) {
+        self.holds = SlotHolds::new(window_ms);
     }
 
     pub fn rows(&self) -> usize {
@@ -320,12 +349,25 @@ impl FeedPipeline {
         dict: &Dictionary,
         feed: &RgbImage,
     ) -> Result<FrameOutcome> {
+        self.process_frame_with(session, dict, feed, 0, None)
+    }
+
+    /// Equal-row processing with an optional second reader and the captured
+    /// timestamp used by the two-frame hold. `now_ms` is monotonic milliseconds.
+    pub fn process_frame_with(
+        &mut self,
+        session: &mut Session,
+        dict: &Dictionary,
+        feed: &RgbImage,
+        now_ms: u64,
+        escalator: Option<&mut dyn RowEscalator>,
+    ) -> Result<FrameOutcome> {
         validate_rows(feed.height(), self.rows)?;
         let band = feed.height() / self.rows as u32;
         let sources: Vec<BandSource<'_>> = (0..self.rows)
             .map(|index| BandSource::Rows(feed, index as u32 * band, band))
             .collect();
-        self.process_sources(session, dict, &sources)
+        self.process_sources(session, dict, &sources, now_ms, escalator)
     }
 
     /// Process bands that the caller cut from the feed (for example the ink
@@ -336,8 +378,19 @@ impl FeedPipeline {
         dict: &Dictionary,
         bands: &[RgbImage],
     ) -> Result<FrameOutcome> {
+        self.process_bands_with(session, dict, bands, 0, None)
+    }
+
+    pub fn process_bands_with(
+        &mut self,
+        session: &mut Session,
+        dict: &Dictionary,
+        bands: &[RgbImage],
+        now_ms: u64,
+        escalator: Option<&mut dyn RowEscalator>,
+    ) -> Result<FrameOutcome> {
         let sources: Vec<BandSource<'_>> = bands.iter().map(BandSource::Image).collect();
-        self.process_sources(session, dict, &sources)
+        self.process_sources(session, dict, &sources, now_ms, escalator)
     }
 
     fn process_sources(
@@ -345,6 +398,8 @@ impl FeedPipeline {
         session: &mut Session,
         dict: &Dictionary,
         sources: &[BandSource<'_>],
+        now_ms: u64,
+        escalator: Option<&mut dyn RowEscalator>,
     ) -> Result<FrameOutcome> {
         // An empty band list is not the same as an unreadable row: it means the
         // panel had no visible text. The popup tracker needs that signal to
@@ -359,6 +414,7 @@ impl FeedPipeline {
             "a scan band has no pixels; equal rows must fit inside the frame"
         );
         self.cache.resize(sources.len());
+        self.holds.retain_slots(sources.len());
 
         // Fingerprint every band first. A consecutive identical scan can
         // answer from the memo without a row lookup, a text parse or a catalog
@@ -368,7 +424,11 @@ impl FeedPipeline {
             prints.push(source.print());
         }
         let scan = scan_fingerprint(&prints);
-        if let Some((last, memo)) = &self.last_scan
+        // A pending tier-2 hold must see the next frame, even when every pixel is
+        // still. No other still frame bypasses the memo.
+        let waiting_for_confirmation = escalator.is_some() && !self.holds.is_empty();
+        if !waiting_for_confirmation
+            && let Some((last, memo)) = &self.last_scan
             && *last == scan
         {
             return Ok(Self::replay_scan(
@@ -420,19 +480,34 @@ impl FeedPipeline {
         merge_wrapped(&mut texts, self.kind.options());
 
         let mut slots = Vec::with_capacity(texts.len());
-        let mut items = Vec::with_capacity(texts.len());
-        let mut resolved = 0usize;
+        let mut abstained_slots = Vec::new();
         let mut abstained = 0usize;
         let mut extra_receipts = 0usize;
-        for text in &texts {
+        for (slot, text) in texts.iter().enumerate() {
             let read = self.reads.get_or_parse(text, self.kind, &self.catalog);
             extra_receipts += read.extra_receipts;
             abstained += usize::from(read.abstained);
-            resolved += usize::from(read.event.is_some());
-            items.push(read.event.as_ref().map(|event| event.item.clone()));
+            if read.abstained {
+                abstained_slots.push(slot);
+            }
             slots.push(read.event);
         }
+        let (escalated, held, tier2_extra, accepted_at) = self.apply_tier2(
+            sources,
+            &mut slots,
+            &abstained_slots,
+            &dirty_slots,
+            now_ms,
+            escalator,
+        );
+        extra_receipts += tier2_extra;
+        let items = slots
+            .iter()
+            .map(|slot| slot.as_ref().map(|event| event.item.clone()))
+            .collect();
+        let resolved = slots.iter().filter(|slot| slot.is_some()).count();
         let (events, ambiguous) = self.tracker.ingest(slots.clone(), empty);
+        let event_at_ms = Self::event_times(&events, &slots, &accepted_at);
         self.last_scan = Some((
             scan,
             ScanMemo {
@@ -443,6 +518,7 @@ impl FeedPipeline {
         ));
         Ok(FrameOutcome {
             events,
+            event_at_ms,
             ambiguous,
             recognized,
             resolved,
@@ -450,7 +526,124 @@ impl FeedPipeline {
             abstained,
             items,
             bands: sources.len(),
+            escalated,
+            held,
         })
+    }
+
+    /// Try the second reader on unresolved rows and hold each candidate until
+    /// the same slot agrees on the next frame.
+    ///
+    /// Only a dirty row starts a new hold. A hold, however, may confirm on a
+    /// still frame: the whole-scan memo is bypassed while a hold exists, and the
+    /// row is re-read from its source pixels. A failed or different second read
+    /// drops the hold. It never publishes a late or guessed event.
+    fn apply_tier2(
+        &mut self,
+        sources: &[BandSource<'_>],
+        slots: &mut Slots,
+        abstained_slots: &[usize],
+        dirty_slots: &[usize],
+        now_ms: u64,
+        escalator: Option<&mut dyn RowEscalator>,
+    ) -> (usize, usize, usize, Vec<Option<u64>>) {
+        let mut accepted_at = vec![None; sources.len()];
+        let Some(reader) = escalator else {
+            self.holds.clear_all();
+            return (0, 0, 0, accepted_at);
+        };
+        // A row that resolved on the first pass is no longer waiting.
+        for slot in 0..sources.len() {
+            if !abstained_slots.contains(&slot) {
+                self.holds.clear(slot);
+            }
+        }
+        let mut targets: Vec<(usize, bool)> = (0..sources.len())
+            .filter(|slot| self.holds.contains(*slot))
+            .map(|slot| (slot, true))
+            .collect();
+        for slot in abstained_slots {
+            if !self.holds.contains(*slot) && dirty_slots.contains(slot) {
+                targets.push((*slot, false));
+            }
+        }
+        targets.truncate(MAX_TIER2_ROWS);
+
+        let mut escalated = 0usize;
+        let mut held = 0usize;
+        let mut extra_receipts = 0usize;
+        for (slot, existing) in targets {
+            let Some(source) = sources.get(slot) else {
+                continue;
+            };
+            let line = source.resized(self.width);
+            let Some(text) = reader.read_row(&line) else {
+                if existing {
+                    self.holds.clear(slot);
+                }
+                continue;
+            };
+            let read = RowRead::parse(&text, self.kind, &self.catalog);
+            // A second read with more than one receipt cannot prove which row
+            // the band belongs to. Report the extras and keep the slot unknown
+            // instead of accepting the first and silently dropping the rest.
+            if read.extra_receipts > 0 {
+                extra_receipts += read.extra_receipts;
+                self.holds.clear(slot);
+                slots[slot] = None;
+                continue;
+            }
+            let Some(event) = read.event else {
+                if existing {
+                    self.holds.clear(slot);
+                }
+                continue;
+            };
+            match self
+                .holds
+                .observe(&event.item, event.quantity, slot, now_ms)
+            {
+                PendingOutcome::Awaiting => {
+                    slots[slot] = None;
+                    held += 1;
+                }
+                PendingOutcome::Confirmed(first_seen_ms) => {
+                    slots[slot] = Some(event);
+                    accepted_at[slot] = Some(first_seen_ms);
+                    escalated += 1;
+                }
+                PendingOutcome::Discarded | PendingOutcome::Expired => {
+                    slots[slot] = None;
+                }
+            }
+        }
+        (escalated, held, extra_receipts, accepted_at)
+    }
+
+    /// Align accepted first-sighting times with the tracker's returned events.
+    /// The tracker emits fresh events in slot order, so each event is matched
+    /// from the previous slot onward; a same-item repeat cannot steal an
+    /// earlier slot's time.
+    fn event_times(
+        events: &[ItemEvent],
+        slots: &[Option<ItemEvent>],
+        accepted_at: &[Option<u64>],
+    ) -> Vec<Option<u64>> {
+        let mut next_slot = 0usize;
+        events
+            .iter()
+            .map(|event| {
+                let found =
+                    (next_slot..slots.len()).find(|slot| slots[*slot].as_ref() == Some(event));
+                match found {
+                    Some(slot) => {
+                        next_slot = slot + 1;
+                        accepted_at.get(slot).copied().flatten()
+                    }
+                    None => None,
+                }
+            })
+            .collect()
     }
 
     /// Answer a repeated scan from its memo: items, counts and the tracker
@@ -465,6 +658,7 @@ impl FeedPipeline {
         let (events, ambiguous) = tracker.ingest(memo.slots.clone(), empty);
         FrameOutcome {
             events,
+            event_at_ms: Vec::new(),
             ambiguous,
             recognized: 0,
             resolved: memo.slots.iter().filter(|slot| slot.is_some()).count(),
@@ -476,6 +670,8 @@ impl FeedPipeline {
                 .map(|slot| slot.as_ref().map(|event| event.item.clone()))
                 .collect(),
             bands,
+            escalated: 0,
+            held: 0,
         }
     }
 
@@ -489,6 +685,18 @@ impl FeedPipeline {
         feed: &RgbImage,
         maximum: usize,
     ) -> Result<FrameOutcome> {
+        self.process_ink_with(session, dict, feed, maximum, 0, None)
+    }
+
+    pub fn process_ink_with(
+        &mut self,
+        session: &mut Session,
+        dict: &Dictionary,
+        feed: &RgbImage,
+        maximum: usize,
+        now_ms: u64,
+        escalator: Option<&mut dyn RowEscalator>,
+    ) -> Result<FrameOutcome> {
         let print = fingerprint(feed.as_raw());
         let reuse = matches!(
             &self.ink_bands,
@@ -499,7 +707,13 @@ impl FeedPipeline {
         } else {
             detect_bands(feed, maximum)
         };
-        let outcome = self.process_bands(session, dict, &bands)?;
+        // With a hold, reuse the cuts but run the rows again; a still frame is
+        // the only way an Item Log popup can confirm its second frame.
+        let bypass_memo = escalator.is_some() && !self.holds.is_empty();
+        if bypass_memo {
+            self.last_scan = None;
+        }
+        let outcome = self.process_bands_with(session, dict, &bands, now_ms, escalator)?;
         self.ink_bands = Some((print, maximum, bands));
         Ok(outcome)
     }
@@ -510,6 +724,7 @@ impl FeedPipeline {
         self.reads.clear();
         self.last_scan = None;
         self.ink_bands = None;
+        self.holds.clear_all();
         self.tracker = Tracker::for_kind(self.kind);
     }
 }
@@ -1069,6 +1284,133 @@ mod tests {
         assert_eq!(outcome.resolved, 3);
         assert_eq!(outcome.items, vec![Some("Black Stone".to_owned()); 3]);
         assert_eq!(outcome.bands, 3);
+    }
+
+    struct FauxReader(&'static str);
+
+    impl RowEscalator for FauxReader {
+        fn read_row(&mut self, _: &RgbImage) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+    }
+
+    #[test]
+    fn tier_two_holds_once_then_uses_the_normal_tracker() {
+        let catalog = Catalog::from_names(["Black Stone"]);
+        let mut pipeline = FeedPipeline::with_kind(1, FeedKind::Chat, catalog);
+        let image = feed(100, 50);
+        let sources = [BandSource::Image(&image)];
+        let mut slots: Slots = vec![None];
+        let mut reader = FauxReader("You have obtained [Black Stone] x 7");
+
+        let (escalated, held, extra, accepted_at) =
+            pipeline.apply_tier2(&sources, &mut slots, &[0], &[0], 1_000, Some(&mut reader));
+        assert_eq!((escalated, held, extra), (0, 1, 0));
+        assert!(accepted_at[0].is_none());
+        assert!(slots[0].is_none(), "a first sighting must not be accepted");
+        assert!(pipeline.holds.contains(0));
+
+        let (escalated, held, extra, accepted_at) =
+            pipeline.apply_tier2(&sources, &mut slots, &[0], &[], 1_100, Some(&mut reader));
+        assert_eq!((escalated, held, extra), (1, 0, 0));
+        let event = slots[0].as_ref().expect("the second frame confirms");
+        assert_eq!((event.item.as_str(), event.quantity), ("Black Stone", 7));
+        assert_eq!(
+            accepted_at[0],
+            Some(1_000),
+            "a confirmation keeps the first sighting time"
+        );
+        assert!(!pipeline.holds.contains(0));
+    }
+
+    #[test]
+    fn tier_two_drops_a_changed_candidate_and_a_missing_second_read() {
+        let catalog = Catalog::from_names(["Black Stone", "Cron Stone"]);
+        let mut pipeline = FeedPipeline::with_kind(1, FeedKind::Chat, catalog);
+        let image = feed(100, 50);
+        let sources = [BandSource::Image(&image)];
+        let mut slots: Slots = vec![None];
+        let mut reader = FauxReader("You have obtained [Black Stone] x 7");
+        pipeline.apply_tier2(&sources, &mut slots, &[0], &[0], 0, Some(&mut reader));
+        let mut changed = FauxReader("You have obtained [Cron Stone] x 7");
+        let (escalated, held, extra, _) =
+            pipeline.apply_tier2(&sources, &mut slots, &[0], &[], 100, Some(&mut changed));
+        assert_eq!((escalated, held, extra), (0, 0, 0));
+        assert!(slots[0].is_none());
+        assert!(!pipeline.holds.contains(0));
+
+        let mut missing = FauxReader("not a receipt");
+        pipeline.apply_tier2(&sources, &mut slots, &[0], &[0], 200, Some(&mut missing));
+        assert!(!pipeline.holds.contains(0), "a failed second read drops");
+    }
+
+    #[test]
+    fn tier_two_rejects_a_band_with_more_than_one_receipt() {
+        let catalog = Catalog::from_names(["Black Stone", "Cron Stone"]);
+        let mut pipeline = FeedPipeline::with_kind(1, FeedKind::Chat, catalog);
+        let image = feed(100, 50);
+        let sources = [BandSource::Image(&image)];
+        let mut slots: Slots = vec![None];
+        let mut reader =
+            FauxReader("You have obtained [Black Stone] x 7\nYou have obtained [Cron Stone] x 3");
+        let (escalated, held, extra, _) =
+            pipeline.apply_tier2(&sources, &mut slots, &[0], &[0], 0, Some(&mut reader));
+        assert_eq!((escalated, held, extra), (0, 0, 1));
+        assert!(slots[0].is_none(), "the first receipt must not be accepted");
+        assert!(!pipeline.holds.contains(0));
+    }
+
+    #[test]
+    fn tier_two_expires_instead_of_publishing_a_late_second_frame() {
+        let catalog = Catalog::from_names(["Black Stone"]);
+        let mut pipeline = FeedPipeline::with_kind(1, FeedKind::Chat, catalog);
+        let image = feed(100, 50);
+        let sources = [BandSource::Image(&image)];
+        let mut slots: Slots = vec![None];
+        let mut reader = FauxReader("You have obtained [Black Stone] x 7");
+        pipeline.apply_tier2(&sources, &mut slots, &[0], &[0], 0, Some(&mut reader));
+        let (escalated, held, _, accepted_at) =
+            pipeline.apply_tier2(&sources, &mut slots, &[0], &[], 1_001, Some(&mut reader));
+        assert_eq!((escalated, held), (0, 0));
+        assert!(slots[0].is_none(), "an expired hold must not publish");
+        assert!(accepted_at[0].is_none());
+        assert!(!pipeline.holds.contains(0));
+    }
+
+    struct CountingReader {
+        calls: usize,
+        text: &'static str,
+    }
+
+    impl RowEscalator for CountingReader {
+        fn read_row(&mut self, _: &RgbImage) -> Option<String> {
+            self.calls += 1;
+            Some(self.text.to_owned())
+        }
+    }
+
+    #[test]
+    fn tier_two_reads_at_most_three_rows_per_frame() {
+        let catalog = Catalog::from_names(["Black Stone"]);
+        let mut pipeline = FeedPipeline::with_kind(4, FeedKind::Chat, catalog);
+        let images: Vec<RgbImage> = (0..4).map(|_| feed(100, 50)).collect();
+        let sources: Vec<BandSource<'_>> = images.iter().map(BandSource::Image).collect();
+        let mut slots: Slots = vec![None; 4];
+        let mut reader = CountingReader {
+            calls: 0,
+            text: "You have obtained [Black Stone] x 7",
+        };
+        let (escalated, held, extra, _) = pipeline.apply_tier2(
+            &sources,
+            &mut slots,
+            &[0, 1, 2, 3],
+            &[0, 1, 2, 3],
+            0,
+            Some(&mut reader),
+        );
+        assert_eq!((escalated, held, extra), (0, 3, 0));
+        assert_eq!(reader.calls, 3);
+        assert!(!pipeline.holds.contains(3));
     }
 
     #[test]

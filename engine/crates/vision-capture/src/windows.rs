@@ -345,7 +345,7 @@ pub struct CapturedFrame {
 pub struct WindowCapture {
     direct: IDirect3DDevice,
     pool: Direct3D11CaptureFramePool,
-    session: windows::Graphics::Capture::GraphicsCaptureSession,
+    _session: windows::Graphics::Capture::GraphicsCaptureSession,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     staging: Option<ID3D11Texture2D>,
@@ -434,7 +434,7 @@ impl WindowCapture {
             Ok(Self {
                 direct,
                 pool,
-                session,
+                _session: session,
                 device,
                 context,
                 staging: None,
@@ -591,8 +591,10 @@ impl WindowCapture {
 
 impl Drop for WindowCapture {
     fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        // Releasing the WinRT references stops the session. Do not call
+        // `Close` here: on Windows 11 its asynchronous frame-pool teardown can
+        // race a still-running desktop process and fail with an access
+        // violation after the capture thread has already returned.
     }
 }
 

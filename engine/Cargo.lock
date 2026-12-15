@@ -1294,6 +1294,10 @@ version = "0.2.0"
 [[package]]
 name = "vision-ocr"
 version = "0.2.0"
+dependencies = [
+ "image",
+ "windows",
+]
 
 [[package]]
 name = "vision-pipeline"

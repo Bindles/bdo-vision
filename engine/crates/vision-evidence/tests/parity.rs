@@ -325,10 +325,30 @@ fn slot_holds_keep_the_first_timestamp_and_confirm_once() {
     assert_eq!(holds.first_seen_ms(3), Some(1_000));
     assert_eq!(
         holds.observe("Black Stone", 1, 3, 1_250),
-        PendingOutcome::Confirmed
+        PendingOutcome::Confirmed(1_000)
     );
     assert_eq!(holds.first_seen_ms(3), None);
     assert_eq!(holds.len(), 0);
+}
+
+#[test]
+fn a_failed_or_resolved_slot_can_drop_its_hold() {
+    let mut holds = SlotHolds::new(400);
+    assert_eq!(
+        holds.observe("Black Stone", 1, 2, 0),
+        PendingOutcome::Awaiting
+    );
+    assert!(holds.contains(2));
+    assert!(holds.clear(2));
+    assert!(!holds.contains(2));
+    assert!(!holds.clear(2));
+    holds.observe("Black Stone", 1, 0, 0);
+    holds.observe("Cron Stone", 2, 3, 0);
+    holds.retain_slots(2);
+    assert!(holds.contains(0));
+    assert!(!holds.contains(3));
+    holds.clear_all();
+    assert!(holds.is_empty());
 }
 
 #[test]
@@ -344,12 +364,12 @@ fn slot_holds_are_independent_per_slot() {
     );
     assert_eq!(
         holds.observe("Black Stone", 1, 0, 100),
-        PendingOutcome::Confirmed
+        PendingOutcome::Confirmed(0)
     );
     assert_eq!(holds.first_seen_ms(1), Some(10), "slot 1 must be untouched");
     assert_eq!(
         holds.observe("Cron Stone", 2, 1, 200),
-        PendingOutcome::Confirmed
+        PendingOutcome::Confirmed(10)
     );
 }
 

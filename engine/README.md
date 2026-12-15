@@ -6,8 +6,9 @@ and gates; this README records what the preview measured.
 
 The Rust reader for BDO Vision. It opens the **existing profile in place** and
 writes the same `loot` schema as the Python app. The Python app remains the
-production reader until the P1 acceptance gate passes; this binary now includes
-a native tray/HUD/planner preview, but not the native planner cutover.
+production reader until the P1 acceptance gate passes; `vision desktop` now has
+an optional native loot producer, plus a tray/HUD/planner preview, but not the
+native planner cutover.
 
 ## Status
 
@@ -17,7 +18,7 @@ a native tray/HUD/planner preview, but not the native planner cutover.
 | `vision-catalog` | Exact resolver plus margin-gated fuzzy; 217 bundled names or the profile's generated catalog |
 | `vision-evidence` | Text-feed content alignment, popup snapshots, slot-keyed tier-2 holds |
 | `vision-receipt` | Full chat receipts + item-log rows; `x5`, `x 5`, `×3`, wraps, tags |
-| `vision-ocr` | RGB normalization + CTC decode; PP-OCRv6 recognizer |
+| `vision-ocr` | RGB normalization + CTC decode; PP-OCRv6 recognizer; bounded Windows.Media.Ocr second reader |
 | `vision-frame` | Row fingerprints + LRU cache so unchanged and scrolled rows skip OCR |
 | `vision-pipeline` | Feed frame → OCR → receipts → exactly-once events; dirty rows batched (max three per call); chat, item-log or rare-log |
 | `vision-store` | Shipped `loot` schema, profile lock, verified SQLite backups, CSV export |
@@ -56,6 +57,9 @@ control center:
 ```bash
 ./target/release/vision.exe desktop --planner ../bdo-market-intelligence.html
 
+# Read loot in the app (the app owns the profile lock):
+./target/release/vision.exe desktop --loot-reader --feed chat
+
 # Dashboard/HUD smoke without creating a tray icon:
 ./target/release/vision.exe desktop --no-tray --no-hud --run-for-ms 500
 ```
@@ -76,8 +80,12 @@ states:
 ```
 
 `desktop` starts the same bridge and verified tool reader as `app`, then owns
-the native message loop. The tray menu opens the dashboard, planner, settings
-and Exit; hotkeys are **Ctrl+Alt+H** (HUD), **Ctrl+Alt+S** (settings),
+the native message loop. With `--loot-reader` it starts the native loot producer
+instead of the tool reader, takes the profile lock before the bridge listens, and
+starts capture immediately; the tray and settings window expose **Start**,
+**Pause** and **Stop**. `--feed` selects `chat`, `item-log` or `rare-log`, and
+`--no-tier2` disables the Windows OCR second reader. The tray menu opens the
+dashboard, planner, settings and Exit; hotkeys are **Ctrl+Alt+H** (HUD), **Ctrl+Alt+S** (settings),
 **Ctrl+Alt+B** (dashboard) and **Ctrl+Alt+Q** (quit). Settings are stored at
 `<profile>/shell-settings.json` unless `--settings FILE` is supplied. The HUD
 is click-through and shows only an explicitly active bridge/tool snapshot; a
@@ -489,6 +497,15 @@ On this machine, 6–14 Dec 2026:
   the real 1.5 MB planner: `/planner` returned it with the security headers,
   `/health` and `/durability` had the legacy shape, and foreign-origin and
   rebinding requests returned 403/403.
+- **P1 loot capture is wired into the native app behind `--loot-reader`.** A
+  synthetic window named `BlackDesert64.exe` was captured by the real `vision
+  desktop` process with WGC, PP-OCRv6, the evidence tracker and SQLite. The
+  ignored end-to-end tests wrote chat, item-log and rare-log rows, including
+  `Black Pearl x5` exactly once, and refused a second `vision capture` on the
+  same profile with **already running**. They replayed every existing synthetic
+  frame fixture through `vision replay` with per-fixture feeds and expected
+  events. A separate ignored Windows OCR smoke test read a real row through
+  Windows.Media.Ocr.
 - **P5 tool durability is live behind `--tool-reader`.** One synthetic window
   named `BlackDesert64.exe` painted `Alchemy Tool (2,491 / 3,000)` and decreased
   it once a second. The real bridge command captured it with WGC, ran PP-OCRv6
@@ -528,21 +545,27 @@ On this machine, 6–14 Dec 2026:
   click-through status HUD, global hotkeys and a settings window. It does not
   yet provide the Python app's reveal/craft overlays, live panels, the full set
   of native planners or full tray restoration, and it is not a replacement for the Python
-  app. Without `--tool-reader`, the Rust bridge has no tool capture producer
-  and `/durability` stays at its initial values. The CP/equipment readers are
-  native, but they still need a real BDO client and Tesseract for acceptance;
-  without those they return an explicit rejection/error, never a value. The
-  native session controller consumes `/grind-command` start, pause and finish;
-  it owns a timer and labels only, publishes empty loot rows and never claims a
-  captured drop. Craft quote routes serve cached details or
+  app. Without `--tool-reader` or `--loot-reader`, the Rust bridge has no capture
+  producer and `/durability` stays at its initial values. `--loot-reader` and
+  `--tool-reader` cannot share the one window, so choosing both is an error.
+  The CP/equipment readers are native, but they still need a real BDO client and
+  Tesseract for acceptance; without those they return an explicit
+  rejection/error, never a value. The native session controller consumes
+  `/grind-command` start, pause and finish; it owns a timer and labels, publishes
+  empty shared-loot rows and never claims a captured drop. The native producer
+  writes the ledger, which `/app-state` reads. Craft quote routes serve cached details or
   bridge-written base quotes (and mark missing craft IDs); provider refreshes
   remain Python's job. The native planner has five views (Big Drops, CP,
   Imperial, Market and Fairy); the remaining views and the exclusive Python
   cutover (P6) are not done. The P4 shell is a working preview surface; the full
   overlay/panel scope and the remaining P7 views remain open.
-- Windows OCR escalation (tier 2) is still not wired into the pipeline. A row
-  that the catalog cannot identify is counted as an abstention, never guessed;
-  the tier-2 hold types exist but no second reader feeds them yet.
+- **The P1 holdout and live-client checks are still open.** Windows OCR tier 2
+  is wired: a row the first reader cannot identify is re-read by the bounded
+  Windows.Media.Ocr reader, and is accepted only when the same item and
+  quantity appear at the same slot on two frames inside 900 ms. Any failed,
+  changed or expired read publishes nothing. That path was exercised on a
+  synthetic row and unit tests, not on the 300+ labelled drop holdout or a live
+  Black Desert client.
 - The 113 MB peak and 7 ms row cost are for this pinned model, ONNX Runtime
   build and host. A different export, runtime or CPU must be re-measured; the
   batch-3 cap exists because the same host showed a 313 MB peak at batch 8.
@@ -570,8 +593,10 @@ On this machine, 6–14 Dec 2026:
 - One process owns a profile while it writes. The lock conflicts with Python's
   `instance.lock`; a verified backup is taken before the first write. A missed
   read stays unknown; nothing is invented to fill a gap. `bridge --tool-reader`
-  holds that capture lock for its lifetime and its own P3 writes check that
-  ownership instead of trying to lock the profile twice.
+  and `desktop --loot-reader` hold that capture lock for their lifetime and
+  their own P3 writes check that ownership instead of trying to lock the
+  profile twice. Start, pause and stop change scheduling only; they never
+  release the lock.
 - Tool durability exists only as a complete, whole-word tool-labelled
   `current / maximum` in range (100–100,000) read from two captured frames
   1.25–3.0 seconds apart. Grouped thousands need exact three-digit groups and
@@ -606,6 +631,8 @@ tracker with the cached slots, so ambiguity is reported exactly as before.
 cargo test --workspace
 cargo test -p vision-cli --test model_batch -- --ignored   # needs spike/models
 cargo test -p vision-cli tool_reader -- --ignored          # needs spike/models
+cargo test -p vision-ocr windows_ocr::tests -- --ignored  # needs spike/models and a Windows OCR language pack
+cargo test -p vision-cli --test desktop_loot -- --ignored # needs spike/models and a desktop session
 cargo clippy --workspace --all-targets
 cargo run --release -p vision-cli -- selftest
 

@@ -14,7 +14,9 @@ mod planner_window;
 #[cfg(windows)]
 mod windows;
 
-pub use model::{Anchor, Host, HudLines, ShellSnapshot, ToolSnapshot, hud_lines};
+pub use model::{
+    Anchor, Host, HudLines, LootCommand, LootState, ShellSnapshot, ToolSnapshot, hud_lines,
+};
 pub use settings::{FILE_NAME as SETTINGS_FILE, Settings, SettingsError, load, save};
 
 use std::path::PathBuf;

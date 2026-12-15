@@ -9,7 +9,7 @@
 //! binding that is invalid, duplicated or already taken by another application
 //! is skipped with a diagnostic and the shell keeps running.
 
-use crate::model::{Anchor, Host, hud_lines};
+use crate::model::{Anchor, Host, LootCommand, hud_lines};
 use crate::settings::{self, Settings};
 use crate::{Options, UiError};
 use std::ffi::c_void;
@@ -40,8 +40,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_SETCHECK, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
     GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, HICON, HWND_TOPMOST, IDI_APPLICATION,
-    IsDialogMessageW, IsWindowVisible, KillTimer, LWA_ALPHA, LoadIconW, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS,
+    IsDialogMessageW, IsWindowVisible, KillTimer, LWA_ALPHA, LoadIconW, MF_CHECKED, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS,
     MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
     RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE,
     SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
@@ -69,6 +69,9 @@ const ID_OPACITY: usize = 103;
 const ID_RESET: usize = 104;
 const ID_CLOSE: usize = 105;
 const ID_INFO: usize = 106;
+const ID_LOOT_START: usize = 107;
+const ID_LOOT_PAUSE: usize = 108;
+const ID_LOOT_STOP: usize = 109;
 const ID_SHOW_HUD: usize = 201;
 const ID_DASHBOARD: usize = 202;
 const ID_PLANNER: usize = 203;
@@ -698,7 +701,37 @@ impl Shell {
                 self.hotkeys_check = hotkeys;
                 self.opacity_button = opacity;
                 self.info_label = info;
-                for control in [label, info, hud, hotkeys, opacity, reset, close] {
+                let mut loot_controls = Vec::new();
+                if self.host.loot_state().enabled() {
+                    loot_controls.push(self.control(
+                        w!("BUTTON"),
+                        w!("Start loot capture"),
+                        WINDOW_STYLE(0),
+                        ID_LOOT_START,
+                        true,
+                        (18, 226, 140, 30),
+                    )?);
+                    loot_controls.push(self.control(
+                        w!("BUTTON"),
+                        w!("Pause / resume"),
+                        WINDOW_STYLE(0),
+                        ID_LOOT_PAUSE,
+                        true,
+                        (168, 226, 140, 30),
+                    )?);
+                    loot_controls.push(self.control(
+                        w!("BUTTON"),
+                        w!("Stop loot capture"),
+                        WINDOW_STYLE(0),
+                        ID_LOOT_STOP,
+                        true,
+                        (318, 226, 140, 30),
+                    )?);
+                }
+                for control in [label, info, hud, hotkeys, opacity, reset, close]
+                    .into_iter()
+                    .chain(loot_controls)
+                {
                     let _ = SendMessageW(
                         control,
                         WM_SETFONT,
@@ -792,8 +825,15 @@ impl Shell {
             set_text(
                 self.info_label,
                 &format!(
-                    "Bridge {}\r\n{} · {}",
-                    snapshot.bridge_url, snapshot.stage, tool
+                    "Bridge {}\r\n{} · {}{}",
+                    snapshot.bridge_url,
+                    snapshot.stage,
+                    tool,
+                    if self.host.loot_state().enabled() {
+                        format!(" · loot {}", self.host.loot_state().label())
+                    } else {
+                        String::new()
+                    }
                 ),
             );
         }
@@ -857,6 +897,9 @@ impl Shell {
                     let _ = open_url(&url);
                 }
             }
+            ID_LOOT_START => self.host.loot_command(LootCommand::Start),
+            ID_LOOT_PAUSE => self.host.loot_command(LootCommand::Pause),
+            ID_LOOT_STOP => self.host.loot_command(LootCommand::Stop),
             ID_EXIT => self.quit(),
             _ => {}
         }
@@ -879,6 +922,37 @@ impl Shell {
             };
             let _ = AppendMenuW(menu, MF_STRING | check, ID_SHOW_HUD, w!("Show status HUD"));
             let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings…"));
+            let loot = self.host.loot_state();
+            if loot.enabled() {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                let start = if loot == crate::LootState::Running {
+                    MF_STRING | MF_GRAYED
+                } else {
+                    MF_STRING
+                };
+                let pause = if loot == crate::LootState::Stopped {
+                    MF_STRING | MF_GRAYED
+                } else {
+                    MF_STRING
+                };
+                let stop = if loot == crate::LootState::Stopped {
+                    MF_STRING | MF_GRAYED
+                } else {
+                    MF_STRING
+                };
+                let _ = AppendMenuW(menu, start, ID_LOOT_START, w!("Start loot capture"));
+                let _ = AppendMenuW(
+                    menu,
+                    pause,
+                    ID_LOOT_PAUSE,
+                    if loot == crate::LootState::Paused {
+                        w!("Resume loot capture")
+                    } else {
+                        w!("Pause loot capture")
+                    },
+                );
+                let _ = AppendMenuW(menu, stop, ID_LOOT_STOP, w!("Stop loot capture"));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
             let mut point = POINT::default();

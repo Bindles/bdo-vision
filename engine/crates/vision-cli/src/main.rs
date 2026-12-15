@@ -14,6 +14,7 @@ mod doctor;
 mod label;
 mod labels;
 mod live;
+mod loot_control;
 mod planner;
 mod record;
 mod recording;
@@ -90,6 +91,9 @@ fn run() -> Result<()> {
                 catalog: args.flag("--catalog"),
                 verbose: args.has("--verbose"),
                 json: args.has("--json"),
+                control: None,
+                owns_lock: true,
+                tier2: args.has("--tier2"),
             })?;
             let _ = summary;
             Ok(())
@@ -228,8 +232,10 @@ fn run() -> Result<()> {
         }
         Some("desktop") => {
             args.reject_unknown_for(Family::Desktop)?;
+            let loot = desktop_loot(&args)?;
             desktop::run(desktop::DesktopArgs {
                 bridge: bridge_args(&args, true, false)?,
+                loot,
                 settings: args
                     .flag("--settings")
                     .map(PathBuf::from)
@@ -306,18 +312,26 @@ fn run() -> Result<()> {
 fn bridge_args(args: &Args, app: bool, open_app: bool) -> Result<bridge::BridgeArgs> {
     let profile = profile(args);
     let explicit_tool = args.has("--tool-reader");
+    let loot_reader = args.has("--loot-reader");
+    if app && loot_reader && explicit_tool {
+        bail!("--loot-reader and --tool-reader cannot share the capture owner; choose one");
+    }
     if app && explicit_tool && args.has("--no-tool-reader") {
         bail!("--tool-reader and --no-tool-reader cannot be combined");
     }
     let tool_enabled = if app {
-        !args.has("--no-tool-reader")
+        !args.has("--no-tool-reader") && !loot_reader
     } else {
         explicit_tool
     };
     // `--tool-reader` is also in this set, but it can only be present when the
     // reader is enabled, so the guard below still rejects the other tool flags.
+    // Model paths are shared with the desktop loot producer.
     let tool_options = Family::ToolReader.flags();
-    if !tool_enabled && tool_options.iter().any(|flag| args.has(flag)) {
+    let tool_only = tool_options.iter().any(|flag| {
+        !matches!(*flag, "--models" | "--model" | "--dict" | "--runtime") && args.has(flag)
+    });
+    if !tool_enabled && tool_only {
         bail!("tool-reader options require a live reader");
     }
 
@@ -376,8 +390,57 @@ fn bridge_args(args: &Args, app: bool, open_app: bool) -> Result<bridge::BridgeA
             })
             .transpose()?,
         tool,
+        own_capture: args.has("--loot-reader"),
         open_app: open_app && !args.has("--no-open"),
         allow_missing_planner: app,
+    })
+}
+
+/// Select and build the desktop loot producer. Options that only configure it
+/// are rejected when it is off, so a typo cannot look like a running reader.
+fn desktop_loot(args: &Args) -> Result<Option<capture::CaptureArgs>> {
+    if !args.has("--loot-reader") {
+        if let Some(flag) = args::LOOT_OPTIONS
+            .iter()
+            .find(|flag| **flag != "--loot-reader" && args.has(flag))
+        {
+            bail!("{flag} requires --loot-reader");
+        }
+        return Ok(None);
+    }
+    Ok(Some(loot_args(args)?))
+}
+
+/// Build the desktop loot producer. The bridge owns the profile lock; this
+/// path must not take it a second time. Tier 2 is on unless `--no-tier2` says
+/// otherwise, and the Windows OCR reader is created on the capture thread.
+fn loot_args(args: &Args) -> Result<capture::CaptureArgs> {
+    let profile = profile(args);
+    let feed = feed(args, FeedKind::ItemLog)?;
+    Ok(capture::CaptureArgs {
+        profile,
+        feed,
+        area: region(args)?,
+        bands: bands(args, capture::Bands::Ink)?,
+        rows: rows(args, feed)?,
+        duration: None,
+        scan: millis(args, "--scan-ms", 50, 10, 2_000)?,
+        require_foreground: !args.has("--background"),
+        record: None,
+        record_interval: Duration::from_millis(250),
+        allow_nonempty: false,
+        session: args.flag("--session").unwrap_or_else(|| "live".to_owned()),
+        dry_run: false,
+        models_dir: args.flag("--models"),
+        model: args.flag("--model"),
+        dict: args.flag("--dict"),
+        runtime: args.flag("--runtime"),
+        catalog: args.flag("--catalog"),
+        verbose: args.has("--verbose"),
+        json: false,
+        control: Some(loot_control::LootControl::new(true)),
+        owns_lock: false,
+        tier2: !args.has("--no-tier2"),
     })
 }
 
@@ -557,6 +620,12 @@ fn usage() {
     println!("  --no-hud            do not create the overlay at startup");
     println!("  --open-settings     open the native settings window at startup");
     println!("  --run-for-ms N      quit after N ms (diagnostic lifecycle test)");
+    println!("  --loot-reader       native loot producer; the app owns the profile lock");
+    println!("  [--feed chat|item-log|rare-log] [--region x,y,w,h] [--bands ink|equal]");
+    println!("  [--rows N] [--scan-ms N] [--session NAME] [--catalog FILE] [--verbose]");
+    println!("  [--background]      loot producer may scan a covered client");
+    println!("  [--no-tier2]        do not use the Windows OCR second reader");
+    println!("  --loot-reader and --tool-reader cannot share the one capture owner.");
     println!();
     println!("planner options: [--profile DIR] [--run-for-ms N]");
     println!("  --run-for-ms N      quit after N ms and print each active view (diagnostic test)");
@@ -624,6 +693,35 @@ mod tests {
         assert!(parsed.allow_missing_planner);
         assert!(!parsed.open_app);
         assert!(parsed.tool.is_none());
+    }
+
+    #[test]
+    fn desktop_loot_options_require_the_loot_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let args = Args::new(vec![
+            "--profile".to_owned(),
+            temp.path().display().to_string(),
+            "--feed".to_owned(),
+            "chat".to_owned(),
+        ]);
+        let error = desktop_loot(&args)
+            .err()
+            .expect("--feed without --loot-reader must fail")
+            .to_string();
+        assert_eq!(error, "--feed requires --loot-reader");
+
+        let args = Args::new(vec![
+            "--profile".to_owned(),
+            temp.path().display().to_string(),
+            "--no-tier2".to_owned(),
+        ]);
+        assert_eq!(
+            desktop_loot(&args)
+                .err()
+                .expect("--no-tier2 without --loot-reader must fail")
+                .to_string(),
+            "--no-tier2 requires --loot-reader"
+        );
     }
 
     #[test]

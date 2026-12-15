@@ -308,8 +308,8 @@ pub struct PendingRow {
 pub enum PendingOutcome {
     /// First sighting: hold it, publish nothing.
     Awaiting,
-    /// Corroborated. Publish at the *first* sighting's timestamp.
-    Confirmed,
+    /// Corroborated. Publish at the first sighting's timestamp.
+    Confirmed(u64),
     /// The slot resolved to a different key or quantity. Never merged.
     Discarded,
     /// The window elapsed. Explicitly unknown; no late write.
@@ -355,7 +355,7 @@ impl SlotHolds {
                 if now_ms.saturating_sub(held.first_seen_ms) > self.window_ms {
                     PendingOutcome::Expired
                 } else if held.key == key && held.quantity == quantity {
-                    PendingOutcome::Confirmed
+                    PendingOutcome::Confirmed(held.first_seen_ms)
                 } else {
                     PendingOutcome::Discarded
                 }
@@ -365,6 +365,25 @@ impl SlotHolds {
 
     pub fn first_seen_ms(&self, slot: usize) -> Option<u64> {
         self.holds.get(&slot).map(|row| row.first_seen_ms)
+    }
+
+    /// Drop a hold when the slot resolved normally or the second read failed.
+    /// A dropped hold never publishes; the row stays unknown.
+    pub fn clear(&mut self, slot: usize) -> bool {
+        self.holds.remove(&slot).is_some()
+    }
+
+    /// Drop holds for slots that no longer exist in a shorter panel.
+    pub fn retain_slots(&mut self, slots: usize) {
+        self.holds.retain(|slot, _| *slot < slots);
+    }
+
+    pub fn contains(&self, slot: usize) -> bool {
+        self.holds.contains_key(&slot)
+    }
+
+    pub fn clear_all(&mut self) {
+        self.holds.clear();
     }
 
     pub fn len(&self) -> usize {

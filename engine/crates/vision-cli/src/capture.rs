@@ -6,9 +6,10 @@
 use crate::assets::{environment, find_models, load_catalog};
 use crate::baseline::EmptyBaseline;
 use crate::live::{LiveSetup, LiveTick};
+use crate::loot_control::LootControl;
 use crate::recording::Recorder;
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local, SecondsFormat};
+use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde::Serialize;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use vision_core::EventKind;
-use vision_ocr::Dictionary;
+use vision_ocr::{Dictionary, WindowsOcr};
 use vision_pipeline::{FeedKind, FeedPipeline, detect_bands, timed};
 use vision_store::{Profile, ProfileLock, Store};
 
@@ -49,6 +50,12 @@ pub struct CaptureArgs {
     pub catalog: Option<String>,
     pub verbose: bool,
     pub json: bool,
+    /// Desktop scheduling controls. The CLI leaves this empty.
+    pub control: Option<Arc<LootControl>>,
+    /// The bridge already owns the profile lock when this is false.
+    pub owns_lock: bool,
+    /// Give unresolved receipt rows one bounded Windows OCR second read.
+    pub tier2: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,6 +70,8 @@ pub struct Summary {
     pub mean_ms: f64,
     pub p95_ms: f64,
     pub events_per_minute: f64,
+    pub tier2_escalated: usize,
+    pub tier2_held: usize,
     pub dry_run: bool,
     pub ledger_rows: Option<i64>,
     pub recording: Option<PathBuf>,
@@ -80,7 +89,7 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
     if !vision_capture::windows::lower_process_priority() {
         eprintln!("warning: could not set below-normal process priority");
     }
-    let _lock = if args.dry_run {
+    let _lock = if args.dry_run || !args.owns_lock {
         None
     } else {
         args.profile.ensure()?;
@@ -186,12 +195,20 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
     }
 
     let mut pipeline = FeedPipeline::with_kind(args.rows.max(1), args.feed, loaded_catalog.catalog);
+    let mut tier2 = args.tier2.then(WindowsOcr::new);
+    let control = args.control.clone();
+    let mut last_control = control.as_ref().map(|control| control.state());
+    // Reset evidence once when scheduling turns capture off. A stop must not
+    // leave a stale baseline that counts rows added while capture was stopped.
+    let mut control_was_scanning = true;
     let started = Instant::now();
     let mut frames = 0usize;
     let mut events = 0usize;
     let mut ocr_passes = 0usize;
     let mut ambiguous_frames = 0usize;
     let mut extra_receipts = 0usize;
+    let mut tier2_escalated = 0usize;
+    let mut tier2_held = 0usize;
     let mut black_frames = 0usize;
     let mut timings: Vec<f64> = Vec::new();
     let mut paused: Option<vision_capture::windows::Readiness> = None;
@@ -202,11 +219,41 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
     let mut closed = false;
 
     while !stop.load(Ordering::Relaxed) {
+        if control
+            .as_ref()
+            .is_some_and(|control| control.is_shutdown())
+        {
+            break;
+        }
         if args
             .duration
             .is_some_and(|limit| started.elapsed() >= limit)
         {
             break;
+        }
+        if let Some(control) = control.as_ref() {
+            let state = control.state();
+            if last_control != Some(state) {
+                last_control = Some(state);
+                clear_status(tty);
+                status(
+                    args.json,
+                    &format!(
+                        "loot capture {} · the profile lock stays owned",
+                        state.label()
+                    ),
+                );
+            }
+            if !control.should_scan() {
+                if control_was_scanning {
+                    pipeline.reset();
+                    baseline.reset();
+                    control_was_scanning = false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            control_was_scanning = true;
         }
         let tick_start = Instant::now();
         if let Some(message) = setup.maybe_refresh_region() {
@@ -272,17 +319,43 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
                         );
                     }
                 }
+                let now_ms = frame
+                    .captured_at
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
                 let (outcome, ms) = timed(|| match args.bands {
                     // Equal rows are fingerprinted in place; only dirty rows are
                     // cropped for the recognizer. Ink bands are already crops.
-                    Bands::Equal => pipeline.process_frame(&mut session, &dict, &crop),
-                    Bands::Ink => pipeline.process_ink(&mut session, &dict, &crop, 24),
+                    Bands::Equal => match tier2.as_mut() {
+                        Some(reader) => pipeline.process_frame_with(
+                            &mut session,
+                            &dict,
+                            &crop,
+                            now_ms,
+                            Some(reader),
+                        ),
+                        None => pipeline.process_frame(&mut session, &dict, &crop),
+                    },
+                    Bands::Ink => match tier2.as_mut() {
+                        Some(reader) => pipeline.process_ink_with(
+                            &mut session,
+                            &dict,
+                            &crop,
+                            24,
+                            now_ms,
+                            Some(reader),
+                        ),
+                        None => pipeline.process_ink(&mut session, &dict, &crop, 24),
+                    },
                 });
                 let outcome = outcome.context("read the loot panel")?;
                 timings.push(ms);
                 ocr_passes += outcome.recognized;
                 ambiguous_frames += usize::from(outcome.ambiguous);
                 extra_receipts += outcome.extra_receipts;
+                tier2_escalated += outcome.escalated;
+                tier2_held += outcome.held;
                 if outcome.ambiguous {
                     clear_status(tty);
                     status(
@@ -301,8 +374,18 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
                     );
                 }
                 let captured: DateTime<Local> = frame.captured_at.into();
-                let stamp = captured.to_rfc3339_opts(SecondsFormat::Millis, false);
-                for event in &outcome.events {
+                for (index, event) in outcome.events.iter().enumerate() {
+                    // A tier-2 confirmation carries the first sighting, not the
+                    // second frame that corroborated it.
+                    let at = outcome
+                        .event_at_ms
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .and_then(|ms| DateTime::<Utc>::from_timestamp_millis(ms as i64))
+                        .map(|value| value.with_timezone(&Local))
+                        .unwrap_or(captured);
+                    let stamp = at.to_rfc3339_opts(SecondsFormat::Millis, false);
                     if let Some(store) = store.as_mut() {
                         store
                             .add(
@@ -328,7 +411,7 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
                     } else {
                         println!(
                             "{}  {} x{}",
-                            captured.format("%H:%M:%S"),
+                            at.format("%H:%M:%S"),
                             event.item,
                             event.quantity
                         );
@@ -371,6 +454,11 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
         }
     }
     clear_status(tty);
+    if closed && let Some(control) = &control {
+        // The capture thread is gone. Do not leave the native control showing
+        // Running and offering a Pause that can never scan again.
+        control.fail();
+    }
 
     let elapsed = started.elapsed();
     let mean_ms = if timings.is_empty() {
@@ -394,6 +482,8 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
         } else {
             0.0
         },
+        tier2_escalated,
+        tier2_held,
         dry_run: args.dry_run,
         ledger_rows: store.as_ref().map(Store::count).transpose()?,
         recording: recorder
@@ -427,6 +517,12 @@ pub fn run(args: CaptureArgs) -> Result<Summary> {
             println!(
                 "warnings: {} ambiguous frame(s) counted nothing · {} black frame(s) skipped",
                 summary.ambiguous_frames, summary.black_frames
+            );
+        }
+        if summary.tier2_escalated > 0 || summary.tier2_held > 0 {
+            println!(
+                "tier 2: {} confirmed second read(s) · {} row(s) waiting for a second frame",
+                summary.tier2_escalated, summary.tier2_held
             );
         }
         if let Some(rows) = summary.ledger_rows {

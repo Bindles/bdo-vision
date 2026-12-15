@@ -7,6 +7,8 @@
 //! through `vision_ui::Host` and never captures or recognizes on the UI thread.
 
 use crate::bridge::{self, BridgeArgs};
+use crate::capture::{self, CaptureArgs};
+use crate::loot_control::LootControl;
 use crate::tool_reader;
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -17,10 +19,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 use vision_bridge::Bridge;
 use vision_capture::windows::find_game_windows;
-use vision_ui::{Anchor, Host, ShellSnapshot, ToolSnapshot};
+use vision_ui::{Anchor, Host, LootCommand, LootState, ShellSnapshot, ToolSnapshot};
 
 pub struct DesktopArgs {
     pub bridge: BridgeArgs,
+    /// Present only when `--loot-reader` explicitly enabled the producer.
+    pub loot: Option<CaptureArgs>,
     pub settings: PathBuf,
     pub tray: bool,
     pub hud: bool,
@@ -33,6 +37,7 @@ struct BridgeHost {
     dashboard_url: String,
     planner_url: Option<String>,
     anchor: Mutex<Option<(Instant, Option<Anchor>)>>,
+    loot: Option<Arc<LootControl>>,
 }
 
 impl Host for BridgeHost {
@@ -79,6 +84,19 @@ impl Host for BridgeHost {
 
     fn take_show_request(&self) -> bool {
         self.bridge.take_show_request()
+    }
+
+    fn loot_state(&self) -> LootState {
+        self.loot
+            .as_ref()
+            .map(|control| control.state())
+            .unwrap_or(LootState::Disabled)
+    }
+
+    fn loot_command(&self, command: LootCommand) {
+        if let Some(control) = &self.loot {
+            control.command(command);
+        }
     }
 }
 
@@ -137,7 +155,7 @@ fn tool_snapshot(row: &Value) -> Option<ToolSnapshot> {
     })
 }
 
-pub fn run(args: DesktopArgs) -> Result<()> {
+pub fn run(mut args: DesktopArgs) -> Result<()> {
     let started = bridge::start(&args.bridge)?;
     let dashboard_url = started.app_url.clone();
     let planner_url = args
@@ -174,11 +192,56 @@ pub fn run(args: DesktopArgs) -> Result<()> {
     );
     println!("desktop: dashboard {dashboard_url}");
 
+    let loot_control = args.loot.as_ref().and_then(|loot| loot.control.clone());
+    if let Some(control) = &loot_control {
+        println!(
+            "desktop: loot producer {} · profile lock held by this process",
+            control.state().label()
+        );
+    }
+    let loot: Option<thread::JoinHandle<Result<()>>> = if let Some(loot) = args.loot.take() {
+        let control = loot_control
+            .clone()
+            .context("the loot producer has no control handle")?;
+        let profile = loot.profile.ledger();
+        println!("desktop: reading loot into {}", profile.display());
+        Some(
+            thread::Builder::new()
+                .name("vision-loot-reader".to_owned())
+                .spawn(move || {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        capture::run(loot)
+                    }));
+                    match outcome {
+                        Ok(Ok(summary)) => {
+                            println!(
+                                "desktop: loot producer stopped · {} events · {} frames",
+                                summary.events, summary.frames
+                            );
+                            Ok(())
+                        }
+                        Ok(Err(error)) => {
+                            control.fail();
+                            Err(error.context("native loot producer"))
+                        }
+                        Err(_) => {
+                            control.fail();
+                            Err(anyhow::anyhow!("native loot producer panicked"))
+                        }
+                    }
+                })
+                .context("start the native loot producer")?,
+        )
+    } else {
+        None
+    };
+
     let host = Arc::new(BridgeHost {
         bridge: Arc::clone(&bridge),
         dashboard_url,
         planner_url,
         anchor: Mutex::new(None),
+        loot: loot_control.clone(),
     });
     let reader = match args.bridge.tool {
         Some(tool) => {
@@ -233,11 +296,22 @@ pub fn run(args: DesktopArgs) -> Result<()> {
         },
     );
     running.store(false, Ordering::SeqCst);
+    if let Some(control) = &loot_control {
+        control.shutdown();
+    }
+    let loot_result = loot.map(|handle| handle.join());
     let reader_result = reader.map(|handle| handle.join());
     let session_result = session.join();
     bridge.shutdown();
     if session_result.is_err() {
         eprintln!("desktop: native session thread panicked");
+    }
+    if let Some(result) = loot_result {
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("desktop: loot producer stopped with an error: {error:#}"),
+            Err(_) => eprintln!("desktop: loot producer thread panicked"),
+        }
     }
 
     if let Some(result) = reader_result {

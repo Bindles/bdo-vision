@@ -29,6 +29,9 @@ pub struct BridgeArgs {
     pub seconds: f64,
     pub port: Option<u16>,
     pub tool: Option<ToolReaderArgs>,
+    /// The desktop loot producer will scan in this process. Take the profile
+    /// lock here, before the bridge listens, so a second process cannot win it.
+    pub own_capture: bool,
     /// Open the compiled control center in the default browser after the
     /// listener is ready. `vision app` sets this; `vision bridge` does not.
     pub open_app: bool,
@@ -112,7 +115,8 @@ pub fn start(args: &BridgeArgs) -> Result<StartedBridge> {
     config.profile = Some(args.profile.clone());
     config.app_version = env!("CARGO_PKG_VERSION").to_owned();
 
-    let capture_profile = args.tool.as_ref().map(|_| args.profile.as_path());
+    let capture_profile =
+        (args.own_capture || args.tool.is_some()).then_some(args.profile.as_path());
     let bridge = Bridge::start_with_capture(config, capture_profile)
         .context("start the local bridge with capture ownership")?;
     println!("bridge: {}", bridge.base_url());

@@ -45,8 +45,44 @@ pub struct Anchor {
     pub height: i32,
 }
 
-/// What the tray application must provide; it deliberately has no mutation
-/// methods. The shell cannot write a reading or touch the profile.
+/// The explicit capture controls available in the native shell. A control
+/// changes scheduling only; it never writes a reading, a profile or an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LootState {
+    /// This build or command line has no loot producer.
+    #[default]
+    Disabled,
+    Stopped,
+    Running,
+    Paused,
+    Failed,
+}
+
+impl LootState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "not enabled",
+            Self::Stopped => "stopped",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn enabled(self) -> bool {
+        self != Self::Disabled
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LootCommand {
+    Start,
+    Pause,
+    Stop,
+}
+
+/// What the tray application must provide. It cannot write a reading or touch
+/// the profile; the loot commands only start, pause or stop capture.
 pub trait Host: Send + Sync {
     fn snapshot(&self) -> ShellSnapshot;
     fn dashboard_url(&self) -> String;
@@ -56,6 +92,16 @@ pub trait Host: Send + Sync {
     fn take_show_request(&self) -> bool {
         false
     }
+
+    /// A producer that is not enabled reports `Disabled`, and the shell shows
+    /// no capture controls for it.
+    fn loot_state(&self) -> LootState {
+        LootState::Disabled
+    }
+
+    /// Commands are idempotent. A stop does not release the profile lock; the
+    /// process still owns the profile until the app exits.
+    fn loot_command(&self, _: LootCommand) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
