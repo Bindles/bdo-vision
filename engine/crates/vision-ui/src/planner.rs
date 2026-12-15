@@ -14,14 +14,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod gear_view;
+mod home_view;
 mod workerman_view;
 pub use gear_view::{GearBuild, GearItem, GearPage, slot_label};
+pub use home_view::{
+    HomeCaptureClock, HomeDetailLine, HomeMilestone, HomePage, HomeReaderHealth, HomeSession,
+    HomeTone, HomeTotals, format_duration,
+};
 pub use workerman_view::{WorkermanPage, WorkermanRow};
 
 /// The planner view that has a native renderer. Each new view also needs its
 /// page type, source method, layout and paint branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlannerSection {
+    Home,
     BigDrops,
     Cp,
     Imperial,
@@ -32,7 +38,8 @@ pub enum PlannerSection {
 }
 
 impl PlannerSection {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
+        Self::Home,
         Self::BigDrops,
         Self::Cp,
         Self::Imperial,
@@ -44,6 +51,7 @@ impl PlannerSection {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Home => "Home",
             Self::BigDrops => "Big Drops",
             Self::Cp => "CP Intelligence",
             Self::Imperial => "Imperial",
@@ -56,13 +64,14 @@ impl PlannerSection {
 
     pub fn index(self) -> usize {
         match self {
-            Self::BigDrops => 0,
-            Self::Cp => 1,
-            Self::Imperial => 2,
-            Self::Market => 3,
-            Self::Fairy => 4,
-            Self::Gear => 5,
-            Self::Workerman => 6,
+            Self::Home => 0,
+            Self::BigDrops => 1,
+            Self::Cp => 2,
+            Self::Imperial => 3,
+            Self::Market => 4,
+            Self::Fairy => 5,
+            Self::Gear => 6,
+            Self::Workerman => 7,
         }
     }
 
@@ -2473,6 +2482,7 @@ fn whole_between(value: Option<&Value>, low: i64, high: i64) -> Option<i64> {
 /// cannot open a database, read the CP catalog, capture pixels or write a file.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlannerPage {
+    Home(Box<HomePage>),
     BigDrops(Box<BigDropsPage>),
     Cp(Box<CpPage>),
     Imperial(Box<ImperialPage>),
@@ -2485,6 +2495,7 @@ pub enum PlannerPage {
 impl PlannerPage {
     pub fn loading(section: PlannerSection) -> Self {
         match section {
+            PlannerSection::Home => Self::Home(Box::default()),
             PlannerSection::BigDrops => Self::BigDrops(Box::default()),
             PlannerSection::Cp => Self::Cp(Box::default()),
             PlannerSection::Imperial => Self::Imperial(Box::default()),
@@ -2497,6 +2508,7 @@ impl PlannerPage {
 
     pub fn unavailable(section: PlannerSection, message: impl Into<String>) -> Self {
         match section {
+            PlannerSection::Home => Self::Home(Box::new(HomePage::unavailable(message))),
             PlannerSection::BigDrops => {
                 Self::BigDrops(Box::new(BigDropsPage::unavailable(message)))
             }
@@ -2515,6 +2527,7 @@ impl PlannerPage {
 
     pub fn state(&self) -> &PageState {
         match self {
+            Self::Home(page) => &page.state,
             Self::BigDrops(page) => &page.state,
             Self::Cp(page) => &page.state,
             Self::Imperial(page) => &page.state,
@@ -2531,6 +2544,7 @@ impl PlannerPage {
 
     pub fn len(&self) -> usize {
         match self {
+            Self::Home(page) => page.sessions.as_ref().map_or(0, Vec::len),
             Self::BigDrops(page) => page.entries.len(),
             Self::Cp(page) => page.counts.len(),
             Self::Imperial(page) => page.rows.len(),
@@ -2554,6 +2568,37 @@ impl PlannerPage {
             "unavailable"
         };
         match self {
+            Self::Home(page) => json!({
+                "view": "home",
+                "state": state,
+                "ledger": page.ledger_state,
+                "settings": page.settings_state,
+                "totals": page.totals.map(|totals| json!({
+                    "lifetime_units": totals.lifetime_units,
+                    "today_units": totals.today_units,
+                    "crafted": totals.crafted,
+                    "rare": totals.rare,
+                    "events": totals.events,
+                })),
+                "daily_goal": page.daily_goal,
+                "goal_source": page.daily_goal_source,
+                "milestones": page.milestones.as_ref().map(|rows| rows.iter().filter(|row| row.unlocked).count()),
+                "sessions": page.sessions.as_ref().map(Vec::len),
+                "first": page.sessions.as_ref().and_then(|rows| rows.first()).map(|session| json!({
+                    "id": session.id,
+                    "spot": session.spot,
+                    "observed_seconds": session.observed_seconds,
+                    "units": session.units,
+                })),
+                "reader": page.reader.is_some(),
+                "latest_recorded_at": page.latest_recorded_at,
+                "uncertain_observations": page.uncertain_observations,
+                "capture_clock": page.capture_clock.map(|clock| json!({
+                    "observed_seconds": clock.observed_seconds,
+                    "paused_seconds": clock.paused_seconds,
+                })),
+                "basis": page.basis,
+            }),
             Self::BigDrops(page) => json!({
                 "view": "big-drops",
                 "state": state,
@@ -2786,10 +2831,24 @@ impl PlannerPage {
         }
     }
 
+    pub fn as_home(&self) -> Option<&HomePage> {
+        match self {
+            Self::Home(page) => Some(page.as_ref()),
+            Self::BigDrops(_)
+            | Self::Cp(_)
+            | Self::Imperial(_)
+            | Self::Market(_)
+            | Self::Fairy(_)
+            | Self::Gear(_)
+            | Self::Workerman(_) => None,
+        }
+    }
+
     pub fn as_big_drops(&self) -> Option<&BigDropsPage> {
         match self {
             Self::BigDrops(page) => Some(page.as_ref()),
-            Self::Cp(_)
+            Self::Home(_)
+            | Self::Cp(_)
             | Self::Imperial(_)
             | Self::Market(_)
             | Self::Fairy(_)
@@ -2801,7 +2860,8 @@ impl PlannerPage {
     pub fn as_cp(&self) -> Option<&CpPage> {
         match self {
             Self::Cp(page) => Some(page.as_ref()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Imperial(_)
             | Self::Market(_)
             | Self::Fairy(_)
@@ -2813,7 +2873,8 @@ impl PlannerPage {
     pub fn as_cp_mut(&mut self) -> Option<&mut CpPage> {
         match self {
             Self::Cp(page) => Some(page.as_mut()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Imperial(_)
             | Self::Market(_)
             | Self::Fairy(_)
@@ -2825,7 +2886,8 @@ impl PlannerPage {
     pub fn as_imperial(&self) -> Option<&ImperialPage> {
         match self {
             Self::Imperial(page) => Some(page.as_ref()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Cp(_)
             | Self::Market(_)
             | Self::Fairy(_)
@@ -2837,7 +2899,8 @@ impl PlannerPage {
     pub fn as_imperial_mut(&mut self) -> Option<&mut ImperialPage> {
         match self {
             Self::Imperial(page) => Some(page.as_mut()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Cp(_)
             | Self::Market(_)
             | Self::Fairy(_)
@@ -2849,7 +2912,8 @@ impl PlannerPage {
     pub fn as_market(&self) -> Option<&MarketPage> {
         match self {
             Self::Market(page) => Some(page.as_ref()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Cp(_)
             | Self::Imperial(_)
             | Self::Fairy(_)
@@ -2861,7 +2925,8 @@ impl PlannerPage {
     pub fn as_market_mut(&mut self) -> Option<&mut MarketPage> {
         match self {
             Self::Market(page) => Some(page.as_mut()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Cp(_)
             | Self::Imperial(_)
             | Self::Fairy(_)
@@ -2873,7 +2938,8 @@ impl PlannerPage {
     pub fn as_fairy(&self) -> Option<&FairyPage> {
         match self {
             Self::Fairy(page) => Some(page.as_ref()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Cp(_)
             | Self::Imperial(_)
             | Self::Market(_)
@@ -2885,7 +2951,8 @@ impl PlannerPage {
     pub fn as_gear(&self) -> Option<&GearPage> {
         match self {
             Self::Gear(page) => Some(page.as_ref()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Cp(_)
             | Self::Imperial(_)
             | Self::Market(_)
@@ -2897,7 +2964,8 @@ impl PlannerPage {
     pub fn as_workerman(&self) -> Option<&WorkermanPage> {
         match self {
             Self::Workerman(page) => Some(page.as_ref()),
-            Self::BigDrops(_)
+            Self::Home(_)
+            | Self::BigDrops(_)
             | Self::Cp(_)
             | Self::Imperial(_)
             | Self::Market(_)
@@ -2964,7 +3032,7 @@ pub struct PlannerModel {
     pub section: PlannerSection,
     /// Every page slot exists; a load replaces its slot and `section` selects
     /// the active one.
-    pub pages: [PlannerPage; 7],
+    pub pages: [PlannerPage; 8],
     pub selected: Option<usize>,
     pub offset: usize,
     pub focus: FocusArea,
@@ -2984,8 +3052,9 @@ pub struct PlannerModel {
 impl Default for PlannerModel {
     fn default() -> Self {
         Self {
-            section: PlannerSection::BigDrops,
+            section: PlannerSection::Home,
             pages: [
+                PlannerPage::Home(Box::default()),
                 PlannerPage::BigDrops(Box::default()),
                 PlannerPage::Cp(Box::default()),
                 PlannerPage::Imperial(Box::default()),
@@ -3055,6 +3124,10 @@ impl PlannerModel {
 
     pub fn page(&self) -> &PlannerPage {
         &self.pages[self.section.index()]
+    }
+
+    pub fn home(&self) -> Option<&HomePage> {
+        self.page().as_home()
     }
 
     pub fn big_drops(&self) -> Option<&BigDropsPage> {
@@ -3317,6 +3390,11 @@ impl PlannerModel {
 /// A supplied page. The caller owns profile access, so the UI cannot open a
 /// database, read the CP catalog, capture pixels or write a file.
 pub trait PlannerSource: Send + Sync {
+    /// Read the Home snapshot. The default keeps test sources and older hosts
+    /// local; the native CLI supplies the real read-only page.
+    fn home(&self) -> Result<HomePage, String> {
+        Err("Home is not available in this build.".to_owned())
+    }
     fn big_drops(&self) -> Result<BigDropsPage, String>;
     fn cp(&self) -> Result<CpPage, String>;
     /// Build both Imperial rankings at one mastery. Cached quotes and the
@@ -3569,7 +3647,7 @@ impl MarketControls {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannerLayout {
     pub nav: Rect,
-    pub nav_items: [Rect; 7],
+    pub nav_items: [Rect; 8],
     pub header: Rect,
     pub imperial_controls: ImperialControls,
     pub market_controls: MarketControls,
@@ -3656,7 +3734,7 @@ impl PlannerLayout {
             main_width,
             footer_height,
         );
-        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 7];
+        let mut nav_items = [Rect::new(0.0, 0.0, 0.0, 0.0); 8];
         for (index, item) in nav_items.iter_mut().enumerate() {
             *item = Rect::new(
                 nav.x + 12.0 * scale,
@@ -5026,6 +5104,7 @@ mod tests {
     #[test]
     fn selection_and_scrolling_stay_bounded() {
         let mut model = PlannerModel::default();
+        model.select_section(PlannerSection::BigDrops);
         model.apply(
             PlannerSection::BigDrops,
             Ok(PlannerPage::BigDrops(Box::new(
@@ -5084,12 +5163,13 @@ mod tests {
     fn layout_keeps_the_nav_table_and_detail_separate() {
         let layout = PlannerLayout::for_size(1120.0, 720.0, 1.0);
         assert_eq!(layout.nav.width, 232.0);
+        assert!(layout.nav_item(PlannerSection::Home).contains(40.0, 140.0));
         assert!(
             layout
                 .nav_item(PlannerSection::BigDrops)
-                .contains(40.0, 140.0)
+                .contains(40.0, 180.0)
         );
-        assert!(layout.nav_item(PlannerSection::Cp).contains(40.0, 180.0));
+        assert!(layout.nav_item(PlannerSection::Cp).contains(40.0, 230.0));
         assert!(layout.table.right() < layout.detail.x);
         assert_eq!(layout.visible_rows(), 11);
         assert_eq!(
@@ -5516,7 +5596,9 @@ mod tests {
 
     #[test]
     fn gear_follows_fairy_and_keeps_its_own_selection() {
-        assert_eq!(PlannerSection::ALL.len(), 7);
+        assert_eq!(PlannerSection::ALL.len(), 8);
+        assert_eq!(PlannerSection::Home.next(1), PlannerSection::BigDrops);
+        assert_eq!(PlannerSection::BigDrops.next(-1), PlannerSection::Home);
         assert_eq!(PlannerSection::Fairy.next(1), PlannerSection::Gear);
         assert_eq!(PlannerSection::Gear.next(1), PlannerSection::Workerman);
         assert_eq!(PlannerSection::Gear.next(-1), PlannerSection::Fairy);
@@ -5558,7 +5640,7 @@ mod tests {
 
     #[test]
     fn workerman_is_the_last_section_and_fairy_keeps_its_own_selection() {
-        assert_eq!(PlannerSection::ALL.len(), 7);
+        assert_eq!(PlannerSection::ALL.len(), 8);
         assert_eq!(PlannerSection::Market.next(1), PlannerSection::Fairy);
         assert_eq!(PlannerSection::Fairy.next(1), PlannerSection::Gear);
         assert_eq!(PlannerSection::Gear.next(1), PlannerSection::Workerman);
@@ -5568,5 +5650,102 @@ mod tests {
         model.select_section(PlannerSection::Workerman);
         assert!(model.workerman().is_some());
         assert!(model.gear().is_none());
+    }
+
+    #[test]
+    fn home_is_the_default_view_and_reports_its_snapshot_diagnostics() {
+        let mut model = PlannerModel::default();
+        assert_eq!(model.section, PlannerSection::Home);
+        assert_eq!(model.row_count(), 0);
+        assert!(matches!(model.page().state(), PageState::Loading));
+        let snapshot = json!({
+            "schema": 1,
+            "today": "2026-11-01",
+            "ledger_state": "ready",
+            "ledger_note": null,
+            "settings_state": "saved",
+            "settings_note": null,
+            "totals": {
+                "lifetime_units": 107,
+                "today_units": 7,
+                "crafted": 7,
+                "rare": 1,
+                "events": 3
+            },
+            "daily_goal": 500,
+            "daily_goal_source": "saved",
+            "milestones": [
+                {"units": 100, "unlocked": true},
+                {"units": 1000, "unlocked": false},
+                {"units": 10000, "unlocked": false},
+                {"units": 100000, "unlocked": false},
+                {"units": 1000000, "unlocked": false}
+            ],
+            "sessions": [{
+                "id": "done",
+                "spot": "Crypt",
+                "observed_seconds": 30.0,
+                "units": 101
+            }],
+            "sessions_note": null,
+            "latest_recorded_at": "2026-11-01T11:00:00+00:00",
+            "uncertain_observations": 2,
+            "capture_clock": {"observed_seconds": 3600.0, "paused_seconds": 120.0},
+            "reader": {
+                "loot_enabled": true,
+                "loot_feed": "Text feed",
+                "record_loot": true,
+                "share_crafting_loot": false,
+                "craft_tracking": true,
+                "track_rare": false,
+                "lite_use": false,
+                "detailed_craft_tracking": false,
+                "loot_auto_align": false,
+                "loot_interval": 2.5
+            },
+            "basis": "Read-only snapshot"
+        });
+        let page = HomePage::from_snapshot(&snapshot).unwrap();
+        model.apply(PlannerSection::Home, Ok(PlannerPage::Home(Box::new(page))));
+        assert_eq!(model.row_count(), 1);
+        assert_eq!(model.selected, Some(0));
+        assert!(model.home().is_some());
+        assert!(model.big_drops().is_none());
+        let summary = model.page().diagnostic_summary();
+        assert_eq!(summary["view"], "home");
+        assert_eq!(summary["state"], "ready");
+        assert_eq!(summary["ledger"], "ready");
+        assert_eq!(summary["settings"], "saved");
+        assert_eq!(summary["totals"]["lifetime_units"], 107);
+        assert_eq!(summary["totals"]["today_units"], 7);
+        assert_eq!(summary["daily_goal"], 500);
+        assert_eq!(summary["goal_source"], "saved");
+        assert_eq!(summary["milestones"], 1);
+        assert_eq!(summary["sessions"], 1);
+        assert_eq!(summary["first"]["id"], "done");
+        assert_eq!(summary["first"]["spot"], "Crypt");
+        assert_eq!(summary["first"]["observed_seconds"], 30.0);
+        assert_eq!(summary["first"]["units"], 101);
+        assert_eq!(summary["reader"], true);
+        assert_eq!(summary["latest_recorded_at"], "2026-11-01T11:00:00+00:00");
+        assert_eq!(summary["uncertain_observations"], 2);
+        assert_eq!(summary["capture_clock"]["observed_seconds"], 3600.0);
+        assert_eq!(summary["capture_clock"]["paused_seconds"], 120.0);
+
+        let mut missing = snapshot.clone();
+        missing["totals"] = Value::Null;
+        missing["milestones"] = Value::Null;
+        missing["sessions"] = Value::Null;
+        missing["sessions_note"] = json!("No profile ledger yet.");
+        missing["reader"] = Value::Null;
+        let page = HomePage::from_snapshot(&missing).unwrap();
+        model.apply(PlannerSection::Home, Ok(PlannerPage::Home(Box::new(page))));
+        assert_eq!(model.row_count(), 0);
+        assert_eq!(model.selected, None);
+        let summary = model.page().diagnostic_summary();
+        assert_eq!(summary["totals"], Value::Null);
+        assert_eq!(summary["sessions"], Value::Null);
+        assert_eq!(summary["first"], Value::Null);
+        assert_eq!(summary["reader"], false);
     }
 }

@@ -14,7 +14,7 @@ The current execution board and 30-day plan are in [KANBAN.md](KANBAN.md)
   frames and peak private memory, with one-object `--json` output.
 - [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
   frames and memory before and after the first inference.
-- [x] Engine 0.2.0; 493 Rust tests passed with 0 failed modules and 8 ignored
+- [x] Engine 0.2.0; 513 Rust tests passed with 0 failed modules and 8 ignored
   local-asset/desktop tests; clippy is clean with warnings denied; `--rows` is bounded to
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
@@ -38,15 +38,37 @@ The current execution board and 30-day plan are in [KANBAN.md](KANBAN.md)
   `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
   import.
   Shell hotkeys are configurable with per-action fallback. Workspace gate:
-  493 Rust tests passed, 8 ignored local-asset/desktop tests.
+  513 Rust tests passed, 8 ignored local-asset/desktop tests.
 - [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
   navigation, table, detail rail, focus/DPI handling and a bounded loader
-  thread. Its first view is a read-only Big Drops journal from the shared
-  `vision_planners::profile` projection; a missing ledger or broken quote cache
-  is unavailable, not zero. A disposable-profile window smoke test passes; the
-  remaining planner views (Home, Command Center, Sessions/Insights/History,
-  Capture/OCR diagnostics, Screenshot Lab, inventory, Craft and Grind), the
-  shell overlays and the P6 cutover remain open.
+  thread. Its first and default view is the read-only Home snapshot; Big Drops
+  is the read-only journal from the shared `vision_planners::profile`
+  projection. A missing ledger or broken quote cache is unavailable, not zero.
+  A disposable-profile window smoke test passes; the remaining planner views
+  (Command Center, Sessions/Insights/History, Capture/OCR diagnostics,
+  Screenshot Lab, inventory, Craft and Grind), the shell overlays and the P6
+  cutover remain open.
+- [x] P7 native Home view: the **Home** rail entry in `vision planner` is the
+  first and default view. It reads one read-only snapshot from the existing
+  profile ledger and `settings.json` through `vision_planners::home`; paint and
+  input handlers only read the loaded page. Three cards show today's units,
+  lifetime units and the saved daily goal (default 1,000 with an explicit note
+  when unsaved or missing; an invalid goal stays unknown). The table lists up
+  to five recent Grinding/Treasure hunt sessions with observed time and units,
+  and the scrollable detail rail shows goal progress, derived lifetime
+  milestones at 100 / 1,000 / 10,000 / 100,000 / 1,000,000 units (display only;
+  no `platform_achievements` write), the selected session, saved reader health,
+  last accepted loot, uncertain observation count and saved capture clock. A
+  missing ledger, missing settings, invalid settings, partial ledger or missing
+  insights schema stays explicit; totals are not zero-filled. Partial-ledger
+  activity fields read as unknown, and saved reader keys are labelled as saved
+  settings with a Lite Use/detailed-craft conflict warning. Live Python capture
+  health is not persisted. Home painting, table, detail and wheel routing live
+  in `planner_window/home.rs`. Six snapshot tests, six page-model tests, source
+  tests and a disposable-profile window smoke test cover the totals, goal,
+  sessions, reader state, missing data, no reward table and no created or
+  changed files. The page was not visually reviewed; layout
+  is covered by geometry tests.
 - [x] P7 native Workerman view: the **Workerman** rail entry in `vision planner`
   reads the cached `<profile>/workerman-reference.json`, the imported CP plan
   and exact cached quotes through `vision_planners::workerman`. It shows job,
@@ -224,7 +246,7 @@ Guru-only and Alchemy with real key messages, presses F5 and checks that the
   bounded by core count. A synthetic CP pair measured 0.269 → 0.160 s (−40 %).
   Inputs, pass order, agreement and merge rules are unchanged.
 - [x] One flag table now feeds every CLI family (15 families; 41 CLI unit
-  tests, 493 workspace tests passed, 8 ignored).
+  tests, 513 workspace tests passed, 8 ignored).
 - [ ] A 6× row gain over this engine is not reachable with the pinned model: the
   ONNX graph alone is 5.3–5.7 ms/row (P0). It needs a smaller or quantized model
   and a new accuracy gate; dynamic int8 changed decoded text and failed batch

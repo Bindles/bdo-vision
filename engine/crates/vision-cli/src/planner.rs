@@ -20,8 +20,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use vision_store::{Profile, ProfileLock};
 use vision_ui::planner::{
-    BigDropsPage, CpPage, CpProduct, CpQuote, FairyFind, FairyPage, GearPage, ImperialPage,
-    MarketPage, PlannerOptions, PlannerSource, WorkermanPage, WorkermanRow,
+    BigDropsPage, CpPage, CpProduct, CpQuote, FairyFind, FairyPage, GearPage, HomePage,
+    ImperialPage, MarketPage, PlannerOptions, PlannerSource, WorkermanPage, WorkermanRow,
 };
 
 /// The browser's default market sale retention. The native view has no quote
@@ -52,6 +52,15 @@ impl ProfilePlanner {
 }
 
 impl PlannerSource for ProfilePlanner {
+    /// Build the read-only Home snapshot from the existing profile ledger and
+    /// `settings.json`. No table, file or reward is created.
+    fn home(&self) -> std::result::Result<HomePage, String> {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let snapshot = vision_planners::home::snapshot(&self.history, &today)
+            .map_err(|error| format!("Home snapshot: {error}"))?;
+        HomePage::from_snapshot(&snapshot)
+    }
+
     fn big_drops(&self) -> std::result::Result<BigDropsPage, String> {
         let snapshot = self
             .big_drops
@@ -571,10 +580,10 @@ pub fn run(args: PlannerArgs) -> Result<()> {
     let history = args.profile.ledger();
     let root = args.profile.root;
     println!(
-        "planner: local Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views; Market live refresh is explicit"
+        "planner: local Home, Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views; Market live refresh is explicit"
     );
     if !history.is_file() {
-        println!("planner: no ledger yet; the Big Drops view will show unavailable");
+        println!("planner: no ledger yet; Home and Big Drops will show missing data explicitly");
     }
     if !vision_planners::native_state::path(&root).is_file() {
         println!("planner: no imported planner state yet; the CP view will show unavailable");
@@ -1225,5 +1234,183 @@ mod tests {
             page.state,
             vision_ui::planner::PageState::Unavailable(_)
         ));
+    }
+
+    #[test]
+    fn home_reads_totals_goal_sessions_and_reader_settings_without_writes() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let history = root.join("loot-history.sqlite3");
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        {
+            let db = rusqlite::Connection::open(&history).unwrap();
+            db.execute_batch(&format!(
+                "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL);
+                 CREATE TABLE auto_craft_members (loot_id INTEGER PRIMARY KEY);
+                 CREATE TABLE insight_sessions (id TEXT PRIMARY KEY, created_at REAL NOT NULL, active_seconds REAL NOT NULL, label TEXT NOT NULL DEFAULT '', activity TEXT NOT NULL DEFAULT 'Other', ended_at REAL);
+                 CREATE TABLE insight_members (session TEXT NOT NULL, loot_id INTEGER NOT NULL, PRIMARY KEY(session,loot_id));
+                 CREATE TABLE grind_details (session TEXT PRIMARY KEY, spot TEXT NOT NULL, goal INTEGER NOT NULL);
+                 CREATE TABLE uncertain_observations (item TEXT NOT NULL, quantity INTEGER NOT NULL, feed TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL, sightings INTEGER NOT NULL, PRIMARY KEY(item,quantity,feed));
+                 CREATE TABLE capture_clock (id INTEGER PRIMARY KEY CHECK(id=1), history_id TEXT NOT NULL, observed REAL NOT NULL, paused REAL NOT NULL);
+                 INSERT INTO loot VALUES (1,'{today}T10:00:00+00:00','Elixir',4,'OCR','s','Crafted');
+                 INSERT INTO loot VALUES (2,'{today}T10:00:01+00:00','Rare',1,'OCR','s','Rare craft');
+                 INSERT INTO loot VALUES (3,'2026-10-31T10:00:00+00:00','Loot',100,'OCR','s','Drop');
+                 INSERT INTO loot VALUES (4,'{today}T11:00:00+00:00','Linked Craft',2,'OCR','s','Drop');
+                 INSERT INTO auto_craft_members VALUES (4);
+                 INSERT INTO insight_sessions VALUES ('done',200,30,'Done run','Treasure hunt',400);
+                 INSERT INTO insight_members VALUES ('done',2);
+                 INSERT INTO insight_members VALUES ('done',3);
+                 INSERT INTO grind_details VALUES ('done','Crypt',20);
+                 INSERT INTO uncertain_observations VALUES ('Maybe',1,'item-log',1,2,3);
+                 INSERT INTO capture_clock VALUES (1,'history',3600,120);"
+            ))
+            .unwrap();
+        }
+        std::fs::write(
+            root.join("settings.json"),
+            json!({
+                "loot_enabled": true,
+                "loot_feed": "Text feed",
+                "record_loot": true,
+                "share_crafting_loot": false,
+                "craft_tracking": true,
+                "track_rare": false,
+                "lite_use": false,
+                "detailed_craft_tracking": false,
+                "loot_auto_align": false,
+                "loot_interval": 2.5,
+                "platform_preferences": {"daily_goal": 500}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let source = ProfilePlanner::new(root.clone(), history.clone());
+        let page = source.home().unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.ledger_state, "ready");
+        assert_eq!(page.settings_state, "saved");
+        assert_eq!(
+            page.totals,
+            Some(vision_ui::planner::HomeTotals {
+                lifetime_units: 107,
+                today_units: 7,
+                crafted: 7,
+                rare: 1,
+                events: 3,
+            })
+        );
+        assert_eq!(page.daily_goal, Some(500));
+        assert_eq!(page.daily_goal_source, "saved");
+        assert_eq!(page.unlocked_milestones(), 1);
+        let sessions = page.sessions.as_ref().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "done");
+        assert_eq!(sessions[0].spot, "Crypt");
+        assert_eq!(sessions[0].observed_seconds, 30.0);
+        assert_eq!(sessions[0].units, 101);
+        let reader = page.reader.as_ref().unwrap();
+        assert_eq!(reader.loot_enabled, Some(true));
+        assert_eq!(reader.loot_feed.as_deref(), Some("Text feed"));
+        assert_eq!(reader.craft_tracking, Some(true));
+        assert_eq!(reader.track_rare, Some(false));
+        assert_eq!(reader.loot_interval, Some(2.5));
+        assert_eq!(page.uncertain_observations, Some(1));
+        assert_eq!(
+            page.capture_clock,
+            Some(vision_ui::planner::HomeCaptureClock {
+                observed_seconds: 3600.0,
+                paused_seconds: 120.0,
+            })
+        );
+        assert_eq!(
+            page.latest_recorded_at.as_deref(),
+            Some(format!("{today}T11:00:00+00:00").as_str())
+        );
+        let db = rusqlite::Connection::open_with_flags(
+            &history,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert!(
+            db.query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_achievements'",
+                [],
+                |_| Ok(())
+            )
+            .is_err(),
+            "a Home read must not create the reward table"
+        );
+        let mut files: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                "loot-history.sqlite3".to_owned(),
+                "settings.json".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn home_without_a_profile_is_ready_and_keeps_missing_values_explicit() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let history = root.join("loot-history.sqlite3");
+        let source = ProfilePlanner::new(root.clone(), history.clone());
+        let page = source.home().unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.ledger_state, "missing");
+        assert!(page.ledger_note.is_some());
+        assert!(page.totals.is_none());
+        assert!(page.milestones.is_none());
+        assert!(page.sessions.is_none());
+        assert!(page.sessions_note.is_some());
+        assert_eq!(page.daily_goal, Some(1000));
+        assert_eq!(page.daily_goal_source, "default");
+        assert_eq!(page.settings_state, "missing");
+        assert!(page.reader.is_none());
+        assert!(!history.exists(), "Home must not create a ledger");
+        assert!(
+            !root.join("settings.json").exists(),
+            "Home must not create settings.json"
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn home_keeps_invalid_settings_and_a_missing_insights_schema_explicit() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let history = root.join("loot-history.sqlite3");
+        {
+            vision_store::Store::open(&history).unwrap();
+        }
+        std::fs::write(root.join("settings.json"), "{not json").unwrap();
+        let source = ProfilePlanner::new(root, history);
+        let page = source.home().unwrap();
+        assert!(page.state.is_ready());
+        assert_eq!(page.ledger_state, "ready");
+        assert!(page.totals.is_some());
+        assert!(page.sessions.is_none());
+        assert!(page.sessions_note.is_some());
+        assert_eq!(page.settings_state, "invalid");
+        assert!(page.settings_note.is_some());
+        assert_eq!(page.daily_goal, None);
+        assert_eq!(page.daily_goal_source, "unknown");
+        assert!(page.reader.is_none());
+    }
+
+    #[test]
+    fn home_with_a_corrupt_ledger_is_an_error_for_the_view() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let history = root.join("loot-history.sqlite3");
+        std::fs::write(&history, "not a database").unwrap();
+        let source = ProfilePlanner::new(root, history);
+        let error = source.home().unwrap_err();
+        assert!(error.contains("Home snapshot"), "{error}");
     }
 }

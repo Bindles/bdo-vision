@@ -1,7 +1,8 @@
-# 37 · Native planner host, Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views
+# 37 · Native planner host, Home, Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views
 
 `vision planner` opens the first native planner surface in the Rust engine. Its
-views are **Big Drops** (read-only), **CP Intelligence** (the imported plan,
+views are **Home** (a read-only profile snapshot and the default view), **Big
+Drops** (read-only), **CP Intelligence** (the imported plan,
 cached market quotes and local target and count inputs), **Imperial** (cached
 exact prices, buy/craft rankings and potential delivery totals), **Market**
 (region-scoped cached quotes with unknown-price states and an explicit cache
@@ -16,21 +17,24 @@ browser planner remain the shipped UI, and the engine is not the release binary.
 
 | Layer | Owns |
 | --- | --- |
-| `engine/crates/vision-ui/src/planner.rs` | Page types (Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, Market rows with region and unknown states, Fairy catalog, Gear builds and Workerman), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
+| `engine/crates/vision-ui/src/planner.rs` | Page types (Home snapshot, Big Drops, CP with target/count inputs, cached quotes and the mixed target plan, Imperial rankings with local filters, Market rows with region and unknown states, Fairy catalog, Gear builds and Workerman), host model, focus, selection, layout, formatting and pure tests. It has no profile, capture, SQLite or network handle. |
+| `engine/crates/vision-ui/src/planner/home_view.rs` | The pure Home page model, goal/milestone/session/reader formatting and scrollable detail lines. It never opens SQLite, reads settings or writes a profile. |
 | `engine/crates/vision-ui/src/planner/gear_view.rs` | The pure Gear Studio page model: imported builds, active build, current/target slots, enhancement and unknown states. It never opens a profile or writes. |
 | `engine/crates/vision-ui/src/planner/workerman_view.rs` | Read-only Workerman page model, missing-value states, output rows and pure tests. It builds typed rows from source job/model fields and formats them without file or network access. |
-| `engine/crates/vision-ui/src/planner_window.rs` | The Win32 window, GDI drawing, keyboard and mouse input, focus, scrolling and DPI changes. |
+| `engine/crates/vision-ui/src/planner_window.rs` | The shared Win32 window, GDI drawing, keyboard and mouse input, focus, scrolling and DPI changes. |
+| `engine/crates/vision-ui/src/planner_window/home.rs` | Home summary cards, session table, detail rail and wheel routing for the shared Win32 window. It reads only the loaded `HomePage` and never opens SQLite or settings. |
+| `engine/crates/vision-planners/src/home.rs` | The read-only Home snapshot from the profile ledger and `settings.json`: accepted totals, daily goal, derived milestones, recent sessions, reader settings, latest loot and saved activity. It never writes or creates a table, file or reward. |
 | `engine/crates/vision-planners/src/profile.rs` | The shared read-only journal, Big Drops snapshot projection, grouped treasure totals and the in-memory snapshot cache. |
 | `engine/crates/vision-planners/src/fairy.rs` | Fairy catalog name matching, run receipts and the recorded treasure-family filter used by the desk. |
 | `engine/crates/vision-planners/src/browser_state.rs` | Sanitizes browser `localStorage` and the combined planner-state export. |
 | `engine/crates/vision-planners/src/native_state.rs` | The bounded, atomic `planner-state.json` reader and writer. |
 | `engine/crates/vision-planners/src/workerman.rs` | Cached public Workerman reference validation, exact quote identities and discrete-job CP payback. It never downloads the reference. |
-| `engine/crates/vision-cli/src/planner.rs` | Supplies all seven pages to the host and owns the `vision planner` command; it reads `planner-state.json`, the cached market quote tables, the cached Workerman reference and grouped accepted loot for CP, Imperial, Market, Fairy, Gear and Workerman. |
+| `engine/crates/vision-cli/src/planner.rs` | Supplies all eight pages to the host and owns the `vision planner` command; it reads the read-only Home snapshot, `planner-state.json`, the cached market quote tables, the cached Workerman reference and grouped accepted loot for Home, CP, Imperial, Market, Fairy, Gear and Workerman. |
 | `engine/crates/vision-cli/src/state_import.rs` | Owns `vision import-state` and its dry-run report. |
 
-The host shell is shared and has seven page types today. A new native view needs
+The host shell is shared and has eight page types today. A new native view needs
 a page type, a `PlannerSource` method, a layout region and a paint branch, not
-only a `PlannerSection` variant. The views are Big Drops, CP Intelligence,
+only a `PlannerSection` variant. The views are Home, Big Drops, CP Intelligence,
 Imperial, Market, Fairy Codex, Gear Studio and Workerman. CP and Imperial input
 edits are page state; they are never a profile write. Gear is a read-only import
 and Workerman is a read-only cached model: neither fetches, writes or runs OCR.
@@ -46,8 +50,10 @@ shared quote cache.
 ./target/release/vision.exe planner --profile build/my-dev-profile
 ```
 
-The views read `<profile>/loot-history.sqlite3` and
-`<profile>/planner-state.json` read-only. The explicit Market live refresh is
+The views read `<profile>/loot-history.sqlite3`, `<profile>/settings.json` and
+`<profile>/planner-state.json` read-only. Home reads only the saved settings and
+ledger snapshot and never changes either; live Python reader health is not
+persisted there. The explicit Market live refresh is
 the only writer; it writes only the quote cache. It does not create or migrate a
 ledger, settings or planner-state file, and a CP or Imperial edit is not saved.
 The Market view reads cached rows; **RELOAD CACHE** and R re-read that SQLite
@@ -100,6 +106,38 @@ An import with no usable key is an error and writes nothing. A file with more
 than 4 MiB is rejected before it is parsed. A missing state file is `None` for a
 view, and an unknown state schema is an error, not empty data. The CP, Imperial,
 Gear and Workerman views consume this file; the other native views do not.
+
+## Home view
+
+The **Home** rail entry is the first and default view. It builds one read-only
+snapshot through `vision_planners::home::snapshot` from the existing profile
+ledger and `settings.json`; the window paints only the loaded `HomePage`, and
+no paint or input handler reads SQLite or settings.
+
+Three cards show **TODAY UNITS**, **LIFETIME UNITS** and **DAILY GOAL**. Totals
+match Python `ledger_totals`: lifetime and today's accepted quantity, today's
+crafted quantity (including `auto_craft_members` when that table exists),
+today's rare quantity and today's accepted event count. The daily goal comes
+from `platform_preferences.daily_goal`; a missing key or file shows the default
+1,000 with a `default` note, and an invalid goal stays unknown. The table lists
+up to five recent **Grinding** or **Treasure hunt** sessions newest first with
+spot, observed time and member units. The detail rail shows goal progress,
+derived lifetime milestones at 100 / 1,000 / 10,000 / 100,000 / 1,000,000 units
+(display only; no `platform_achievements` row is created), the selected session,
+saved reader settings, last accepted loot time, uncertain observation count and
+saved capture clock. Reader health is shown as saved reader keys: live Python
+reader health is in memory only and is not persisted. If Lite Use and saved
+Detailed craft are both on, the rail warns that Python loads Detailed craft OFF.
+
+A missing ledger, missing settings, invalid settings, partial ledger or missing
+insights schema stays explicit: the affected totals, milestones, sessions or
+reader fields are unknown, never zero-filled, and a partial ledger shows last
+loot, uncertain observations and capture clock as unknown. An unreadable ledger
+shows **Home unavailable**. The table distinguishes unavailable insights from an
+existing schema with no qualifying session. A normal read creates no ledger,
+settings file, reward table, import or sidecar; only the existing ledger and
+`settings.json` are opened read-only. The detail rail scrolls with the mouse
+wheel and shows a line counter when it overflows.
 
 ## CP view
 
@@ -420,12 +458,16 @@ connection, writes the profile, creates a ledger, captures pixels or uses OCR.
 
 ## Host contract
 
-- **Navigation:** seven rail entries, **Big Drops**, **CP Intelligence**,
-  **Imperial**, **Market**, **Fairy Codex**, **Gear Studio** and **Workerman**.
-  A click or Up/Down and Home/End switch views while the rail has focus. The
-  browser planner remains the path for views that are not ported.
-- **Table:** Big Drops is newest first, with three summary cards and a detail
-  rail. The first card is heat with its score, short note and a 0–100 bar; the
+- **Navigation:** eight rail entries, **Home**, **Big Drops**, **CP
+  Intelligence**, **Imperial**, **Market**, **Fairy Codex**, **Gear Studio**
+  and **Workerman**. Home is the default view. A click or Up/Down and Home/End
+  switch views while the rail has focus; Home selects the first entry and End
+  the last. The browser planner remains the path for views that are not ported.
+- **Table:** Home lists up to five recent grind or treasure sessions with spot,
+  observed time and units; its three cards show today's units, lifetime units
+  and daily goal, and its detail rail shows goal progress, milestones, the
+  selected session and saved reader health. Big Drops is newest first, with
+  three summary cards and a detail rail. The first card is heat with its score, short note and a 0–100 bar; the
   other two are lifetime events and units. A row shows its item, category,
   quantity and value. Recorded time, time to drop, price basis, lifetime units
   and source stay in the detail rail, with a personal-rarity shelf below it.
@@ -452,7 +494,11 @@ connection, writes the profile, creates a ledger, captures pixels or uses OCR.
   connection CP and modeled net per day; the detail rail shows workload,
   cycles, income, target, payback and output yields.
 - **Unknown data:** a missing value shows `Unpriced`, a missing count shows `—`,
-  and a missing time shows `Not captured`. A malformed journal is unavailable,
+  and a missing time shows `Not captured`. Home keeps a missing ledger,
+  settings file, invalid settings, partial ledger and missing insights schema
+  distinct from zero totals, an empty session list or default reader health; a
+  missing daily goal only uses the labelled 1,000 default and an invalid goal
+  stays unknown. A malformed journal is unavailable,
   not a smaller journal. A quote table that cannot be read leaves CP prices
   unknown but keeps the CP plan visible. A missing individual quote stays
   unpriced. In the CP view a missing CP, percent, target or count shows `—`; a
@@ -478,9 +524,10 @@ connection, writes the profile, creates a ledger, captures pixels or uses OCR.
   caret, Enter applies, and Escape drops the draft. On the Imperial table, C
   selects Cooking, A selects Alchemy, G toggles Guru-only, and S toggles the
   buy/craft sort. On the Market table, N selects NA, E selects EU, R reloads
-  the local cache and L refreshes live quotes. On the Fairy table, Home/End and
-  Up/Down select a treasure; the mouse wheel over the detail rail scrolls its
-  part and recorded-find list. On the Gear table, Up/Down selects a build and
+  the local cache and L refreshes live quotes. On the Home table, Up/Down
+  selects a session and the mouse wheel over the detail rail scrolls the
+  snapshot lines. On the Fairy table, Home/End and Up/Down select a treasure;
+  the mouse wheel over the detail rail scrolls its part and recorded-find list. On the Gear table, Up/Down selects a build and
   the mouse wheel over the detail rail scrolls its slot pairs. On Workerman,
   Up/Down selects a job and F5 reloads the cache; it has no network action.
 - **DPI:** per-monitor v2 awareness, an arrow cursor, and a minimum size of
@@ -488,12 +535,13 @@ connection, writes the profile, creates a ledger, captures pixels or uses OCR.
   monitor work area. If the DPI-scaled design does not fit there, the whole
   design scales down until it fits; fonts are rebuilt when that scale changes.
 - **Wheel:** a 120-unit wheel step scrolls three rows, or three detail lines
-  over the Imperial ingredient, Fairy part/find, Gear slot or Workerman detail
-  rail. Fractional trackpad and precision-wheel steps are collected until they
+  over the Home snapshot, Imperial ingredient, Fairy part/find, Gear slot or
+  Workerman detail rail. Fractional trackpad and precision-wheel steps are collected until they
   make one full step.
-- **Work:** the message loop never reads SQLite, `planner-state.json` or OCR.
-  One background loader runs a read-only source at a time; F5 is ignored while
-  a read is in flight. A separate live-quote worker can run at the same time.
+- **Work:** the message loop never reads SQLite, `settings.json`,
+  `planner-state.json` or OCR. One background loader runs a read-only source at
+  a time; F5 is ignored while a read is in flight. Home builds its snapshot
+  once per load and its paint/input handlers only read the `HomePage` model. A separate live-quote worker can run at the same time.
   Closing the window stops the host. CP target and count edits are local page
   state and are lost on F5 or close. Imperial filters and mastery are local page
   state: they survive F5 in this window but are not saved and are lost on close.
@@ -521,9 +569,14 @@ leftovers and missing-curve state, target progress, the stock-cover split, the
 route quantities, the mixed whole-batch allocation, lowest-cash order, unknown
 stock and unpriced cash, the target payback state, selection, scrolling, the
 input draft and bounds, focus order, target presets and layout at scaled sizes.
-Fairy tests parse array and object parts, skip unnamed parts, reject an empty or
-nameless catalog, keep positive finds only, and check the seven-entry navigation
-and its last-view clamp. Gear tests cover imported builds, active fallback,
+Home snapshot tests cover Python-matched totals, auto-craft membership, goal
+defaults and invalid goals, milestone derivation without a reward write, recent
+sessions, saved reader settings and explicit missing states. Home page tests
+parse totals, goal progress, sessions, saved reader keys, partial-ledger
+unknown labels, the Lite Use/detailed-craft warning, scrollable detail lines
+and rejected malformed snapshots. Fairy tests parse array and object parts,
+skip unnamed parts, reject an empty or nameless catalog, keep positive finds
+only, and check the eight-entry navigation and its last-view clamp. Gear tests cover imported builds, active fallback,
 missing sheet values, invalid items, missing/invalid imports and slot labels.
 Workerman page tests build known values and outputs, keep missing values and
 model errors unknown, preserve an unavailable message and keep the default page
@@ -567,7 +620,13 @@ values, model errors and the unavailable state, and window tests check detail
 scroll clamping.
 
 The Windows smoke tests open the window on a disposable profile, find the
-window by the child process ID, and verify a clean stop. The window's column
+window by the child process ID, and verify a clean stop. The Home smoke test
+opens a disposable ledger with accepted totals, saved sessions, capture clock,
+uncertain observations and `settings.json`, checks the default Home trace
+(totals, goal, milestones, session, reader flag, latest loot, uncertain count
+and clock) and confirms the profile holds only its original two files with no
+reward table. It was not visually reviewed; layout is covered by geometry
+tests. The window's column
 test checks the Fairy columns and the last rail target at 1024 × 700 and
 1920 × 1080. The Fairy smoke test writes a disposable ledger, switches to the
 Fairy rail view with real Tab/End/Up messages, and checks 12 treasures, one
@@ -578,7 +637,7 @@ income, missing-ledger note and that no ledger was created. The Workerman page
 was not visually reviewed at other DPI sizes. The Big Drops test also
 checks that its loot row is unchanged. The CP test imports a
 `vision-cp-plan-v1` example plan with no leaf count into the profile, posts Tab
-and Down to switch the rail to CP Intelligence, clicks the 510 preset, then
+and two Down presses to pass Big Drops and switch the rail to CP Intelligence, clicks the 510 preset, then
 posts the same key messages that a user types: target 600, catalyst 99, clear
 witch, leaf 20. It presses F5 after the edits and checks that the imported
 values return. It parses the diagnostic page lines and checks the initial

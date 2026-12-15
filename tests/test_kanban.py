@@ -25,6 +25,17 @@ class KanbanTests(unittest.TestCase):
         self.assertEqual(counts['ready'], 3)
         self.assertEqual(counts['in_progress'], 0)
         page = kanban.render(self.board)
+        self.assertIn(
+            '**Dated-task counts:** `backlog`: 27 · `ready`: 3 · `in_progress`: 0 · `review`: 0 · `done`: 0 · `blocked`: 0',
+            page,
+        )
+        self.assertIn(
+            '**Done cards (separate from the dated tasks):** 7, listed under [Done](#done) below.',
+            page,
+        )
+        done_section = page.split('### Done\n', 1)[1].split('\n### Ready\n', 1)[0]
+        for card in self.board['done']:
+            self.assertIn(f'| {card["id"]} |', done_section)
         for heading in (
             '# BDO Vision 2.0 Kanban',
             '## How the board works',

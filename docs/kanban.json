@@ -62,6 +62,13 @@
       "completed": "2026-12-15",
       "stream": "WP5",
       "evidence": "The startup backup signature includes the SQLite header change counter, so a same-size write inside one timestamp tick still triggers a fresh verified backup. The hardening regression passes."
+    },
+    {
+      "id": "D07",
+      "title": "Native Home planner view",
+      "completed": "2026-12-15",
+      "stream": "WP4",
+      "evidence": "Read-only Home snapshot with accepted totals, derived milestones, saved daily goal, recent sessions and saved reader settings; live reader health is labeled as not persisted, missing data stays explicit, no paint or input handler reads SQLite, and a disposable-profile window smoke test checks the page without writes."
     }
   ],
   "tasks": [
@@ -78,7 +85,7 @@
         "engine/crates/vision-ui/src/planner.rs",
         "engine/README.md"
       ],
-      "acceptance": "Record release timings for loading and painting all seven views on a disposable profile. Add host, load and fixture notes to engine/README.md. Do not add a noisy wall-clock gate."
+      "acceptance": "Record release timings for loading and painting all eight views on a disposable profile. Add host, load and fixture notes to engine/README.md. Do not add a noisy wall-clock gate."
     },
     {
       "id": "K02",

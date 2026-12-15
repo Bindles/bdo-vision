@@ -19,6 +19,7 @@ pub mod cp;
 pub mod craft;
 pub mod fairy;
 pub mod gear;
+pub mod home;
 pub mod imperial;
 pub mod loot;
 pub mod market;

@@ -554,7 +554,7 @@ fn usage() {
     println!("  bridge     serve the legacy planner and /durability on loopback");
     println!("  app        same bridge, plus the compiled control center in your browser");
     println!("  desktop    native tray, HUD, hotkeys and settings around the bridge");
-    println!("  planner    native planner host (Big Drops, CP Intelligence)");
+    println!("  planner    native planner host (Home, Big Drops, CP Intelligence)");
     println!("  import-state  validate a browser export and save planner-state.json");
     println!("  backup     verified SQLite copy of the profile ledger");
     println!("  export     write the ledger as a CSV");

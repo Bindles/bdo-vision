@@ -213,7 +213,16 @@ fn planner_opens_a_big_drops_window_and_stops() {
             .unwrap();
     }
     let child = spawn_planner(&profile, 3000);
-    let _window = wait_for_planner_window(child.id());
+    let window = wait_for_planner_window(child.id());
+    // Home is the default view; Tab enters the rail and Down selects Big Drops.
+    post_key(
+        window,
+        windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB.0,
+    );
+    post_key(
+        window,
+        windows::Win32::UI::Input::KeyboardAndMouse::VK_DOWN.0,
+    );
     let output = child.wait_with_output().expect("wait for vision planner");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -223,7 +232,7 @@ fn planner_opens_a_big_drops_window_and_stops() {
     );
     assert!(
         stdout.contains(
-            "planner: local Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views"
+            "planner: local Home, Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views"
         ),
         "stdout: {stdout}"
     );
@@ -244,6 +253,138 @@ fn planner_opens_a_big_drops_window_and_stops() {
         store.count().unwrap(),
         1,
         "the planner must not add or remove a loot row"
+    );
+}
+
+/// Home is the default native view. It shows accepted totals, the saved daily
+/// goal, recent grind sessions, reader health and activity from one read-only
+/// snapshot. The disposable profile must hold the same files afterwards and no
+/// reward table may appear.
+#[cfg(windows)]
+#[test]
+fn planner_shows_the_read_only_home_snapshot_without_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let history = profile.join("loot-history.sqlite3");
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    {
+        let db = rusqlite::Connection::open(&history).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE loot (id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL);
+             CREATE TABLE auto_craft_members (loot_id INTEGER PRIMARY KEY);
+             CREATE TABLE insight_sessions (id TEXT PRIMARY KEY, created_at REAL NOT NULL, active_seconds REAL NOT NULL, label TEXT NOT NULL DEFAULT '', activity TEXT NOT NULL DEFAULT 'Other', ended_at REAL);
+             CREATE TABLE insight_members (session TEXT NOT NULL, loot_id INTEGER NOT NULL, PRIMARY KEY(session,loot_id));
+             CREATE TABLE grind_details (session TEXT PRIMARY KEY, spot TEXT NOT NULL, goal INTEGER NOT NULL);
+             CREATE TABLE uncertain_observations (item TEXT NOT NULL, quantity INTEGER NOT NULL, feed TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL, sightings INTEGER NOT NULL, PRIMARY KEY(item,quantity,feed));
+             CREATE TABLE capture_clock (id INTEGER PRIMARY KEY CHECK(id=1), history_id TEXT NOT NULL, observed REAL NOT NULL, paused REAL NOT NULL);
+             INSERT INTO loot VALUES (1,'{today}T10:00:00+00:00','Elixir',4,'OCR','s','Crafted');
+             INSERT INTO loot VALUES (2,'{today}T10:00:01+00:00','Rare',1,'OCR','s','Rare craft');
+             INSERT INTO loot VALUES (3,'2026-10-31T10:00:00+00:00','Loot',100,'OCR','s','Drop');
+             INSERT INTO loot VALUES (4,'{today}T11:00:00+00:00','Linked Craft',2,'OCR','s','Drop');
+             INSERT INTO auto_craft_members VALUES (4);
+             INSERT INTO insight_sessions VALUES ('done',200,30,'Done run','Treasure hunt',400);
+             INSERT INTO insight_members VALUES ('done',2);
+             INSERT INTO insight_members VALUES ('done',3);
+             INSERT INTO grind_details VALUES ('done','Crypt',20);
+             INSERT INTO uncertain_observations VALUES ('Maybe',1,'item-log',1,2,3);
+             INSERT INTO capture_clock VALUES (1,'history',3600,120);"
+        ))
+        .unwrap();
+    }
+    std::fs::write(
+        profile.join("settings.json"),
+        serde_json::json!({
+            "loot_enabled": true,
+            "loot_feed": "Text feed",
+            "record_loot": true,
+            "share_crafting_loot": false,
+            "craft_tracking": true,
+            "track_rare": false,
+            "lite_use": false,
+            "detailed_craft_tracking": false,
+            "loot_auto_align": false,
+            "loot_interval": 2.5,
+            "platform_preferences": {"daily_goal": 500}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let child = spawn_planner(&profile, 4_000);
+    let _window = wait_for_planner_window(child.id());
+    let output = child.wait_with_output().expect("wait for vision planner");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "planner failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let pages: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("planner: page "))
+        .map(|line| serde_json::from_str(line).expect("parse a page summary"))
+        .collect();
+    assert_eq!(
+        pages.first().expect("the Home page must trace")["view"],
+        "home"
+    );
+    let trace = pages
+        .iter()
+        .find(|page| page["view"] == "home")
+        .expect("the Home page must trace after loading");
+    assert_eq!(trace["state"], "ready");
+    assert_eq!(trace["ledger"], "ready");
+    assert_eq!(trace["settings"], "saved");
+    assert_eq!(trace["totals"]["lifetime_units"], 107);
+    assert_eq!(trace["totals"]["today_units"], 7);
+    assert_eq!(trace["totals"]["crafted"], 7);
+    assert_eq!(trace["totals"]["rare"], 1);
+    assert_eq!(trace["totals"]["events"], 3);
+    assert_eq!(trace["daily_goal"], 500);
+    assert_eq!(trace["goal_source"], "saved");
+    assert_eq!(trace["milestones"], 1);
+    assert_eq!(trace["sessions"], 1);
+    assert_eq!(trace["first"]["id"], "done");
+    assert_eq!(trace["first"]["spot"], "Crypt");
+    assert_eq!(trace["first"]["observed_seconds"], 30.0);
+    assert_eq!(trace["first"]["units"], 101);
+    assert_eq!(trace["reader"], true);
+    assert_eq!(
+        trace["latest_recorded_at"],
+        format!("{today}T11:00:00+00:00")
+    );
+    assert_eq!(trace["uncertain_observations"], 1);
+    assert_eq!(trace["capture_clock"]["observed_seconds"], 3600.0);
+    assert_eq!(trace["capture_clock"]["paused_seconds"], 120.0);
+
+    let db =
+        rusqlite::Connection::open_with_flags(&history, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let rewards: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='platform_achievements'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rewards, 0, "Home must not create the reward table");
+    let rows: i64 = db
+        .query_row("SELECT COUNT(*) FROM loot", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 4, "Home must not add or remove loot");
+    let mut files: Vec<String> = std::fs::read_dir(&profile)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        vec![
+            "loot-history.sqlite3".to_owned(),
+            "settings.json".to_owned()
+        ],
+        "Home must not create a ledger sidecar, import or settings file"
     );
 }
 
@@ -421,7 +562,8 @@ fn planner_edits_the_imported_cp_plan_without_a_ledger() {
     let child = spawn_planner(&profile, 10_000);
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
-    post_key(window, VK_DOWN.0);
+    post_key(window, VK_DOWN.0); // Big Drops
+    post_key(window, VK_DOWN.0); // CP Intelligence
     // The CP page reads planner-state.json on the loader thread. Let that load
     // finish before the first Tab, so focus enters the CP inputs in order.
     std::thread::sleep(std::time::Duration::from_millis(1_000));
@@ -782,8 +924,9 @@ fn planner_loads_imperial_with_unknown_prices_and_local_filters() {
     let child = spawn_planner(&profile, 10_000);
     let window = wait_for_planner_window(child.id());
     post_key(window, VK_TAB.0);
-    post_key(window, VK_DOWN.0);
-    post_key(window, VK_DOWN.0);
+    post_key(window, VK_DOWN.0); // Big Drops
+    post_key(window, VK_DOWN.0); // CP Intelligence
+    post_key(window, VK_DOWN.0); // Imperial
     std::thread::sleep(std::time::Duration::from_millis(1_000));
 
     // A real mouse click enters the mastery field. 1500 replaces the initial 0

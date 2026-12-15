@@ -389,7 +389,7 @@ decision and lands first.
 has a working Windows capture path, saved-layout geometry, ink bands, batched
 row recognition, a profile lock with verified backups, and a CLI (`doctor`,
 `capture`, `record`, `label`, `replay`, `bench`, `bridge`, `backup`, `export`). The
-workspace holds **493 passing Rust tests, 0 failed, 8 ignored** plus the local
+workspace holds **513 passing Rust tests, 0 failed, 8 ignored** plus the local
 real-model, Windows OCR and desktop-window regressions (`cargo test -p vision-cli
 --test model_batch -- --ignored`, the tool-reader test, `cargo test -p vision-ocr
 windows_ocr::tests -- --ignored` and `cargo test -p vision-cli --test
@@ -475,7 +475,7 @@ reader worker, but it still has no tool capture producer unless started with
 `/durability` live. The native session owner is timer-only: it applies start,
 pause and finish and publishes no invented loot. The separate
 `--loot-reader` producer writes accepted ledger rows. The native shell (P4) is a
-working preview, the native planner host (P7) has seven views, and Python remains
+working preview, the native planner host (P7) has eight views, and Python remains
 the production reader until P6.
 
 P7 now has a browser-state handoff. CP Intelligence exports the saved
@@ -565,7 +565,7 @@ and crafting. Both are usable, under these rules:
 
 ## 8. Open decisions
 
-1. **P7 remaining order:** Craft, Grind or Home/Command Center next after the seven exported views?
+1. **P7 remaining order:** Craft, Grind or Command Center next after the eight exported views?
 2. **P8 launch shape:** read-only share links first, or accounts and sync together?
 3. **UI look:** egui default styling, or invest in a custom theme in P4?
 4. **Minimum CPU:** which oldest machine must still run it?

@@ -32,6 +32,7 @@ vision-tools = { path = "../vision-tools" }
 vision-ui = { path = "../vision-ui" }
 
 [dev-dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]

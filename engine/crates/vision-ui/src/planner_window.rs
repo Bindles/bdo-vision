@@ -53,6 +53,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+mod home;
+
 const CLASS_NAME: PCWSTR = w!("BdoVisionPlanner");
 const WINDOW_TITLE: PCWSTR = w!("BDO Vision Planner");
 const TIMER_ID: usize = 1;
@@ -136,6 +138,7 @@ pub fn run(source: Arc<dyn PlannerSource>, options: PlannerOptions) -> Result<()
         live_receiver: None,
         has_focus: false,
         wheel_remainder: 0,
+        home_detail_scroll: 0,
         imperial_detail_scroll: 0,
         fairy_detail_scroll: 0,
         gear_detail_scroll: 0,
@@ -180,6 +183,7 @@ struct PlannerApp {
     live_receiver: Option<Receiver<LiveRefresh>>,
     has_focus: bool,
     wheel_remainder: i16,
+    home_detail_scroll: usize,
     imperial_detail_scroll: usize,
     fairy_detail_scroll: usize,
     gear_detail_scroll: usize,
@@ -237,8 +241,6 @@ impl PlannerApp {
         }
     }
 
-    /// Load the active view. `force` drops an in-flight read when the user
-    /// switches views; a plain F5 waits for the current read to finish.
     /// The selected-box rail scrolls only its ingredient list. At the minimum
     /// height the rail fits two ingredients; a taller window needs no scroll.
     fn imperial_detail_max_scroll(&self, layout: &PlannerLayout) -> usize {
@@ -271,6 +273,8 @@ impl PlannerApp {
         )
     }
 
+    /// Load the active view. `force` drops an in-flight read when the user
+    /// switches views; a plain F5 waits for the current read to finish.
     fn start_refresh(&mut self, force: bool) {
         let section = self.model.section;
         // A cache reload that lands after a live result would overwrite the
@@ -292,6 +296,9 @@ impl PlannerApp {
             .name("vision-planner-load".to_owned())
             .spawn(move || {
                 let page = match section {
+                    PlannerSection::Home => {
+                        source.home().map(|page| PlannerPage::Home(Box::new(page)))
+                    }
                     PlannerSection::BigDrops => source
                         .big_drops()
                         .map(|page| PlannerPage::BigDrops(Box::new(page))),
@@ -417,6 +424,7 @@ impl PlannerApp {
         }
         self.model.cancel_cp_edit();
         self.model.cancel_imperial_edit();
+        self.home_detail_scroll = 0;
         self.imperial_detail_scroll = 0;
         self.fairy_detail_scroll = 0;
         self.gear_detail_scroll = 0;
@@ -460,6 +468,9 @@ impl PlannerApp {
                 let (section, result) = *result;
                 self.model.apply(section, result);
                 if section == self.model.section {
+                    if section == PlannerSection::Home {
+                        self.home_detail_scroll = 0;
+                    }
                     if section == PlannerSection::Fairy {
                         self.fairy_detail_scroll = 0;
                     }
@@ -710,7 +721,7 @@ impl PlannerApp {
             DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         painter.text(
-            "Big Drops reads the ledger.\nCP, Imperial and Market stay\nlocal. Fairy reads the catalog.\nGear reads imported builds; Workerman reads the cache.",
+            "Home summarizes the ledger.\nBig Drops reads the ledger.\nCP, Imperial and Market stay\nlocal; Fairy, Gear and Workerman read local data.",
             Rect::new(
                 layout.nav.x + 20.0 * scale,
                 hint_top + 22.0 * scale,
@@ -726,6 +737,20 @@ impl PlannerApp {
     fn paint_header(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
         let scale = self.render_scale;
         let (title, subtitle, badge, badge_color) = match self.model.page() {
+            PlannerPage::Home(page) => (
+                "Home",
+                "Read-only snapshot of accepted loot, saved sessions and reader settings.",
+                match page.state {
+                    PageState::Loading => "LOADING".to_owned(),
+                    PageState::Unavailable(_) => "SNAPSHOT UNAVAILABLE".to_owned(),
+                    PageState::Ready => "READ-ONLY".to_owned(),
+                },
+                if page.state.is_ready() {
+                    COLOR_TEAL
+                } else {
+                    COLOR_GOLD
+                },
+            ),
             PlannerPage::BigDrops(_) => (
                 "Big Drops",
                 "Accepted recorded loot from this local profile. No game capture.",
@@ -1044,6 +1069,10 @@ impl PlannerApp {
     }
 
     fn paint_summary(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        if matches!(self.model.page(), PlannerPage::Home(_)) {
+            self.paint_home_summary(painter, layout);
+            return;
+        }
         if let PlannerPage::Market(page) = self.model.page() {
             let scale = self.render_scale;
             let cards = [
@@ -1239,7 +1268,10 @@ impl PlannerApp {
                     format_count(Some(page.slot_count() as i64)),
                 ),
             ],
-            PlannerPage::Imperial(_) | PlannerPage::Market(_) | PlannerPage::Workerman(_) => {
+            PlannerPage::Home(_)
+            | PlannerPage::Imperial(_)
+            | PlannerPage::Market(_)
+            | PlannerPage::Workerman(_) => {
                 unreachable!("handled above")
             }
         };
@@ -1647,6 +1679,10 @@ impl PlannerApp {
     }
 
     fn paint_table(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        if matches!(self.model.page(), PlannerPage::Home(_)) {
+            self.paint_home_table(painter, layout);
+            return;
+        }
         if matches!(self.model.page(), PlannerPage::Cp(_)) {
             self.paint_cp_table(painter, layout);
             return;
@@ -1860,6 +1896,10 @@ impl PlannerApp {
     }
 
     fn paint_detail(&self, painter: &Painter<'_>, layout: &PlannerLayout) {
+        if matches!(self.model.page(), PlannerPage::Home(_)) {
+            self.paint_home_detail(painter, layout);
+            return;
+        }
         if matches!(self.model.page(), PlannerPage::Cp(_)) {
             self.paint_cp_detail(painter, layout);
             return;
@@ -4675,6 +4715,7 @@ impl PlannerApp {
             COLOR_LINE,
         );
         let left = match self.model.page() {
+            PlannerPage::Home(page) => home::footer_text(page),
             PlannerPage::BigDrops(page) => match &page.state {
                 PageState::Loading => "Reading the local profile…".to_owned(),
                 PageState::Unavailable(_) => "Journal unavailable — F5 retries".to_owned(),
@@ -4737,6 +4778,9 @@ impl PlannerApp {
             FocusArea::Rows if self.model.section == PlannerSection::Market => {
                 "N/E region  ·  R cache  ·  L live  ·  ↑↓ select"
             }
+            FocusArea::Rows if self.model.section == PlannerSection::Home => {
+                "↑↓ select  ·  wheel detail  ·  F5 refresh  ·  Esc close"
+            }
             FocusArea::Rows if self.model.section == PlannerSection::Fairy => {
                 "↑↓ select  ·  wheel detail  ·  F5 refresh  ·  Esc close"
             }
@@ -4793,6 +4837,7 @@ impl PlannerApp {
                 Some(LRESULT(0))
             }
             WM_SIZE => {
+                self.home_detail_scroll = 0;
                 self.imperial_detail_scroll = 0;
                 self.fairy_detail_scroll = 0;
                 self.gear_detail_scroll = 0;
@@ -4895,6 +4940,7 @@ impl PlannerApp {
                         self.model.clamp_selection();
                     }
                     if filters_changed {
+                        self.home_detail_scroll = 0;
                         self.imperial_detail_scroll = 0;
                         self.fairy_detail_scroll = 0;
                         self.gear_detail_scroll = 0;
@@ -4918,6 +4964,7 @@ impl PlannerApp {
                     if let Some(index) =
                         layout.row_at(x, y, self.model.offset, self.model.row_count())
                     {
+                        self.home_detail_scroll = 0;
                         self.imperial_detail_scroll = 0;
                         self.fairy_detail_scroll = 0;
                         self.gear_detail_scroll = 0;
@@ -4966,7 +5013,10 @@ impl PlannerApp {
                         unsafe {
                             let _ = ScreenToClient(self.window, &mut point);
                         }
-                        if matches!(self.model.page(), PlannerPage::Imperial(_))
+                        let home_scrolled =
+                            self.wheel_home_detail(&layout, point.x as f32, point.y as f32, steps);
+                        if !home_scrolled
+                            && matches!(self.model.page(), PlannerPage::Imperial(_))
                             && layout.detail.contains(point.x as f32, point.y as f32)
                         {
                             let max = self.imperial_detail_max_scroll(&layout);
@@ -5001,6 +5051,7 @@ impl PlannerApp {
             }
             WM_KEYDOWN => {
                 let key = wparam.0 as u16;
+                self.home_detail_scroll = 0;
                 self.imperial_detail_scroll = 0;
                 self.fairy_detail_scroll = 0;
                 self.gear_detail_scroll = 0;
@@ -5219,9 +5270,7 @@ impl PlannerApp {
                     }
                     k if k == VK_UP.0 => self.model.move_selection(-1),
                     k if k == VK_DOWN.0 => self.model.move_selection(1),
-                    k if k == VK_HOME.0 && navigation => {
-                        self.switch_section(PlannerSection::BigDrops)
-                    }
+                    k if k == VK_HOME.0 && navigation => self.switch_section(PlannerSection::Home),
                     k if k == VK_END.0 && navigation => {
                         self.switch_section(PlannerSection::Workerman)
                     }

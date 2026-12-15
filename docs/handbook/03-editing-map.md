@@ -5,7 +5,7 @@
 | You want to change | Start here | Then verify |
 | --- | --- | --- |
 | Native dashboard, countdown, tool window | [app.py](../../desktop/app.py) | `test_ui_smoke`, `test_tracking_core`, `test_auto_ocr` |
-| Native planner host, Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views | [native planner guide](37-native-planner.md), [planner.rs](../../engine/crates/vision-ui/src/planner.rs) | `vision-ui` and `vision-cli` tests, disposable window smoke |
+| Native planner host, Home, Big Drops, CP, Imperial, Market, Fairy, Gear and Workerman views | [native planner guide](37-native-planner.md), [planner.rs](../../engine/crates/vision-ui/src/planner.rs) | `vision-ui` and `vision-cli` tests, disposable window smoke |
 | Task board, 30-day plan and Kanban workflow | [KANBAN.md](../KANBAN.md), [kanban.json](../kanban.json), [build_kanban.py](../../scripts/build_kanban.py) | `python dev.py kanban --check` |
 | Big/Huge drops, treasure exceptions, personal rarity and heat | [Big Drops guide](20-big-drops.md), [big_drops.py](../../desktop/big_drops.py) | `test_big_drops`, native smoke and `scripts/test_big_drops.js` |
 | Tool discovery and active selection | [tool_reader.py](../../desktop/tool_reader.py) | `test_tool_reader`, `test_tool_status` |

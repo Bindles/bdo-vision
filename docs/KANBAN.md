@@ -35,7 +35,9 @@ This board is the short-horizon execution plan. [ACTIVE-TASKS.md](ACTIVE-TASKS.m
 
 ### Current status
 
-`backlog`: 27 · `ready`: 3 · `in_progress`: 0 · `review`: 0 · `done`: 0 · `blocked`: 0
+**Dated-task counts:** `backlog`: 27 · `ready`: 3 · `in_progress`: 0 · `review`: 0 · `done`: 0 · `blocked`: 0
+
+**Done cards (separate from the dated tasks):** 7, listed under [Done](#done) below.
 
 ## Human-readable board
 
@@ -49,6 +51,7 @@ This board is the short-horizon execution plan. [ACTIVE-TASKS.md](ACTIVE-TASKS.m
 | D04 | 2026-12-15 | Planner and Workerman performance polish | WP4/WP7 | Shared Workerman quote index and CP completion context, compact job summary without chart data, typed rows, one typed modeled-job builder for summary and full bridge response, cached CP catalog and curve, and malformed planner-state errors for Imperial with parity tests. |
 | D05 | 2026-12-15 | Kanban board system and 30-day plan | WP7 | Canonical docs/kanban.json, generated human and agent sections in docs/KANBAN.md, and validation in dev.py check and CI. |
 | D06 | 2026-12-15 | Reliable startup backup refresh for same-size database writes | WP5 | The startup backup signature includes the SQLite header change counter, so a same-size write inside one timestamp tick still triggers a fresh verified backup. The hardening regression passes. |
+| D07 | 2026-12-15 | Native Home planner view | WP4 | Read-only Home snapshot with accepted totals, derived milestones, saved daily goal, recent sessions and saved reader settings; live reader health is labeled as not persisted, missing data stays explicit, no paint or input handler reads SQLite, and a disposable-profile window smoke test checks the page without writes. |
 
 ### Ready
 
@@ -108,7 +111,7 @@ No cards in this column.
 
 - [ ] **K01 · 2026-12-16 · Record planner performance baselines and budgets**
   - Stream `WP7` · priority `P1` · effort `S` · status `ready` · depends on: none
-  - Acceptance: Record release timings for loading and painting all seven views on a disposable profile. Add host, load and fixture notes to engine/README.md. Do not add a noisy wall-clock gate.
+  - Acceptance: Record release timings for loading and painting all eight views on a disposable profile. Add host, load and fixture notes to engine/README.md. Do not add a noisy wall-clock gate.
   - Paths: `engine/crates/vision-ui/src/planner.rs`, `engine/README.md`
 - [ ] **K02 · 2026-12-17 · Split planner page models into per-view modules**
   - Stream `WP4` · priority `P0` · effort `M` · status `ready` · depends on: none
@@ -318,6 +321,13 @@ The JSON block below is generated from `docs/kanban.json` and contains the same 
       "completed": "2026-12-15",
       "stream": "WP5",
       "evidence": "The startup backup signature includes the SQLite header change counter, so a same-size write inside one timestamp tick still triggers a fresh verified backup. The hardening regression passes."
+    },
+    {
+      "id": "D07",
+      "title": "Native Home planner view",
+      "completed": "2026-12-15",
+      "stream": "WP4",
+      "evidence": "Read-only Home snapshot with accepted totals, derived milestones, saved daily goal, recent sessions and saved reader settings; live reader health is labeled as not persisted, missing data stays explicit, no paint or input handler reads SQLite, and a disposable-profile window smoke test checks the page without writes."
     }
   ],
   "tasks": [
@@ -334,7 +344,7 @@ The JSON block below is generated from `docs/kanban.json` and contains the same 
         "engine/crates/vision-ui/src/planner.rs",
         "engine/README.md"
       ],
-      "acceptance": "Record release timings for loading and painting all seven views on a disposable profile. Add host, load and fixture notes to engine/README.md. Do not add a noisy wall-clock gate."
+      "acceptance": "Record release timings for loading and painting all eight views on a disposable profile. Add host, load and fixture notes to engine/README.md. Do not add a noisy wall-clock gate."
     },
     {
       "id": "K02",

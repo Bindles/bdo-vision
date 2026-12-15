@@ -30,16 +30,16 @@ At this specification's date the workspace contains:
   private weekly recap, local planners, bridge and disposable benchmarks.
   `python dev.py check` passes **588 tests**.
 - **Rust preview:** engine workspace version 0.2.0 with 15 crates.
-  `cargo test --workspace` passes **493 tests, 0 failed, 8 ignored** (ignored
+  `cargo test --workspace` passes **513 tests, 0 failed, 8 ignored** (ignored
   tests require local model, Windows OCR or desktop-session assets), and
   `cargo clippy --workspace --all-targets -- -D warnings` is clean.
 - **Rust surfaces already present:** verified-window capture, PP-OCRv6 row
   recognition, deterministic replay, profile lock and verified backups, the
   local bridge and security rules, `/durability`, the `/app` control center,
   the native session timer, the tray/HUD/settings shell, the tool-durability
-  reader, the WP1 native loot producer behind `--loot-reader` and seven native
-  planner views (Big Drops, CP Intelligence, Imperial, Market, Fairy Codex,
-  Gear Studio and Workerman).
+  reader, the WP1 native loot producer behind `--loot-reader` and eight native
+  planner views (Home, Big Drops, CP Intelligence, Imperial, Market, Fairy
+  Codex, Gear Studio and Workerman).
 - **Still preview-only:** the app does not yet own the complete loot reader,
   the full shell overlays and panels, every native planner, or the final
   cutover. Tesseract is still used by some preview readers. Those gaps are the
@@ -168,10 +168,9 @@ values stay absent/unknown. Provider price fetches remain explicit only.
 
 ### Remaining native view inventory
 
-The native planner currently has seven views. These Python/browser surfaces still
+The native planner currently has eight views. These Python/browser surfaces still
 need a native view or an explicit compatibility route before RC1:
 
-- Home / live overview.
 - Command Center: totals, trend, heat, streaks, goals, recent sessions, reader
   health, weekly recap and goals editors.
 - Sessions, Insights and History: recorded loot, grind history, details and
@@ -279,9 +278,9 @@ desktop E2E uses `--no-tier2`, so a live tier-2 run is part of that human check.
 
 ### WP4 — Complete native planners and Command Center (P7)
 
-- Finish every surface in the remaining native view inventory: Home, Command
-  Center, Sessions/Insights/History, Capture/OCR diagnostics, Screenshot Lab and
-  inventory reader, the full Craft suite and all shell surfaces. The seven
+- Finish every surface in the remaining native view inventory: Command Center,
+  Sessions/Insights/History, Capture/OCR diagnostics, Screenshot Lab and
+  inventory reader, the full Craft suite and all shell surfaces. The eight
   existing planner views stay the reference for data and unknown-state handling.
 - Split each new planner view into its own module; no new view is added to the
   two existing multi-thousand-line files unchanged.
