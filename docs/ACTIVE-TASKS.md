@@ -12,7 +12,7 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   frames and peak private memory, with one-object `--json` output.
 - [x] `vision bench` measures model load, one row, a batch, cold/still/one-new
   frames and memory before and after the first inference.
-- [x] Engine 0.2.0; 465 Rust tests passed with 0 failed modules and 8 ignored
+- [x] Engine 0.2.0; 469 Rust tests passed with 0 failed modules and 8 ignored
   local-asset/desktop tests; clippy is clean with warnings denied; `--rows` is bounded to
   1–64 before any allocation and rechecked after a saved-layout move, so a
   too-large value is a clear error instead of a zero-height band or a panic. The
@@ -36,7 +36,7 @@ The build-ready 2.0 scope and release gates are in [V2-SPEC.md](V2-SPEC.md).
   `python engine/tools/imperial_golden.py`), and gear/craft/CP browser-state
   import.
   Shell hotkeys are configurable with per-action fallback. Workspace gate:
-  465 Rust tests passed, 8 ignored local-asset/desktop tests.
+  469 Rust tests passed, 8 ignored local-asset/desktop tests.
 - [x] P7-0 native planner host (`vision planner`): one shared Win32 host with
   navigation, table, detail rail, focus/DPI handling and a bounded loader
   thread. Its first view is a read-only Big Drops journal from the shared
@@ -185,7 +185,7 @@ filters survive while prices stay unknown. The table,
   bounded by core count. A synthetic CP pair measured 0.269 → 0.160 s (−40 %).
   Inputs, pass order, agreement and merge rules are unchanged.
 - [x] One flag table now feeds every CLI family (15 families; 41 CLI unit
-  tests, 465 workspace tests passed, 8 ignored).
+  tests, 469 workspace tests passed, 8 ignored).
 - [ ] A 6× row gain over this engine is not reachable with the pinned model: the
   ONNX graph alone is 5.3–5.7 ms/row (P0). It needs a smaller or quantized model
   and a new accuracy gate; dynamic int8 changed decoded text and failed batch
@@ -200,6 +200,11 @@ filters survive while prices stay unknown. The table,
   300 ms per call), two-frame slot hold inside 900 ms, first-sighting timestamp,
   extra-receipt rejection and expiry without a late write. The reader lives in
   `vision-ocr`; a real-row smoke test passes.
+- [x] WP5 lifecycle evidence: real-process tests prove the bridge holds the
+  profile lock while it listens, a second desktop is refused, a clean exit
+  releases the lock, and a failed start releases it for the next owner. A
+  bridge test proves the lock is checked before the listener binds. No new
+  polling loop or protocol change was added.
 - [ ] P1's 300-drop labelled corpus and live BDO acceptance; no accuracy claim yet.
   The desktop E2E uses `--no-tier2`; a live tier-2 run remains part of this check.
 - [x] Peak private memory is 113 MB with the shipped three-row batch (77 MB

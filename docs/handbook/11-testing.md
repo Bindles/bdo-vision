@@ -8,6 +8,8 @@ For the Rust preview, run `cargo test --workspace` and `cargo clippy --workspace
 
 The WP1 desktop loot tests are ignored by default because they need local models and a desktop session: `cargo test -p vision-cli --test desktop_loot -- --ignored`. They cover chat, item-log and rare-log capture, exact ledger contents, a second-owner refusal and every existing frame fixture. The Windows OCR smoke test is `cargo test -p vision-ocr windows_ocr::tests -- --ignored`. These are path tests, not the 300+ labelled holdout or a live BDO run.
 
+The bridge/desktop lifecycle tests use disposable profiles and run by default: `cargo test -p vision-cli --test lifecycle`. They prove the capture owner holds the profile lock while the bridge listens, a second desktop is refused, a clean exit releases the lock, and a failed start releases it for the next owner. `cargo test -p vision-bridge --test bridge capture_is_locked_before_the_listener_starts` proves the lock check happens before the listener binds. These are process tests, not live BDO acceptance.
+
 `python dev.py check` runs the complete Python suite, planner inline syntax, gear rules, untrusted-text rendering checks, compilation and handbook generation/link validation. The isolated runner writes readable logs and a machine-readable result carrying the version, source commit, test scope and failures. Inspect the summary; do not infer success merely because a report file exists. The companion and Command Center integration modules have a larger module budget because they construct several real Tk/server fixtures; the budget is a timeout, not a reduced assertion.
 
 ## Layers of evidence
